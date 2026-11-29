@@ -402,6 +402,23 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
                 "problem — the layout is fine; there is no real-winding model for it. Build it "
                 "without --real, or implement planar real winding in MKF first.");
         }
+        // MKF applies no blocking to a coil it could not wind at all: with the connection corridors reserved the
+        // turns do not fit, the wind returns nothing, and "turns inside the corridors" would be said of a coil
+        // that has no turns (ABT #2596: 49 turns of flattened litz fill a T 50/30/15's four rings ideally, and
+        // do not fit once every ring after the first gives two slots to the input corridor). Say what happened,
+        // with MKF's own account of the fit.
+        {
+            const auto& unwound = enriched.get_coil();
+            const auto& turns = unwound.get_turns_description();
+            if (!turns || turns->empty()) {
+                const std::string& why = unwound.get_last_fit_failure();
+                throw Refusal(RefusalReason::MkfProducedNoTurns,
+                    "magnetic_autocomplete_safe: real winding geometry was requested and MKF produced 0 turns: "
+                    "with the connection corridors reserved the winding does not fit its window" +
+                    (why.empty() ? std::string() : " (MKF: " + why + ")") +
+                    ". This design has no real-winding build; draw it without --real, or change the design.");
+            }
+        }
         throw Refusal(RefusalReason::MkfAppliedNoConnectionBlocking,
             "magnetic_autocomplete_safe: real winding geometry was requested but MKF did NOT "
             "apply connection blocking (the ideal wind does not fit its window — see MKF's "
