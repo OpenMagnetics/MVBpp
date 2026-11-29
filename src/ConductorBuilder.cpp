@@ -12179,6 +12179,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             // Rectangular wire: the gate judges rect pairs on BARE section boxes, not capsules.
             bool rect = false;
             double condW = 0.0, condH = 0.0;
+            // MKF's ROW START / ROW END (ABT #2274, decision 2), on the wrap this row carries: a round entrance's first
+            // wrap starts ON its crossing row at its lane and climbs uniformly onto its helix; a round exit's last wrap
+            // climbs uniformly from its previous crossing to its crossing row at its lane. The helix is then not the
+            // pitch-true one at that end: its height there is the row's (wrapHelixOf), which is what the emitter draws
+            // (entranceAttachY / exitAttachY = rowEndHeight).
+            std::optional<double> rowStartY, rowEndY;
         };
         std::vector<WireRow> rows;   // NB: WireRow.rw carries the BARE radius: rows are MKF's
                                      // geometry, and lead corridors past them are planned at
@@ -12432,10 +12438,20 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                         levelRow = wpv[1].y + *r.levelRowShift;
                 applyMkfLevelRow(wpv, connectionLayout, ct.winding, ct.parallel, entrance, who);
                 if (levelRow) wpv.front().y = *levelRow;
-                drawMkfRowRoute(wpv,
-                                entrance ? mkfRowStartRoute(connectionLayout, ct.winding, ct.parallel)
-                                         : mkfRowEndRoute(connectionLayout, ct.winding, ct.parallel),
-                                entrance, who);
+                const auto* rowRoute = entrance ? mkfRowStartRoute(connectionLayout, ct.winding, ct.parallel)
+                                                : mkfRowEndRoute(connectionLayout, ct.winding, ct.parallel);
+                drawMkfRowRoute(wpv, rowRoute, entrance, who);
+                // A ROW START / ROW END lead attaches ON that row too: MKF starts (ends) the turn there, at the lane,
+                // and the emitter attaches the lead there (entranceAttachY / exitAttachY = rowEndHeight). The fan kept
+                // the attach at the crossing's station and then dipped it by the pitch at its slot, so its trial lead
+                // left the turn 0.43 mm above the row on a slant that is not drawn (complete flyback, Secondary p0:
+                // attach y -8.7925 against the row -9.2532), close enough to its own return's landing for the 2-D
+                // model to ask a whole wire of sideways distance between them: a finding the drawn copper,
+                // 1.46 mm apart, does not have.
+                if (rowRoute && !rectW && !wpv.empty()) {
+                    wpv.front().y = *rowRoute->rowEndHeight;
+                    levelRow = *rowRoute->rowEndHeight;
+                }
                 return wpv;
             };
             if (foilRadialV.foilRadial <= 0.0) {
@@ -12473,6 +12489,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 if (i + 1 < nEmitP && transKindP[i] == 0) {
                     const double advLeaving = station(ct.turns[i + 1]).y - st.y;
                     rows.push_back({st.x, st.y, advLeaving, rwBare, rwCoat, cv, 0.0, 1e30, i, rwEmit, rectW, bw, bh});
+                    if (!rectW && i == 0)
+                        if (const auto* rowStart = mkfRowStartRoute(connectionLayout, ct.winding, ct.parallel))
+                            rows.back().rowStartY = *rowStart->rowEndHeight;
+                    if (!rectW && i + 2 == nEmitP)
+                        if (const auto* rowEnd = mkfRowEndRoute(connectionLayout, ct.winding, ct.parallel))
+                            rows.back().rowEndY = *rowEnd->rowEndHeight;
                 }
                 if (i > 0 && transKindP[i - 1] == 0) {
                     const double advArriving = st.y - station(ct.turns[i - 1]).y;
@@ -12963,8 +12985,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             pr.spiral.r0 = pr.spiral.r1 = R.r + conductorZoff[R.ci];
             pr.spiral.az0 = kPlaneAz + lo;
             pr.spiral.az1 = kPlaneAz + hi;
-            pr.spiral.y0 = R.y + R.adv * lo / kTwoPi;
-            pr.spiral.y1 = R.y + R.adv * hi / kTwoPi;
+            pr.spiral.y0 = R.rowStartY ? *R.rowStartY : R.y + R.adv * lo / kTwoPi;
+            pr.spiral.y1 = R.rowEndY ? *R.rowEndY : R.y + R.adv * hi / kTwoPi;
             return pr;
         };
         // THE WHOLE WRAP, AS THE EMITTER DRAWS IT (2026-09-03). wrapHelixOf above models the
@@ -15224,7 +15246,27 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     // millimetres to four decimals, which is 100 nm per digit: a 45 nm requirement
                     // and a zero separation both came out "0.0000", which is the unfalsifiable
                     // report this witness exists to replace.
+                    explainPairs = true;   // MVB_LEAD_DIAG: name the two pieces and the two points
+                    if (std::getenv("MVB_LEAD_DIAG"))
+                        for (const auto* V : {&A, &B}) {
+                            const double cV = V == &A ? az[j] : az[k2];
+                            std::fprintf(stderr, "[fan-model] ci=%zu %s slot %.9f deg, MKF route:", (size_t)V->ci, V->entrance ? "entrance" : "exit", cV * 180.0 / kPi);
+                            for (const auto& q : V->route) std::fprintf(stderr, " (%.9f, %.9f)", q.x * 1e3, q.y * 1e3);
+                            std::fprintf(stderr, "\n[fan-model]   emitted route:");
+                            for (const auto& q : emittedRoute(*V, cV)) std::fprintf(stderr, " (%.9f, %.9f)", q.x * 1e3, q.y * 1e3);
+                            if (const auto prims = leadPrims3D(*V, cV, assignedRollOf(*V))) {
+                                std::fprintf(stderr, "\n[fan-model]   roll %.6f deg, pieces:", assignedRollOf(*V) * 180.0 / kPi);
+                                for (const auto& pr : *prims) {
+                                    if (pr.kind == Primitive::SEG) std::fprintf(stderr, "\n[fan-model]     SEG '%s' (%.9f, %.9f, %.9f) -> (%.9f, %.9f, %.9f)", pr.label.c_str(), pr.seg.a.X() * 1e3, pr.seg.a.Y() * 1e3, pr.seg.a.Z() * 1e3, pr.seg.b.X() * 1e3, pr.seg.b.Y() * 1e3, pr.seg.b.Z() * 1e3);
+                                    else if (pr.kind == Primitive::ARC3) std::fprintf(stderr, "\n[fan-model]     ARC3 '%s' c=(%.9f, %.9f, %.9f) axis=(%.9f, %.9f, %.9f) v0=(%.9f, %.9f, %.9f) sweep=%.12f", pr.label.c_str(), pr.arc.c.X() * 1e3, pr.arc.c.Y() * 1e3, pr.arc.c.Z() * 1e3, pr.arc.axis.X(), pr.arc.axis.Y(), pr.arc.axis.Z(), pr.arc.v0.X() * 1e3, pr.arc.v0.Y() * 1e3, pr.arc.v0.Z() * 1e3, pr.arc.sweep);
+                                }
+                            }
+                            std::fprintf(stderr, "\n[fan-model]   lifted:");
+                            for (const auto& q : emittedRoute(*V, cV)) { const gp_Pnt P = liftedPt(*V, q.x, q.y, cV); std::fprintf(stderr, " (%.9f, %.9f, %.9f)", P.X() * 1e3, P.Y() * 1e3, P.Z() * 1e3); }
+                            std::fprintf(stderr, "\n");
+                        }
                     const double d3d = leadPairDist3D(A, az[j], B, az[k2]);
+                    explainPairs = false;
                     m << std::setprecision(3) << "come within " << d3d * 1e9
                       << " nm in 3D, against their " << (A.rw + B.rw) * 1e9
                       << " nm summed coated envelope (" << (A.rw + B.rw - d3d) * 1e9
@@ -15232,6 +15274,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 } else {
                     const double delivered = std::abs(xAt(A, az[j]) - xAt(B, az[k2]));
                     const double nd = need(A, B);
+                    if (std::getenv("MVB_LEAD_DIAG"))
+                        for (const auto* V : {&A, &B}) {
+                            std::fprintf(stderr, "[fan-model] x-model witness: ci=%zu kind %d %s r %.9f y0 %.9f y1 %.9f rw %.9f mm, segs:", (size_t)V->ci, V->kind,
+                                         V->entrance ? "entrance" : "exit/return", V->r * 1e3, V->y0 * 1e3, V->y1 * 1e3, V->rw * 1e3);
+                            for (const auto& q : V->segs) std::fprintf(stderr, " (%.9f, %.9f)-(%.9f, %.9f)", q[0] * 1e3, q[1] * 1e3, q[2] * 1e3, q[3] * 1e3);
+                            std::fprintf(stderr, " | routeDist to the other %.9f mm\n", routeDist(A.segs.empty() ? std::vector<std::array<double, 4>>{{A.r, A.y0, A.r, A.y1}} : A.segs,
+                                                                                                B.segs.empty() ? std::vector<std::array<double, 4>>{{B.r, B.y0, B.r, B.y1}} : B.segs) * 1e3);
+                        }
                     m << std::setprecision(3) << "are " << delivered * 1e9 << " nm apart in x, need "
                       << needDist(A, B, nd) * 1e9 << " nm (angular requirement " << std::scientific
                       << nd << " rad)" << std::fixed;

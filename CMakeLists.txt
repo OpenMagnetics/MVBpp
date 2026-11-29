@@ -349,6 +349,7 @@ add_executable(mvb_tests
     tests/test_core_coating.cpp
     tests/test_corner_fit.cpp
     tests/test_refusal.cpp
+    tests/test_no_findings.cpp
     tests/test_symmetry.cpp
     tests/test_mas_battery.cpp
     tests/test_toroidal_topview.cpp
