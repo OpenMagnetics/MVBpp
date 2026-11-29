@@ -422,9 +422,9 @@ TEST_CASE("An EPC core is an E with a stadium pole centred on its axis", "[shape
 // ABT #2587. The U builder sized both legs (A - E) / 2 and never read H, the leg width MKF sizes
 // the bobbin and the turns around. The two differ where a catalogue stores the window E as a
 // reference value or a minimum: U 25/16/12 (Magnetics 0P42530UC) has a leg of 6.45 mm and a
-// window of 12.7 mm "Ref.", so (A - E) / 2 drew the pre-2005 leg of 6.35 mm. With H the wound leg
-// is H wide about x = 0, the window is E wide from its face (where MKF winds), and the return leg
-// is what is left of A.
+// window of 12.7 mm "Ref.", so (A - E) / 2 drew the pre-2005 leg of 6.35 mm. With H both legs
+// are H wide, the wound one about x = 0, and the window between them is what they leave of A, A - 2 H (MKF since
+// ABT #2591; until then MVB++ drew the return leg as A - E - H).
 TEST_CASE("A U core's wound leg is H when the record carries it", "[shapes][abt2587]") {
     const double micron = 1e-6;
     // A cut through the window: the wound leg stands on x = 0, the return leg on one side of it.
@@ -462,13 +462,13 @@ TEST_CASE("A U core's wound leg is H when the record carries it", "[shapes][abt2
         const json record = catalogue_shape(name);
         REQUIRE(record["dimensions"].contains("H"));
         const auto dims = dimensions_of(record);
-        const double a = dims.at("A"), c = dims.at("C"), e = dims.at("E"), h = dims.at("H");
-        const Section s = cut(record, h, e);
+        const double a = dims.at("A"), c = dims.at("C"), h = dims.at("H");
+        const Section s = cut(record, h, a - 2 * h);
         CHECK(s.woundHalf == Catch::Approx(h / 2).margin(micron));
         CHECK(s.farEdge == Catch::Approx(a - h / 2).margin(micron));          // the outer width is A
         CHECK(s.woundArea == Catch::Approx(h * c).epsilon(1e-6));
-        CHECK(s.windowArea == Catch::Approx(0.0).margin(1e-12));              // nothing in MKF's window
-        CHECK(s.returnArea == Catch::Approx((a - e - h) * c).epsilon(1e-6));
+        CHECK(s.windowArea == Catch::Approx(0.0).margin(1e-12));              // nothing in MKF's window, A - 2 H wide
+        CHECK(s.returnArea == Catch::Approx(h * c).epsilon(1e-6));            // the return leg is H wide too
         ++withH;
     }
     CHECK(withH == 4);
@@ -488,10 +488,10 @@ TEST_CASE("A U core's wound leg is H when the record carries it", "[shapes][abt2
         CHECK(s.woundArea == Catch::Approx((a - e) / 2 * c).epsilon(1e-6));
         CHECK(s.returnArea == Catch::Approx((a - e) / 2 * c).epsilon(1e-6));
     }
-    SECTION("an H that leaves no return leg is refused") {
+    SECTION("an H that leaves no window is refused") {
         json record = catalogue_shape("U 25/16/12");
         const auto dims = dimensions_of(record);
-        record["dimensions"]["H"] = {{"nominal", dims.at("A") - dims.at("E")}};
+        record["dimensions"]["H"] = {{"nominal", dims.at("A") / 2}};
         CHECK_THROWS_AS(piece_of(record), std::runtime_error);
     }
 }
