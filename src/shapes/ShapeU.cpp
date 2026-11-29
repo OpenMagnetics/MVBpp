@@ -35,6 +35,13 @@ ShapeU::Legs ShapeU::legs(const std::map<std::string, double>& dims) const {
     return {*h, *h};
 }
 
+std::pair<double, double> ShapeU::footprintAlongX(const MAS::CoreShape& shape) const {
+    const auto dims = dimensionsOf(shape);
+    const double a = required(dims, "A");
+    const double wound = legs(dims).winding;
+    return {-(a - wound / 2.0), wound / 2.0};
+}
+
 TopoDS_Face ShapeU::buildProfile(const std::map<std::string, double>& dims) const {
     const double a = required(dims, "A");
     const double c = required(dims, "C") / 2.0;

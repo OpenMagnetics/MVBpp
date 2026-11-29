@@ -64,6 +64,7 @@ std::unique_ptr<ShapeBuilder> createShapeBuilder(MAS::CoreShapeFamily family,
             builder = std::make_unique<ShapeDrumRing>();
             break;
         case MAS::CoreShapeFamily::U:
+        case MAS::CoreShapeFamily::UI:  // the U piece of a U + I-plate core; the plate is MagneticBuilder's buildPlate (ABT #347)
             builder = std::make_unique<ShapeU>(); break;
         case MAS::CoreShapeFamily::UR:
             builder = std::make_unique<ShapeUr>(); break;

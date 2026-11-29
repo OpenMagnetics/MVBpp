@@ -8,6 +8,7 @@
 #include "mvb/Utils.h"
 #include "mvb/shapes/ShapeBuilder.h"
 #include "mvb/shapes/ShapeSlab.h"   // ShapeRs (ABT #1443)
+#include "mvb/shapes/ShapeU.h"      // the U piece's footprint, for a UI plate (ABT #347)
 #include "mvb/TurnBuilder.h"
 #include "mvb/Refusal.h"
 #include "mvb/ConductorBuilder.h"
@@ -381,7 +382,11 @@ TopoDS_Shape buildPlate(const MAS::CoreGeometricalDescriptionElement& piece) {
                                      ", which the plate of a piece-and-plate core is built from");
     }
     const double a = dims.at("A"), b2 = dims.at("B2"), c = dims.at("C");
-    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(-a / 2.0, 0.0, -c / 2.0), a, b2, c).Shape();
+    // The plate has the piece's footprint. An E or a PQ stands about its centre leg; a U stands with its WOUND leg
+    // on the axis and its return leg to one side (ABT #347), so its plate starts where the piece does.
+    double x0 = -a / 2.0;
+    if (family == MAS::CoreShapeFamily::UI) x0 = shapes::ShapeU().footprintAlongX(*shapeData).first;
+    TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(x0, 0.0, -c / 2.0), a, b2, c).Shape();
     auto rotOpt = piece.get_rotation();
     if (rotOpt && rotOpt->size() >= 3) {
         plate = rotate_shape(plate, (*rotOpt)[0], (*rotOpt)[1], (*rotOpt)[2]);
