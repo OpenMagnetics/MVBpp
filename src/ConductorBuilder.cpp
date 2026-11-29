@@ -2662,17 +2662,13 @@ RectLeadElbows planRectLeadElbows(const ConductorPath& path, Accept&& accept) {
     plan.hasAxisAfter.assign(path.prims.size(), false);
     plan.hasAxisBefore.assign(path.prims.size(), false);
     const double sampR = std::min(path.wireWidth, path.wireHeight) / 2.0;
-    auto entryDir = [&](const Primitive& p) {
-        auto pts = samplePrim(p, sampR);
-        return pts.size() >= 2 && (pts[1].XYZ() - pts[0].XYZ()).Modulus() > 1e-12
-                   ? gp_Dir(pts[1].XYZ() - pts[0].XYZ()) : gp_Dir(1, 0, 0);
-    };
-    auto exitDir = [&](const Primitive& p) {
-        auto pts = samplePrim(p, sampR);
-        size_t n = pts.size();
-        return n >= 2 && (pts[n - 1].XYZ() - pts[n - 2].XYZ()).Modulus() > 1e-12
-                   ? gp_Dir(pts[n - 1].XYZ() - pts[n - 2].XYZ()) : gp_Dir(1, 0, 0);
-    };
+    // The EXACT end tangents (primFwdStart / primFwdEnd). They used to be the first and the last chord of the
+    // piece's sampling, which for a curved piece stands half a sampling step off the tangent: a lead's straight
+    // meeting its own corner arc tangentially read as a corner of that half step (18_stacked_inductor_e7033: 5.0
+    // degrees at each of the four ends of 'lead corner'), was held to MKF's bend against an arc's "leg" of zero,
+    // and was reported as drawn sharp where nothing is sharp.
+    auto entryDir = [&](const Primitive& p) { return primFwdStart(p, sampR); };
+    auto exitDir = [&](const Primitive& p) { return primFwdEnd(p, sampR); };
     auto segLen = [](const Primitive& p) {
         return p.kind == Primitive::SEG ? p.seg.a.Distance(p.seg.b) : 0.0;
     };
@@ -2682,6 +2678,9 @@ RectLeadElbows planRectLeadElbows(const ConductorPath& path, Accept&& accept) {
         if (!(A.isLead && B.isLead)) continue;
         gp_Dir dA = exitDir(A), dB = entryDir(B);
         double ang = dA.Angle(dB);
+        if (std::getenv("MVB_LEAD_DIAG"))
+            std::fprintf(stderr, "[rect-lead-junction] %s: '%s' (kind %d) -> '%s' (kind %d) turn %.6f deg\n", path.name.c_str(),
+                         A.label.c_str(), static_cast<int>(A.kind), B.label.c_str(), static_cast<int>(B.kind), ang * 180.0 / kPi);
         if (ang < 0.05) continue;
         gp_XYZ bendAxis = dA.XYZ().Crossed(dB.XYZ());
         if (bendAxis.Modulus() < 1e-12) continue;
