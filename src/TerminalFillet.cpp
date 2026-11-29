@@ -1027,6 +1027,13 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
             if (!helixBeyond) planned = entranceCorner ? entranceClimb : exitClimb;
         }
         Primitive& sp = prims[stubIdx];
+        if (std::getenv("MVB_FILLET_INPUT") && !dragbackEnds)
+            std::fprintf(stderr, "[fillet-input] %s %s: stub '%s' az=[%.9f, %.9f] deg r=[%.9f, %.9f] y=[%.9f, %.9f] c=(%.9f, %.9f) blend=%d | leg '%s' (%.9f, %.9f, %.9f) -> (%.9f, %.9f, %.9f) | bend %.9f wire %.9f mm | prims %zu, deferred %d\n",
+                         who.c_str(), entranceCorner ? "entrance" : "exit", sp.label.c_str(), sp.spiral.az0 * 180 / kPi, sp.spiral.az1 * 180 / kPi,
+                         sp.spiral.r0 * 1e3, sp.spiral.r1 * 1e3, sp.spiral.y0 * 1e3, sp.spiral.y1 * 1e3, sp.spiral.cx * 1e3, sp.spiral.cz * 1e3, (int)sp.spiral.blend,
+                         prims[leadIdx].label.c_str(), prims[leadIdx].seg.a.X() * 1e3, prims[leadIdx].seg.a.Y() * 1e3, prims[leadIdx].seg.a.Z() * 1e3,
+                         prims[leadIdx].seg.b.X() * 1e3, prims[leadIdx].seg.b.Y() * 1e3, prims[leadIdx].seg.b.Z() * 1e3, minBend * 1e3, wireRadius * 1e3,
+                         prims.size(), (int)prims[leadIdx].deferredCorners);
         const double sgn = sp.spiral.az1 >= sp.spiral.az0 ? 1.0 : -1.0;
         const double azJoint = exitCorner ? sp.spiral.az1 : sp.spiral.az0;
         const SpiralEval atJoint = evalSpiral(sp.spiral, azJoint);
@@ -1225,9 +1232,28 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
             // into the neighbouring lead, which MKF lays touching. The plane is the lead's own: the leg and the straight
             // beyond its far corner, or the leg and the column axis where the leg is the lead's last. The cut is moved
             // along the helix until V lies in it; the leg then leans only within the plane, and its far corner stays there.
+            // The straight beyond the far corner is the same straight whether that corner is already round (farCorner)
+            // or still a sharp vertex: the fan models the lead with its corners sharp, and a lead whose corners are
+            // bent after this fillet (deferred) arrives sharp too. Without it a VERTICAL leg had no plane at all (leg x
+            // column axis = 0), the cut stayed one tangent length back, and the fan's model of the complete flyback's
+            // Secondary leaned its leg 3.47 um out of the lane where the drawn one leans 0: the model then reported
+            // "1.7 nm inside" a neighbour that the drawn copper touches at exactly one wire.
+            gp_Vec sharpFarDir;
+            bool sharpFarCorner = false;
+            if (!exact && !farCorner && kArc >= 0 && kArc < static_cast<long>(prims.size()) &&
+                prims[static_cast<size_t>(kArc)].kind == Primitive::SEG) {
+                const Primitive& beyond = prims[static_cast<size_t>(kArc)];
+                const bool joins = exitCorner ? beyond.seg.a.Distance(farEnd) < 1e-12 : beyond.seg.b.Distance(farEnd) < 1e-12;
+                gp_Vec dv(beyond.seg.a, beyond.seg.b);
+                if (joins && dv.Magnitude() > 1e-12) {
+                    sharpFarDir = dv.Normalized();
+                    sharpFarCorner = true;
+                }
+            }
             std::optional<gp_Vec> lanePlaneNormal;
             if (!exact) {
-                gp_Vec nrm = farCorner ? tSeg.Crossed(farDir) : tSeg.Crossed(gp_Vec(0.0, 1.0, 0.0));
+                gp_Vec nrm = farCorner ? tSeg.Crossed(farDir)
+                                       : sharpFarCorner ? tSeg.Crossed(sharpFarDir) : tSeg.Crossed(gp_Vec(0.0, 1.0, 0.0));
                 if (nrm.Magnitude() > 1e-9) {
                     nrm.Normalize();
                     lanePlaneNormal = nrm;
