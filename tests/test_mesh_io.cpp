@@ -7,12 +7,22 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "mvb/mesh/Mesh2d.h"
+#include "mvb/mesh/Mesh3d.h"
+#include "mvb/NamedShape.h"
 #include "mvb/mesh/MeshSupport.h"
 #include "mvb/mesh/Mesher.h"
 #include "mvb/mesh/SizeField.h"
 #include "mvb/mesh/SurfaceCorridors.h"
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -717,4 +727,48 @@ TEST_CASE("walk_ring hands a section ring over end to end, whatever order it was
     // Four curves that touch but do not close are refused, not handed to gmsh.
     const std::map<int, std::vector<int>> open{{1, {1, 2}}, {2, {2, 3}}, {3, {3, 4}}, {4, {4, 5}}};
     REQUIRE_THROWS_WITH(walk_ring({1, 2, 3, 4}, open), ContainsSubstring("does not return"));
+}
+
+// ABT #2701: a round turn resting EXACTLY on the bobbin (MKF places its coated envelope tangent to the face) leaves a
+// zero-angle air wedge along the contact line that no tetrahedron can fill (E 25/13/7 flyback: 149 below gamma 1e-6).
+// seat_turns_on_bobbin grows the bobbin 1 um and cuts the turn out of it: the turn sits in a flat seat 2 sqrt(2 r d)
+// wide, does not overlap the plastic, and a turn that only comes near the bobbin is left alone.
+TEST_CASE("A turn resting on the bobbin sits in a 1 um seat; a turn near it is not touched", "[mesh-io][contact-seat]") {
+    const double r = 0.531e-3, len = 6e-3, seat = 1e-6;
+    // Bobbin: a plate whose top face is y = 0. Turn A lies on it (axis at y = r), turn B 0.1 mm above it.
+    const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(-4e-3, -1e-3, 0.0), gp_Pnt(4e-3, 0.0, len)).Shape();
+    const TopoDS_Shape onIt = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1.5e-3, r, 0.0), gp_Dir(0, 0, 1)), r, len).Shape();
+    const TopoDS_Shape near = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1.5e-3, r + 1e-4, 0.0), gp_Dir(0, 0, 1)), r, len).Shape();
+    std::vector<mvb::NamedShape> named;
+    named.emplace_back(plate, "Bobbin", mvb::Role::Bobbin);
+    named.emplace_back(onIt, "turn_A", mvb::Role::Turn);
+    named.emplace_back(near, "turn_B", mvb::Role::Turn);
+    auto volume = [](const TopoDS_Shape& sh) { GProp_GProps g; BRepGProp::VolumeProperties(sh, g); return g.Mass(); };
+    const double v0 = volume(plate);
+
+    REQUIRE(mvb::mesh::seat_turns_on_bobbin(named, seat) == 1);
+    const TopoDS_Shape& seated = named[0].shape;
+    // Only the 1 um skin was added (less the seat): the plate's area x 1 um is 8e-3 x 6e-3 x 1e-6 = 4.8e-11 m^3.
+    const double dv = volume(seated) - v0;
+    CHECK(dv > 0.0);
+    CHECK(dv < 1.2 * (2 * (8e-3 * 6e-3 + 8e-3 * 1e-3 + 1e-3 * 6e-3)) * seat);
+    // The seated turn shares a strip with the plastic and does not enter it.
+    CHECK(volume(BRepAlgoAPI_Common(seated, onIt).Shape()) < 1e-15);
+    BRepExtrema_DistShapeShape touch(seated, onIt);
+    REQUIRE(touch.IsDone());
+    CHECK(touch.Value() < 1e-9);
+    // The seat is a cylindrical face 2 sqrt(2 r d) wide (65.2 um here) on the turn's side of the plate.
+    double widest = 0.0;
+    for (TopExp_Explorer f(seated, TopAbs_FACE); f.More(); f.Next()) {
+        BRepAdaptor_Surface a(TopoDS::Face(f.Current()));
+        if (a.GetType() != GeomAbs_Cylinder) continue;
+        Bnd_Box b; BRepBndLib::Add(f.Current(), b);
+        double x0, y0, z0, x1, y1, z1; b.Get(x0, y0, z0, x1, y1, z1);
+        if (x1 < 0.0) widest = std::max(widest, x1 - x0);
+    }
+    CHECK(widest == Catch::Approx(2.0 * std::sqrt(2.0 * r * seat)).epsilon(0.02));
+    // Turn B, 100 um away, keeps its air gap: no seat on its side.
+    BRepExtrema_DistShapeShape gapB(seated, near);
+    REQUIRE(gapB.IsDone());
+    CHECK(gapB.Value() == Catch::Approx(1e-4 - seat).margin(1e-8));
 }

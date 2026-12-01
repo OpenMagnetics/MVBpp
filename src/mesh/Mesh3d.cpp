@@ -74,6 +74,11 @@
 #include <gp_Dir.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <cfloat>
 
 namespace mvb::mesh {
@@ -542,6 +547,82 @@ BumpFit mapped_calibrate_bump(double length, double hs, double growth) {
     return best;
 }
 } // namespace
+
+// CONTACT STRIP (ABT #2701, Alf 2026-12-01). A coated turn may rest exactly on the bobbin (touching at the coated
+// envelope is legal, ABT #865): MKF places a round wire's envelope tangent to the column face. A cylinder tangent
+// to a plane leaves an air wedge whose angle is zero at the contact line, and no tetrahedron in it is usable
+// (E 25/13/7 flyback: 149 below gamma 1e-6, worst 3e-18, every one in that wedge). The wire rests on the plastic
+// along a strip, not a line: each bobbin solid a turn touches within `seat` grows by `seat` and gives up
+// the volume of the turns (and the core) it then holds, so each turn sits in a flat seat 2 sqrt(2 r delta) wide
+// (1 um on r = 0.53 mm: 65 um, meeting the wall at 3.5 deg). No turn moves; the bobbin's faces move 1 um.
+// FEM meshes only: the drawing path keeps the exact bobbin.
+int seat_turns_on_bobbin(std::vector<mvb::NamedShape>& named, double seat) {
+    if (!(seat > 0.0)) throw std::invalid_argument("seat_turns_on_bobbin: the seat depth must be > 0");
+    int total = 0;
+    std::vector<std::size_t> bobbins, seats, cores;
+    for (std::size_t i = 0; i < named.size(); ++i) {
+        if (named[i].role == mvb::Role::Bobbin) bobbins.push_back(i);
+        else if (named[i].role == mvb::Role::Turn || named[i].role == mvb::Role::TurnCoating) seats.push_back(i);
+        else if (named[i].role == mvb::Role::Core) cores.push_back(i);
+    }
+    const double S = 1000.0;   // booleans in mm, well above OCCT's 1e-7 floor (as cut_bobbin)
+    gp_Trsf up; up.SetScale(gp_Pnt(0, 0, 0), S);
+    gp_Trsf down; down.SetScale(gp_Pnt(0, 0, 0), 1.0 / S);
+    auto boxOf = [](const TopoDS_Shape& sh) { Bnd_Box b; BRepBndLib::Add(sh, b); return b; };
+    for (std::size_t bi : bobbins) {
+        TopoDS_Compound out; BRep_Builder bb; bb.MakeCompound(out);
+        int nSeats = 0, nSolids = 0;
+        for (TopExp_Explorer ex(named[bi].shape, TopAbs_SOLID); ex.More(); ex.Next()) {
+            const TopoDS_Shape solid = ex.Current();
+            ++nSolids;
+            Bnd_Box sb = boxOf(solid); sb.Enlarge(2.0 * seat);
+            TopTools_ListOfShape tools;
+            int touching = 0;
+            auto consider = [&](std::size_t k, bool isSeat) {
+                Bnd_Box tb = boxOf(named[k].shape);
+                if (tb.IsOut(sb)) return;
+                BRepExtrema_DistShapeShape d(solid, named[k].shape);
+                if (!d.IsDone())
+                    throw std::runtime_error("mesh3d contact strip: no distance between '" + named[bi].name + "' and '" +
+                                             named[k].name + "'");
+                if (d.Value() > seat) return;
+                tools.Append(BRepBuilderAPI_Transform(named[k].shape, up).Shape());
+                if (isSeat) ++touching;
+            };
+            for (std::size_t k : seats) consider(k, true);
+            if (touching == 0) { bb.Add(out, solid); continue; }   // nothing rests on this solid
+            for (std::size_t k : cores) consider(k, false);
+            const TopoDS_Shape scaled = BRepBuilderAPI_Transform(solid, up).Shape();
+            BRepOffsetAPI_MakeOffsetShape off;
+            off.PerformByJoin(scaled, seat * S, 1e-7, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+            if (!off.IsDone())
+                throw std::runtime_error("mesh3d contact strip: cannot grow '" + named[bi].name + "' by " +
+                                         std::to_string(seat * 1e6) + " um to seat its turns");
+            BRepAlgoAPI_Cut cut;
+            TopTools_ListOfShape args; args.Append(off.Shape());
+            cut.SetArguments(args); cut.SetTools(tools); cut.Build();
+            if (!cut.IsDone() || cut.Shape().IsNull())
+                throw std::runtime_error("mesh3d contact strip: cutting the seats out of '" + named[bi].name + "' failed");
+            GProp_GProps g0, g1;
+            BRepGProp::VolumeProperties(scaled, g0); BRepGProp::VolumeProperties(cut.Shape(), g1);
+            // The grown skin is ~area x delta; anything far off it means the cut lost or kept a whole body.
+            if (!(g1.Mass() > 0.9 * g0.Mass() && g1.Mass() < 1.1 * g0.Mass()))
+                throw std::runtime_error("mesh3d contact strip: '" + named[bi].name + "' went from " +
+                                         std::to_string(g0.Mass()) + " to " + std::to_string(g1.Mass()) +
+                                         " mm3 when its turns were seated");
+            for (TopExp_Explorer cx(BRepBuilderAPI_Transform(cut.Shape(), down).Shape(), TopAbs_SOLID); cx.More(); cx.Next())
+                bb.Add(out, cx.Current());
+            nSeats += touching;
+        }
+        if (nSeats > 0) {
+            named[bi].shape = out;
+            total += nSeats;
+            std::fprintf(stderr, "[mesh3d] contact strip: %d turn(s) rest on '%s' (%d solid(s)); it grows %.3g um and "
+                         "seats them\n", nSeats, named[bi].name.c_str(), nSolids, seat * 1e6);
+        }
+    }
+    return total;
+}
 
 std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
 
@@ -1097,6 +1178,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         named.swap(kept);
         if (named.empty()) throw std::runtime_error("mesh3d_from_mas: nothing left after dropping the accessory solids");
     }
+    // CONTACT STRIP (ABT #2701, Alf 2026-12-01): a turn resting on the bobbin sits in a 1 um seat (seat_turns_on_bobbin).
+    if (include_bobbin && accessories) seat_turns_on_bobbin(named, 1e-6);
     std::fprintf(stderr, "[mesh3d] %zu solids (segments=%d coating=%d symmetry=%s/%d planes)\n",
                  named.size(), opt.polygon_segments, (int)opt.paint_coating,
                  opt.symmetry.c_str(), symPlanes);
