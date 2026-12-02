@@ -38,6 +38,11 @@ enum class EnamelGateVerdict {
                       // certified) or the gate skipped (MVB_LEAD_NO_VALIDATE)
 };
 
+// THE ENAMEL GATE ON ONE HAND-BUILT ROUND WIRE, for the tests of the gate itself (ABT #2100): `pieces` in the order
+// the wire runs through them, each carrying its turn ordinal; the copper radius and the coated radius of the wire.
+// Returns the gate's verdict, or throws its Refusal (RefusalReason::ConductorCollision) exactly as a build does.
+EnamelGateVerdict enamelGateOnOneWire(const std::vector<Primitive>& pieces, double conductingRadius, double coatedRadius);
+
 // Real-winding geometry: ONE continuous copper body per (winding, parallel), replacing
 // TurnBuilder's independent closed loops when DrawConfig::useRealWindingGeometry is on.
 //

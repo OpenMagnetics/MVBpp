@@ -16,6 +16,7 @@
 #include "mvb/ConductorBuilder.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/NamedShape.h"
+#include "mvb/Refusal.h"
 #include "mvb/Utils.h"
 
 #include <nlohmann/json.hpp>
@@ -106,4 +107,78 @@ TEST_CASE("Enamel gate verdict: a build that throws leaves NotRun, not a previou
                                        mvb::DEFAULT_CORE_POLYGON_SEGMENTS, false, false, false,
                                        0.0, /*useRealWindingGeometry=*/true, false, false, &v));
     CHECK(v == EnamelGateVerdict::NotRun);
+}
+
+// ABT #2100. A wire is judged against itself wherever a whole stretch of wire lies between the two pieces: until
+// 2026-11 every pair of neighbouring turn ordinals was skipped, so a turn pressed into the next one passed as Certified.
+// A 0.5 mm wire (coated 0.534 mm) run as a 10 x 5 mm rectangle: out along x (turn 0), up, back along x and down again
+// (turn 1), stopping `gap` short of where it started. The down leg and the first leg are 25 mm of wire apart.
+TEST_CASE("Enamel gate: a wire is judged against its own neighbouring turn", "[gateverdict][abt2100]") {
+    const double copperRadius = 0.25e-3, coatedRadius = 0.267e-3;
+    auto piece = [](const gp_Pnt& a, const gp_Pnt& b, size_t turn, const char* label) {
+        mvb::Primitive p;
+        p.kind = mvb::Primitive::SEG;
+        p.seg = mvb::Seg{a, b};
+        p.turnOrdinal = turn;
+        p.label = label;
+        return p;
+    };
+    auto rectangle = [&](double gap) {
+        return std::vector<mvb::Primitive>{
+            piece(gp_Pnt(0, 0, 0), gp_Pnt(10e-3, 0, 0), 0, "first leg"),
+            piece(gp_Pnt(10e-3, 0, 0), gp_Pnt(10e-3, 5e-3, 0), 0, "up"),
+            piece(gp_Pnt(10e-3, 5e-3, 0), gp_Pnt(0, 5e-3, 0), 1, "back"),
+            piece(gp_Pnt(0, 5e-3, 0), gp_Pnt(0, gap, 0), 1, "down leg"),
+        };
+    };
+    // 1 mm between centrelines: almost two wire diameters, clear.
+    CHECK(mvb::enamelGateOnOneWire(rectangle(1e-3), copperRadius, coatedRadius) == EnamelGateVerdict::Certified);
+    // 0.4 mm between centrelines: 134 um inside the 0.534 mm coated envelope (and 100 um of copper in copper).
+    bool refused = false;
+    try {
+        mvb::enamelGateOnOneWire(rectangle(0.4e-3), copperRadius, coatedRadius);
+    } catch (const mvb::Refusal& refusal) {
+        refused = true;
+        CHECK(refusal.reason() == mvb::RefusalReason::ConductorCollision);
+    }
+    CHECK(refused);
+}
+
+// ABT #2694. current_transformer_complete (toroid T 25.3/14.8/10, Secondary of 100 turns of 0.5 mm wire): MKF's rim
+// crossings advance in a sawtooth, so a ring's face chords are a ramp of spans, and the "over-long chord keeps its own
+// tangent" rule (ABT #1183, a cut at twice the ring's median span) fell inside the ramp: the chord of transition 86
+// was bent to the shared tilt and the chord of transition 87 was not, and they closed to 0.510 mm where the coated
+// wire is 0.534 mm. With the gate judging neighbouring turns (ABT #2100) that is a refusal; with the over-long chord's
+// exemption decided by its measured clearance the design is certified.
+TEST_CASE("Enamel gate: the current transformer's consecutive toroid chords clear each other",
+          "[gateverdict][realwinding][toroid][abt2694]") {
+    const OpenMagnetics::Magnetic m = mvb::magnetic_autocomplete_safe(
+        load_magnetic("current_transformer_complete.json"), /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    EnamelGateVerdict v = EnamelGateVerdict::NotRun;
+    const auto all = build(builder, m, /*realWinding=*/true, /*skipChecks=*/false, &v);
+    REQUIRE_FALSE(all.empty());
+    CHECK(v == EnamelGateVerdict::Certified);
+}
+
+// ABT #2694. realwinding_toroid_3in (T 40/24/16, 60 turns of 2 mm wire, coated 2.074 mm): the winding turns round at
+// turn 20, and the ring-change wrap comes over the rim 5.83 deg past turn 20's crossing: 2.140 mm between the two
+// vertical runs, clear. Turn 20's rim corner cannot keep its own tangent (it leans into turn 21's tube on the other
+// side, 2.114 mm away), so it was drawn radially inward, and radially inward two neighbouring runs converge: the
+// corners met 2.034 mm apart, 40 um into the enamel, because the corner rule held a corner off its neighbours' tubes
+// only. Held off the ring-change wrap's top run as well, the corner settles between the two and the design is
+// certified.
+TEST_CASE("Enamel gate: a toroid wrap's rim corner clears the ring-change wrap beside it",
+          "[gateverdict][realwinding][toroid][abt2694]") {
+    const std::filesystem::path path = "tests/realwinding_fixtures/realwinding_toroid_3in.json";
+    REQUIRE(std::filesystem::exists(path));
+    std::ifstream in(path);
+    json mas; in >> mas;
+    const OpenMagnetics::Magnetic m = mvb::magnetic_autocomplete_safe(
+        mas.contains("magnetic") ? mas.at("magnetic") : mas, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    EnamelGateVerdict v = EnamelGateVerdict::NotRun;
+    const auto all = build(builder, m, /*realWinding=*/true, /*skipChecks=*/false, &v);
+    REQUIRE_FALSE(all.empty());
+    CHECK(v == EnamelGateVerdict::Certified);
 }

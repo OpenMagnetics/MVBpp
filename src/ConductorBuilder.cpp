@@ -1197,6 +1197,9 @@ double coatedRadiusOf(const ConductorPath& p) {
 EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& paths);
 // The mitred corners behind the corner capsules checkCollisions adds, by capsule (valid during one gate call).
 static thread_local std::map<const Primitive*, cert::MitreCorner> tlsMitreCornerOf;
+// ...and the joint each of them sits at: the index, in its path, of the piece that ENDS at the corner (ABT #2100: a
+// corner capsule is appended after the path's pieces, but along the wire it is where its joint is).
+static thread_local std::map<const Primitive*, size_t> tlsMitreJointOf;
 // A pair that failed with a corner capsule in it, judged against the corner itself: true when the corner (at
 // radius rCorner) is proven at least `threshold` from the other piece's centreline.
 static bool mitreCornerClears(const Primitive& pa, double ra, const Primitive& pb, double rb, double envelope) {
@@ -1283,11 +1286,13 @@ static Primitive curvedLegContinuation(const Primitive& pr, bool afterEnd, doubl
 EnamelGateVerdict checkCollisions(const std::vector<ConductorPath>& paths) {
     std::vector<ConductorPath> judged = paths;
     std::vector<std::vector<cert::MitreCorner>> cornersOf(judged.size());
+    std::vector<std::vector<size_t>> jointsOf(judged.size());
     for (size_t pi = 0; pi < judged.size(); ++pi) {
         auto& p = judged[pi];
         if (p.isRectangular) continue;   // rect pairs are judged on their own sections (rectPair)
         const double rc = coatedRadiusOf(p);
         std::vector<Primitive> corners;
+        std::vector<size_t> cornerJoint;
         auto& cornerGeom = cornersOf[pi];
         for (size_t i = 0; i + 1 < p.prims.size(); ++i) {
             const Primitive& a = p.prims[i];
@@ -1332,16 +1337,22 @@ EnamelGateVerdict checkCollisions(const std::vector<ConductorPath>& paths) {
                                      "(%.6f, %.6f, %.6f) mm\n", p.name.c_str(), a.label.c_str(), int(a.kind), b.label.c_str(),
                              int(b.kind), angle * 180.0 / std::numbers::pi, reach * 1e3, v.X() * 1e3, v.Y() * 1e3, v.Z() * 1e3);
             corners.push_back(corner);
+            cornerJoint.push_back(i);
         }
         p.prims.insert(p.prims.end(), corners.begin(), corners.end());
+        jointsOf[pi] = std::move(cornerJoint);
     }
     // The corners behind the capsules, keyed by the capsules' final addresses.
     tlsMitreCornerOf.clear();
+    tlsMitreJointOf.clear();
     for (size_t pi = 0; pi < judged.size(); ++pi) {
         const size_t n = cornersOf[pi].size(), base = judged[pi].prims.size() - n;   // appended last, in order
-        for (size_t k = 0; k < n; ++k) tlsMitreCornerOf[&judged[pi].prims[base + k]] = cornersOf[pi][k];
+        for (size_t k = 0; k < n; ++k) {
+            tlsMitreCornerOf[&judged[pi].prims[base + k]] = cornersOf[pi][k];
+            tlsMitreJointOf[&judged[pi].prims[base + k]] = jointsOf[pi][k];
+        }
     }
-    struct Clear { ~Clear() { tlsMitreCornerOf.clear(); } } clearAfter;
+    struct Clear { ~Clear() { tlsMitreCornerOf.clear(); tlsMitreJointOf.clear(); } } clearAfter;
     return checkCollisionsOfCapsules(judged);
 }
 
@@ -1412,6 +1423,29 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
     // envelope, the worst 0.6502 mm against 0.6790, which is 15 um of real overlap even after
     // crediting both wires' sampling sag. Counted here and reported unconditionally, so no design
     // can hide it again; whether it should THROW is a corpus-wide decision, not one to slip in.
+    // WHERE EACH PIECE LIES ALONG ITS OWN WIRE (ABT #2100): the stretch [from, to] of the path's length it covers,
+    // from the samples above. A mitre-corner capsule is appended after the path's pieces but sits at its joint, the
+    // end of the piece that arrives there. The neighbouring-turn rule below reads these.
+    std::vector<std::vector<double>> alongFrom(paths.size()), alongTo(paths.size());
+    for (size_t ci = 0; ci < paths.size(); ++ci) {
+        const auto& prims = paths[ci].prims;
+        alongFrom[ci].assign(prims.size(), 0.0);
+        alongTo[ci].assign(prims.size(), 0.0);
+        double at = 0.0;
+        for (size_t i = 0; i < prims.size(); ++i) {
+            if (tlsMitreJointOf.count(&prims[i])) continue;   // placed below, once its joint's piece is
+            double length = 0.0;
+            for (size_t k = 1; k < polys[ci][i].size(); ++k) length += polys[ci][i][k - 1].Distance(polys[ci][i][k]);
+            alongFrom[ci][i] = at;
+            alongTo[ci][i] = at + length;
+            at += length;
+        }
+        for (size_t i = 0; i < prims.size(); ++i) {
+            const auto joint = tlsMitreJointOf.find(&prims[i]);
+            if (joint == tlsMitreJointOf.end()) continue;
+            alongFrom[ci][i] = alongTo[ci][i] = alongTo[ci].at(joint->second);
+        }
+    }
     size_t coatedIntrusions = 0;
     double worstCoatedGap = std::numeric_limits<double>::max();
     double worstCoatedEnvelope = 0.0;
@@ -1459,8 +1493,19 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
                 for (size_t j = jStart; j < B.prims.size(); ++j) {
                     const auto& pa = A.prims[i];
                     const auto& pb = B.prims[j];
-                    // Adjacent turn ordinals of one conductor touch by construction. The two
-                    // TERMINALS of a one- or two-turn conductor share those ordinals yet run
+                    // WHAT A WIRE MAY BE CLOSE TO, OF ITSELF (ABT #2100). Two points of one wire are closer than
+                    // its diameter only while they are close ALONG it. Bent as tightly as a wire bends -- the inside
+                    // of the bend at zero radius, the centreline at half the coated diameter D -- two points s apart
+                    // along it are D sin(s / D) apart (Schur: no gentler curve brings them closer), which reaches D
+                    // at s = (pi / 2) D, half a turn of that bend. So pieces of neighbouring turns with less than
+                    // (pi / 2) D of wire between them are not judged against each other, and every other pair is:
+                    // the next lap of a helix, the next chord across a toroid's face and the turn a layer below are a
+                    // whole turn of wire away. Until 2026-11 every pair of adjacent turn ordinals was skipped, and
+                    // current_transformer_complete carried two consecutive bottom chords 24 um into each other's
+                    // enamel under a CERTIFIED verdict (ABT #2694). What this still does not judge: two pieces that
+                    // JOIN (the shared-endpoint rule below), whatever their length -- a lap against the very next
+                    // piece of the same wire.
+                    // The two TERMINALS of a one- or two-turn conductor share those ordinals yet run
                     // independently (a toroid's entrance and exit drops can sit at the same
                     // azimuth), so a pair tagged with different terminals is never exempt.
                     const bool crossTerminal =
@@ -1468,7 +1513,8 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
                     if (ci == cj && !crossTerminal &&
                         (pa.turnOrdinal > pb.turnOrdinal ? pa.turnOrdinal - pb.turnOrdinal
                                                          : pb.turnOrdinal - pa.turnOrdinal) <= 1) {
-                        continue;
+                        const double between = std::max(alongFrom[ci][j] - alongTo[ci][i], alongFrom[ci][i] - alongTo[ci][j]);
+                        if (between < 0.5 * std::numbers::pi * 2.0 * coatedRadiusOf(A)) continue;
                     }
                     // The shared-endpoint exemption, and when an entrance may touch its own exit.
                     // Two primitives that join are one path's continuation, so they are exempt.
@@ -5548,6 +5594,19 @@ void stitchPinLead(std::vector<Primitive>& prims, const PendingPinLead& pl, doub
 
 }  // namespace
 
+// The enamel gate on ONE hand-built round wire (declared in ConductorBuilder.h, for the tests of the gate itself).
+EnamelGateVerdict enamelGateOnOneWire(const std::vector<Primitive>& pieces, double conductingRadius, double coatedRadius) {
+    ConductorPath path;
+    path.name = "test wire";
+    path.winding = "test wire";
+    path.wireRadius = conductingRadius;
+    path.condRadius = conductingRadius;
+    path.coatedRadius = coatedRadius;
+    path.roundProfile = true;
+    path.prims = pieces;
+    return checkCollisions({path});
+}
+
 // Split one conductor's drawn terminal rects into the entrance and exit lead groups.
 //
 // MKF SAYS WHICH LEAD EACH RECT BELONGS TO (ABT #685): every drawn terminal rect carries the
@@ -8685,6 +8744,76 @@ struct ToroCross {
     bool hasOuter = true;
 };
 
+// The top run of a ring-change wrap, as the rim corners beside it meet it (ABT #2694). That wrap goes over the face on
+// a STRAIGHT chord from its bore crossing to its rim crossing, its two corner arcs in the chord's own vertical plane, so
+// seen from above the whole run is the segment pin -> pout; [yLow, yHigh] is the height of its centreline (corner arcs
+// from the tube top up to the chord).
+struct ToroRimRun {
+    gp_XY pin, pout;
+    double yLow = 0.0, yHigh = 0.0;
+    double coated = 0.0;   // the wire's coated radius
+};
+
+// Distance between two segments of the face plane; zero where they cross.
+double faceSegmentDistance(const gp_XY& a0, const gp_XY& a1, const gp_XY& b0, const gp_XY& b1) {
+    auto pointToSegment = [](const gp_XY& p, const gp_XY& s0, const gp_XY& s1) {
+        const gp_XY d = s1 - s0;
+        const double l2 = d.SquareModulus();
+        const double t = l2 < 1e-24 ? 0.0 : std::clamp((p - s0).Dot(d) / l2, 0.0, 1.0);
+        return (p - (s0 + d * t)).Modulus();
+    };
+    const gp_XY da = a1 - a0, db = b1 - b0;
+    const double denom = da.Crossed(db);
+    if (std::abs(denom) > 1e-24) {
+        const double s = (b0 - a0).Crossed(db) / denom, t = (b0 - a0).Crossed(da) / denom;
+        if (s >= 0.0 && s <= 1.0 && t >= 0.0 && t <= 1.0) return 0.0;
+    }
+    return std::min({pointToSegment(a0, b0, b1), pointToSegment(a1, b0, b1), pointToSegment(b0, a0, a1),
+                     pointToSegment(b1, a0, a1)});
+}
+
+// Distance between a circular arc of the face plane (centre, start point, signed sweep below half a turn) and a
+// segment; zero where they cross. Exact: the minimum is at an end of either, or where the segment passes nearest the
+// centre, or it is a crossing.
+double faceArcSegmentDistance(const gp_XY& centre, const gp_XY& start, double sweep, const gp_XY& s0, const gp_XY& s1) {
+    const gp_XY r0 = start - centre;
+    const double R = r0.Modulus();
+    auto onArc = [&](const gp_XY& p) {   // is the direction centre -> p inside the arc's sweep?
+        const gp_XY v = p - centre;
+        const double a = std::atan2(r0.Crossed(v), r0.Dot(v));
+        return sweep >= 0.0 ? (a >= 0.0 && a <= sweep) : (a <= 0.0 && a >= sweep);
+    };
+    const gp_XY end(centre.X() + r0.X() * std::cos(sweep) - r0.Y() * std::sin(sweep),
+                    centre.Y() + r0.X() * std::sin(sweep) + r0.Y() * std::cos(sweep));
+    auto pointToSegment = [&](const gp_XY& p) {
+        const gp_XY d = s1 - s0;
+        const double l2 = d.SquareModulus();
+        const double t = l2 < 1e-24 ? 0.0 : std::clamp((p - s0).Dot(d) / l2, 0.0, 1.0);
+        return (p - (s0 + d * t)).Modulus();
+    };
+    auto pointToArc = [&](const gp_XY& p) {
+        if (onArc(p)) return std::abs((p - centre).Modulus() - R);
+        return std::min((p - start).Modulus(), (p - end).Modulus());
+    };
+    double best = std::min({pointToSegment(start), pointToSegment(end), pointToArc(s0), pointToArc(s1)});
+    const gp_XY d = s1 - s0;
+    const double l2 = d.SquareModulus();
+    if (l2 >= 1e-24) {
+        const double tFoot = (centre - s0).Dot(d) / l2;
+        const gp_XY foot = s0 + d * tFoot;
+        const double h = (foot - centre).Modulus();
+        if (h < R) {   // the segment's line cuts the circle: a crossing inside both is contact
+            const double half = std::sqrt(R * R - h * h) / std::sqrt(l2);
+            for (const double t : {tFoot - half, tFoot + half})
+                if (t >= 0.0 && t <= 1.0 && onArc(s0 + d * t)) return 0.0;
+        }
+        else if (tFoot >= 0.0 && tFoot <= 1.0 && onArc(foot)) {
+            best = std::min(best, h - R);
+        }
+    }
+    return best;
+}
+
 // ---------------------------------------------------------------------------------------------
 // THE TOROID FACE SPIRAL WITH A PRESCRIBED CORNER HEADING (ABT #961, 2026-09-02).
 // ABT #685 made the face crossing a spiral (radius linear in azimuth) between the inner corner's
@@ -9205,7 +9334,9 @@ void appendToroWrap(ConductorPath& path, const ToroCross& c0, const ToroCross& c
                     // ABT #865: every rim crossing of the whole magnetic {pout, coated radius},
                     // for the conditional poloidal outer-corner rule below. nullptr = keep the
                     // natural tangent corners unconditionally (single-conductor callers).
-                    const std::vector<std::pair<gp_XY, double>>* rimTubes = nullptr) {
+                    const std::vector<std::pair<gp_XY, double>>* rimTubes = nullptr,
+                    // ABT #2694: the top runs of the ring-change wraps, which a TOP rim corner is held off as well.
+                    const std::vector<ToroRimRun>* rimRuns = nullptr) {
     auto P = [](const gp_XY& h, double y) { return gp_Pnt(h.X(), y, h.Y()); };
     auto pushSeg = [&](const gp_Pnt& a, const gp_Pnt& b, const char* what) {
         // A picometre threshold is meaningless next to a 0.34 mm wire whose own sampling sag is
@@ -9390,6 +9521,38 @@ void appendToroWrap(ConductorPath& path, const ToroCross& c0, const ToroCross& c
             const gp_XY closest(c0.pout.X() + u.X() * tPar, c0.pout.Y() + u.Y() * tPar);
             worst = std::min(worst, (tube - closest).Modulus() - (ownCoated + tubeCoated));
         }
+        // ABT #2694: A RING-CHANGE WRAP IS NOT ONLY ITS TUBE. Its top run reaches a bend radius inward of its rim
+        // crossing at the SAME height as this corner (its source station is of this ring), and two runs that leave
+        // neighbouring crossings radially converge: on realwinding_toroid_3in turn 20's crossing and the ring-change
+        // wrap's are 2.140 mm apart (coated wire 2.074 mm) and their corners, drawn poloidal, 2.034 mm. The natural
+        // heading is no answer there either -- it leans into turn 21's tube on the other side, 2.114 mm away -- so the
+        // corner has to be held off both, which is what the rotation search below does once this run is counted.
+        // Seen from above the corner and the run are two segments; their heights overlap, so the distance in the
+        // face plane is a lower bound of the distance in space. Top corners only: a ring-change wrap returns under
+        // the core at its own band depth, below the bottom corners of the wraps beside it.
+        if (rimRuns != nullptr && sign < 0.0) {
+            const gp_XY tip(c0.pout.X() + u.X(), c0.pout.Y() + u.Y());
+            const double yLow = c0.tube, yHigh = c0.tube + b;
+            for (const ToroRimRun& run : *rimRuns) {
+                const double E2 = ownCoated + run.coated;
+                if (run.yLow - yHigh >= E2 || yLow - run.yHigh >= E2) continue;   // passes over or under this corner
+                worst = std::min(worst, faceSegmentDistance(c0.pout, tip, run.pin, run.pout) - E2);
+            }
+        }
+        return worst;
+    };
+    // The chord bend of a candidate heading against the ring-change runs: both lie at the chord's height, so the
+    // distance in the face plane is the distance in space. Top only, as for the corner itself.
+    auto chordBendSlack = [&](const ToroChordBend& cb, bool top) {
+        double worst = std::numeric_limits<double>::max();
+        if (rimRuns == nullptr || !top) return worst;
+        const double ownCoated = coatedRadiusOf(path);
+        const double yChord = c0.tube + b;
+        for (const ToroRimRun& run : *rimRuns) {
+            const double E2 = ownCoated + run.coated;
+            if (run.yLow - yChord >= E2 || yChord - run.yHigh >= E2) continue;
+            worst = std::min(worst, faceArcSegmentDistance(cb.centre, cb.joint, cb.turn, run.pin, run.pout) - E2);
+        }
         return worst;
     };
     // `sign` is -1 for the TOP corner (whose footprint runs pout - heading*bend) and +1 for the
@@ -9417,9 +9580,12 @@ void appendToroWrap(ConductorPath& path, const ToroCross& c0, const ToroCross& c
                 bestSlack = std::max(bestSlack, slack);
                 if (slack < kRimClear) continue;
                 std::string why;
-                if (!trySolveToroChordBend(station, prescribed, c0.pout, cand, b, top, label, &why,
-                                           minArc))
-                    continue;   // no chord meets this rim heading: not a usable corner
+                const auto candBend = trySolveToroChordBend(station, prescribed, c0.pout, cand, b, top, label, &why, minArc);
+                if (!candBend) continue;   // no chord meets this rim heading: not a usable corner
+                // ABT #2694: the chord's bend arrives at the corner on this heading, and a run that converges on the
+                // corner's footprint converges on the last of the bend too: with the footprint alone the first heading
+                // that cleared left the bend 10 nm inside the ring-change wrap's chord (realwinding_toroid_3in).
+                if (chordBendSlack(*candBend, top) < kRimClear) continue;
                 return cand;
             }
         }
@@ -11147,6 +11313,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // ABT #865: every rim crossing (pout) with its coated radius — the conditional
     // poloidal outer-corner rule tests each natural corner against these.
     std::vector<std::pair<gp_XY, double>> allRimTubes;
+    // ABT #2694: the top runs of the ring-change wraps, filled per conductor just before its wraps are emitted (a
+    // conductor's own ring changes and those of the conductors emitted before it; the certified gate rules on the rest).
+    std::vector<ToroRimRun> allRimRuns;
     if (isToroidal) {
         for (const auto& ct : conductors) {
             const MAS::Wire& w = wireMap.at(ct.winding);
@@ -17285,6 +17454,54 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     auto dirFor = [&](size_t idx, double tilt) {
                         return sharedTilt[idx] ? dirAt(idx, tilt) : corners[idx].want;
                     };
+                    // ABT #2694: AN OVER-LONG CHORD KEEPS ITS OWN TANGENT ONLY WHILE THAT TANGENT CLEARS ITS NEIGHBOURS.
+                    // The ABT #1183 rule above is a cut on the span (twice the ring's median), and a cut can fall
+                    // inside a family: where MKF's rim crossings advance in a sawtooth against the stations, a ring's
+                    // chords are a RAMP of spans, and the cut then splits two neighbours of one ramp. On
+                    // current_transformer_complete (Secondary, ring 1, bottom) the chord of transition 86 spans
+                    // 4.27 deg = 1.89x the median and is bent to the shared tilt (spiral centre shifted 2.04 mm), the
+                    // chord of transition 87 spans 4.74 deg = 2.10x and kept its natural tangent (shift 0.06 mm): the
+                    // bowed one closes on the unbowed one to 0.510 mm where the coated wire is 0.534 mm, 24 um of
+                    // enamel, in a pair nothing measured (same wire, consecutive transitions). So the exemption is
+                    // decided by measurement: the natural tangent stays unless it is CERTIFIED short against a
+                    // same-ring neighbour of this half while the shared tilt is certified clear of them. Two corners
+                    // of one half are never one piece of wire -- consecutive transitions are a whole turn apart --
+                    // so the neighbours here include the same wire's.
+                    for (size_t idx : half) {
+                        if (sharedTilt[idx]) continue;
+                        const auto& k = corners[idx];
+                        auto worstAgainstNeighbours = [&](const gp_XY& d) {
+                            Primitive myArc, mySp;
+                            if (!makeFootprint(k, d, myArc, mySp)) return -std::numeric_limits<double>::infinity();
+                            double worst = std::numeric_limits<double>::max();
+                            for (size_t j2 : half) {
+                                if (j2 == idx) continue;
+                                const auto& other = corners[j2];
+                                if (other.ring != k.ring) continue;
+                                const double E2 = k.coatedRw + other.coatedRw;
+                                if ((k.station - other.station).Modulus() > 2.0 * E2 + k.bend + other.bend) continue;
+                                Primitive otherArc, otherSp;
+                                if (!makeFootprint(other, dirFor(j2, tilt0), otherArc, otherSp))
+                                    return -std::numeric_limits<double>::infinity();
+                                for (const Primitive* u : {&myArc, &mySp})
+                                    for (const Primitive* v : {&otherArc, &otherSp})
+                                        worst = std::min(worst, cert::boundedMinDist(*u, *v, 0.25 * kCertEpsilon, 20000).lb - E2);
+                            }
+                            return worst;
+                        };
+                        const double naturalSlack = worstAgainstNeighbours(k.want);
+                        if (naturalSlack >= -kCertEpsilon) continue;
+                        const double sharedSlack = worstAgainstNeighbours(dirAt(idx, tilt0));
+                        if (std::getenv("MVB_TORO_ARC_DIAG")) {
+                            std::cerr.precision(6);
+                            std::cerr << "[span] " << k.winding << " p" << k.parallel << " t" << k.transition << " ring" << k.ring
+                                      << (k.top ? " top" : " bottom") << ": its natural tangent is " << -naturalSlack * 1e9
+                                      << " nm inside a neighbour's coated envelope; on the shared tilt the certified slack is "
+                                      << sharedSlack * 1e9 << " nm" << (sharedSlack >= -kCertEpsilon ? " -- it takes the shared tilt" : " -- it keeps its natural tangent")
+                                      << " (ABT #2694)" << std::endl;
+                        }
+                        if (sharedSlack >= -kCertEpsilon) sharedTilt[idx] = true;
+                    }
                     auto pairIndices = [&]() {
                         std::vector<std::pair<size_t, size_t>> out;
                         for (size_t a2 = 0; a2 < half.size(); ++a2)
@@ -17741,6 +17958,18 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                            : found->second;
             };
 
+            // ABT #2694: this conductor's ring-change wraps, known before any of its wraps is emitted, because the wrap
+            // BEFORE a ring change is the one whose rim corner has to stay off it.
+            if (!toroBandForAll) {
+                const double runBend = opts.effectiveBend(wireBendOf(ct.winding));
+                for (size_t i = 0; i + 1 < turns.size(); ++i) {
+                    if (ringIndexOfInner(toroCrossRaw(turns[i]).pin) == ringIndexOfInner(toroCrossRaw(turns[i + 1]).pin))
+                        continue;
+                    const ToroCross c0 = toroCross(turns[i]);
+                    allRimRuns.push_back({c0.pin, c0.pout, c0.tube, c0.tube + runBend, coatedRadiusOf(path)});
+                }
+            }
+
             // WRAPS FIRST, leads after: the lead router validates candidates against the
             // emitted primitives, so the winding must exist before its terminals are dressed.
             // A ring change is the Z-connection transition (dragback over the top); everything
@@ -17804,7 +18033,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     appendToroWrap(path, c0, c1, toroBend, wrapDepthOds(i) * od, wlabel, i,
                                    opts.toroidMitreCorners || toroBendSharp,
                                    toroCornerDir(i, true), toroCornerDir(i, false),
-                                   &allRimTubes);
+                                   &allRimTubes, &allRimRuns);
             }
 
             const size_t wrapPrimCount = path.prims.size();
