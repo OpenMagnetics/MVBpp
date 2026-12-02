@@ -14,6 +14,11 @@
 #include "mvb/mesh/SizeField.h"
 #include "mvb/mesh/SurfaceCorridors.h"
 
+#include <BRepCheck_Analyzer.hxx>
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include "mvb/Utils.h"
+#include <numbers>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -733,6 +738,46 @@ TEST_CASE("walk_ring hands a section ring over end to end, whatever order it was
 // zero-angle air wedge along the contact line that no tetrahedron can fill (E 25/13/7 flyback: 149 below gamma 1e-6).
 // seat_turns_on_bobbin grows the bobbin 1 um and cuts the turn out of it: the turn sits in a flat seat 2 sqrt(2 r d)
 // wide, does not overlap the plastic, and a turn that only comes near the bobbin is left alone.
+TEST_CASE("A faceted round-column ring is one closed solid with no end caps and no self-intersection", "[mesh-io][polygon-ring]") {
+    // ABT #2734/#2735: the closed-turn ring of a ROUND column (ETD 29 wire: 0.4275 mm radius at 6.88 mm) was a ruled
+    // loft whose last section sat on its first; OCCT made it an open loft with two coincident end caps, 25 BOPAlgo
+    // self-intersections per ring, and gmsh failed on the seam (overlapping facets, or zero-quality slivers).
+    const double R = 6.88e-3, r = 0.4275e-3, y = -1.0e-3;
+    const int M = 12, N = 12;
+    TopoDS_Shape ring = mvb::build_polygon_ring(R, r, y, M, N);
+    REQUIRE(!ring.IsNull());
+    int solids = 0, faces = 0, planar = 0;
+    for (TopExp_Explorer e(ring, TopAbs_SOLID); e.More(); e.Next()) ++solids;
+    for (TopExp_Explorer e(ring, TopAbs_FACE); e.More(); e.Next()) {
+        ++faces;
+        if (BRepAdaptor_Surface(TopoDS::Face(e.Current())).GetType() == GeomAbs_Plane) ++planar;
+    }
+    CHECK(solids == 1);
+    CHECK(faces == M * N);          // the side facets only: no end caps
+    CHECK(planar == M * N);
+    CHECK(BRepCheck_Analyzer(ring).IsValid());
+    BOPAlgo_ArgumentAnalyzer analyzer;
+    analyzer.SetShape1(ring);
+    analyzer.SelfInterMode() = Standard_True;
+    analyzer.Perform();
+    CHECK_FALSE(analyzer.HasFaulty());
+    // Volume, exactly: in a sector of angle a = 2 pi / N a section point at radius rho sweeps the chord of a
+    // triangle of area rho^2 sin(a) / 2 about the axis, so the sector holds sin(a) x (first moment of the section
+    // about the axis) = sin(a) A R, and the ring N sin(2 pi / N) A R. Positive: the shell faces outward.
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(ring, props);
+    const double sectionArea = 0.5 * M * r * r * std::sin(2.0 * std::numbers::pi / M);
+    CHECK(props.Mass() > 0.0);
+    CHECK(props.Mass() == Catch::Approx(N * std::sin(2.0 * std::numbers::pi / N) * sectionArea * R).epsilon(1e-9));
+    // It stays where the turn is: radial extent R + r, axial extent 2 r about y (the box carries the shape's
+    // tolerance, ~0.1 um a side).
+    Bnd_Box box; BRepBndLib::Add(ring, box);
+    double x0, y0, z0, x1, y1, z1; box.Get(x0, y0, z0, x1, y1, z1);
+    CHECK(x1 == Catch::Approx(R + r).margin(1e-6));
+    CHECK(y1 - y0 == Catch::Approx(2.0 * r).margin(1e-6));
+    CHECK(0.5 * (y0 + y1) == Catch::Approx(y).margin(1e-6));
+}
+
 TEST_CASE("A turn resting on the bobbin sits in a 1 um seat; a turn near it is not touched", "[mesh-io][contact-seat]") {
     const double r = 0.531e-3, len = 6e-3, seat = 1e-6;
     // Bobbin: a plate whose top face is y = 0. Turn A lies on it (axis at y = r), turn B 0.1 mm above it.

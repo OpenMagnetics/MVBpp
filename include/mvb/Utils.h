@@ -85,10 +85,10 @@ TopoDS_Wire build_polygon_circle(double radius, int segments, bool circumscribed
 TopoDS_Shape build_polygon_cylinder(double height, double radius, int segments,
                                     bool circumscribed = false);
 
-// Build a ring (torus approximation) as a solid by lofting a polygonal
-// circular cross-section (cross_segments sides) at `revolution_segments`
-// azimuthal stations around the Y axis. Produces only PLANAR faces — STEP
-// export contains no CYLINDRICAL / TOROIDAL / SURFACE_OF_REVOLUTION.
+// Build a ring (torus approximation) as ONE closed solid of planar faces: a polygonal circular cross-section
+// (cross_segments sides) at `revolution_segments` azimuthal stations around the Y axis, its neighbouring stations
+// joined by planar trapezoids (no end caps, no seam). STEP export contains no CYLINDRICAL / TOROIDAL /
+// SURFACE_OF_REVOLUTION. Throws if the facets do not sew into one closed shell.
 // turn_radius = major radius, wire_radius = minor, y = ring plane height.
 // revolution_segments <= 0 falls back to a classical MakeRevol (analytic).
 TopoDS_Shape build_polygon_ring(double turn_radius, double wire_radius,

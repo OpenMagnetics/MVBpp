@@ -448,12 +448,9 @@ static TopoDS_Shape build_concentric_round_column_turn(double turn_radius, doubl
     }
 
     if (revolution_segments > 0) {
-        TopoDS_Shape ring = build_polygon_ring(turn_radius, wire_radius,
-                                                height_pos, segments,
-                                                revolution_segments);
-        if (!ring.IsNull()) return ring;
-        std::cerr << "WARN build_concentric_round_column_turn: polygon ring "
-                     "failed, falling back to MakeRevol\n";
+        // ABT #2734/#2735: one closed solid of planar faces, or a throw. The revolve below (2 pi - 1e-6) is not a
+        // fallback for it: it leaves the same zero-thickness seam the ring used to have.
+        return build_polygon_ring(turn_radius, wire_radius, height_pos, segments, revolution_segments);
     }
 
     gp_Ax2 profile_plane(gp_Pnt(turn_radius, height_pos, 0.0),

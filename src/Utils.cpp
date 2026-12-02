@@ -5,6 +5,12 @@
 #include "constructive_models/MasMigration.h"   // MKF's reader of older MAS files
 #include <algorithm>
 #include <vector>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRep_Tool.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -146,35 +152,65 @@ TopoDS_Shape build_polygon_ring(double turn_radius, double wire_radius,
                                       2.0 * std::numbers::pi - 1e-6).Shape();
     }
 
-    // ThruSections: place `revolution_segments` copies of the polygonal
-    // cross-section around the Y axis at angles 0, 2π/N, ..., 2π — the
-    // loft between consecutive sections uses RULED (planar) faces.
-    BRepOffsetAPI_ThruSections gen(/*IsSolid*/ Standard_True, /*IsRuled*/ Standard_True);
-    gen.SetSmoothing(Standard_False);
-
-    TopoDS_Wire base = build_polygon_circle(wire_radius, cross_segments);
-    // Place base at (turn_radius, y, 0), with the face's local Z along the
-    // azimuthal (φ̂) direction at that angle — so rotating around Y sweeps
-    // the polygon's plane through the ring.
-    for (int i = 0; i <= revolution_segments; ++i) {
-        double angle = 2.0 * std::numbers::pi * static_cast<double>(i)
-                       / static_cast<double>(revolution_segments);
-        double cx = turn_radius * std::cos(angle);
-        double cz = turn_radius * std::sin(angle);
-        // Plane at this station: normal = tangent (azimuthal), X axis = radial
-        gp_Dir tangent(-std::sin(angle), 0.0, std::cos(angle));
-        gp_Dir radial(std::cos(angle), 0.0, std::sin(angle));
-        gp_Ax3 from(gp_Pnt(0,0,0), gp_Dir(0,0,1), gp_Dir(1,0,0));
-        gp_Ax3 to(gp_Pnt(cx, y, cz), tangent, radial);
-        gp_Trsf t;
-        t.SetDisplacement(from, to);
-        BRepBuilderAPI_Transform placer(base, t);
-        TopoDS_Wire placed = TopoDS::Wire(placer.Shape());
-        gen.AddWire(placed);
+    // ABT #2734/#2735: the ring is built from its own planar faces, sewn into one closed solid. It used to be a ruled
+    // ThruSections loft over N + 1 sections whose last one coincides with the first: OCCT closed it as an OPEN loft
+    // with two end caps on the same plane, so every ring carried a zero-thickness seam at azimuth 0 (25 BOPAlgo
+    // self-intersections per turn on an ETD 29) and gmsh met overlapping facets or zero-quality slivers there. The
+    // surface is the same: between neighbouring stations a polygon edge sweeps a planar isosceles trapezoid (its two
+    // chords are both perpendicular to the azimuth bisector), so each face is exactly the ruled face the loft made.
+    if (cross_segments < 3) {
+        throw std::invalid_argument("build_polygon_ring: a faceted ring needs at least 3 cross-section sides");
     }
-    gen.Build();
-    if (!gen.IsDone()) return TopoDS_Shape();
-    return gen.Shape();
+    if (revolution_segments < 3) {
+        throw std::invalid_argument("build_polygon_ring: a faceted ring needs at least 3 azimuthal stations");
+    }
+    if (!(wire_radius > 0.0) || !(turn_radius > wire_radius)) {
+        throw std::invalid_argument("build_polygon_ring: needs 0 < wire radius < turn radius");
+    }
+    // Station i (azimuth 2 pi i / N about +Y), polygon vertex j (angle 2 pi j / M in the plane of the radial
+    // direction and +Y, as build_polygon_circle places it): computed once and shared by every face that uses it.
+    const int N = revolution_segments, M = cross_segments;
+    std::vector<std::vector<gp_Pnt>> vertex(N, std::vector<gp_Pnt>(M));
+    for (int i = 0; i < N; ++i) {
+        const double azimuth = 2.0 * std::numbers::pi * i / N;
+        for (int j = 0; j < M; ++j) {
+            const double phi = 2.0 * std::numbers::pi * j / M;
+            const double rho = turn_radius + wire_radius * std::cos(phi);
+            vertex[i][j] = gp_Pnt(rho * std::cos(azimuth), y + wire_radius * std::sin(phi), rho * std::sin(azimuth));
+        }
+    }
+    BRepBuilderAPI_Sewing sewing(1e-9 * turn_radius);
+    for (int i = 0; i < N; ++i) {
+        const int k = (i + 1) % N;
+        for (int j = 0; j < M; ++j) {
+            const int l = (j + 1) % M;
+            BRepBuilderAPI_MakePolygon quad(vertex[i][j], vertex[i][l], vertex[k][l], vertex[k][j], Standard_True);
+            BRepBuilderAPI_MakeFace face(quad.Wire(), Standard_True);
+            if (!face.IsDone()) {
+                throw std::runtime_error("build_polygon_ring: a ring facet is not planar");
+            }
+            sewing.Add(face.Face());
+        }
+    }
+    sewing.Perform();
+    TopoDS_Shell shell;
+    int shells = 0;
+    for (TopExp_Explorer e(sewing.SewedShape(), TopAbs_SHELL); e.More(); e.Next()) { shell = TopoDS::Shell(e.Current()); ++shells; }
+    if (shells != 1 || !BRep_Tool::IsClosed(shell)) {
+        throw std::runtime_error("build_polygon_ring: the ring facets did not sew into one closed shell");
+    }
+    BRepBuilderAPI_MakeSolid solidMaker(shell);
+    if (!solidMaker.IsDone()) {
+        throw std::runtime_error("build_polygon_ring: the closed ring shell did not make a solid");
+    }
+    TopoDS_Solid solid = solidMaker.Solid();
+    // Orient the shell outward (the facets were added in no particular orientation).
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(solid, props);
+    if (props.Mass() < 0.0) solid.Reverse();
+    // Its validity (BRepCheck, BOPAlgo self-intersection) is verified by the [polygon-ring] test, not here: no
+    // verification passes while a 3D is generated (Alf, 2026-11-30).
+    return solid;
 }
 
 TopoDS_Shape rotate_shape(const TopoDS_Shape& shape, double rx, double ry, double rz) {
