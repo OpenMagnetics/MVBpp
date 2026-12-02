@@ -58,6 +58,19 @@ namespace mvb {
 
 using json = nlohmann::json;
 
+// The bobbin with what pierces it cut out. A cut the kernel does not deliver is thrown (BobbinCutFailure); the debug
+// drawing (--skip-collision-check) reports it as a finding and draws the bobbin uncut, overlapping the piercing parts.
+static TopoDS_Shape cutBobbinOrFinding(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Shape>& piercing, bool debugDrawing) {
+    try {
+        return cut_bobbin(bobbin, piercing);
+    } catch (const BobbinCutFailure& failure) {
+        if (!debugDrawing && !std::getenv("MVB_SKIP_COLLISION_CHECK")) throw;
+        std::cerr << "[MagneticBuilder] FINDING (debug drawing, not a part): " << failure.what()
+                  << "; the bobbin is drawn uncut" << std::endl;
+        return bobbin;
+    }
+}
+
 // The coating thickness to DRAW, resolved from the MAS the caller handed in.
 //
 // Only a coating the design actually declares is drawn. MKF's Core::get_coating_thickness()
@@ -1331,7 +1344,7 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const MAS::Magnetic& magn
                 // ABT #1176: a magnetic shunt owns the former volume it passes through.
                 for (auto& shunt : ShuntBuilder::buildShuntsNamed(magnetic))
                     piercing.push_back(std::move(shunt.shape));
-                bobbin.shape = cut_bobbin(bobbin.shape, piercing);
+                bobbin.shape = cutBobbinOrFinding(bobbin.shape, piercing, diagnosticSkipCollisionCheck_);
                 if (!bobbin.shape.IsNull()) all.push_back(bobbin);
             }
         }
@@ -1493,7 +1506,7 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const OpenMagnetics::Magn
             // ABT #1176: a magnetic shunt owns the former volume it passes through.
             for (auto& shunt : ShuntBuilder::buildShuntsNamed(magnetic))
                 piercing.push_back(std::move(shunt.shape));
-            bobbin.shape = cut_bobbin(bobbin.shape, piercing);
+            bobbin.shape = cutBobbinOrFinding(bobbin.shape, piercing, diagnosticSkipCollisionCheck_);
             if (!bobbin.shape.IsNull()) all.push_back(bobbin);
         }
     }

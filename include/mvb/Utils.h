@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 
 #include "MAS.hpp"
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -139,6 +140,10 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
 bool is_shape_usable(const TopoDS_Shape& shape);
 // `piercing`: the tools that pass THROUGH a bobbin solid (pins, shunts, a foil's axial lead), cut out of it.
 // What only rests against the bobbin (the core, the wound turns) takes nothing out of it and is not a tool.
+// The kernel did not deliver the cut of a bobbin solid: it did not finish, returned nothing, or returned a solid that is
+// inverted or has lost more than half of its volume (a collapse: what pierces a bobbin never takes half of it).
+struct BobbinCutFailure : std::runtime_error { using std::runtime_error::runtime_error; };
+// Throws BobbinCutFailure instead of handing back the uncut solid (ABT #2236: the uncut bobbin overlaps what pierces it).
 TopoDS_Shape cut_bobbin(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Shape>& piercing);
 
 } // namespace mvb

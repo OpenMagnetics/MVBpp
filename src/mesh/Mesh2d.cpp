@@ -1,3 +1,4 @@
+#include "mvb/Refusal.h"
 #include "mvb/mesh/Mesh2d.h"
 // Moved verbatim from OMFEM src/meshing/MasMesher.cpp at 59cc050 (ABT #1588, step 6): namespace omfem ->
 // mvb::mesh, MasMeshOptions -> MeshOptions, mesh_from_mas -> mesh2d_from_mas taking the parsed magnetic
@@ -681,6 +682,28 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             "mesh_from_mas: the 2D section overlaps the core: " + std::to_string(area * 1e6) +
             " mm^2 around (" + std::to_string(gx * 1e3) + ", " + std::to_string(gy * 1e3) +
             ") mm is claimed by " + who + ". The geometry puts a solid inside the ferrite.");
+    }
+
+    // ABT #2513: no two conductors may claim the same piece of the section. The descending-area rule hands an overlap
+    // to one of them, so MKF's four toroid bore turns placed 2.3 mm apart for a 3.72 mm wire (ABT #2512) were meshed
+    // with 'turn 48_inner' at 5.31 mm^2 instead of 10.56, and it surfaced only as a fill factor of 1.02 in OMFEM's
+    // litz homogenisation. A turn's own copper disk lies inside its own face by construction: the same conductor.
+    for (const auto& [surf, claims] : surf_claims) {
+        if (claims.size() < 2) continue;
+        std::set<std::string> conductors;
+        for (const auto& r : claims) {
+            if (r.rfind("turn_", 0) == 0) conductors.insert(r.substr(5));
+            else if (r.rfind("copper_", 0) == 0) conductors.insert(r.substr(7));
+        }
+        if (conductors.size() < 2) continue;
+        double gx, gy, gz; gmsh::model::occ::getCenterOfMass(2, surf, gx, gy, gz);
+        double area = 0.0; gmsh::model::occ::getMass(2, surf, area);
+        std::string who;
+        for (const auto& c : conductors) who += (who.empty() ? "" : ", ") + c;
+        throw mvb::Refusal(mvb::RefusalReason::InconsistentMasData,
+            "mesh_from_mas: two conductors overlap in the 2D section: " + std::to_string(area * 1e6) +
+            " mm^2 around (" + std::to_string(gx * 1e3) + ", " + std::to_string(gy * 1e3) +
+            ") mm is claimed by " + who + ". The MAS places these turns inside each other.");
     }
 
     // group surfaces; unassigned = air. Split turns by centroid x sign (+/-).

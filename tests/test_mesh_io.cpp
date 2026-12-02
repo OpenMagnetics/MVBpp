@@ -11,6 +11,7 @@
 #include "mvb/NamedShape.h"
 #include "mvb/mesh/MeshSupport.h"
 #include "mvb/mesh/Mesher.h"
+#include "mvb/Refusal.h"
 #include "mvb/mesh/SizeField.h"
 #include "mvb/mesh/SurfaceCorridors.h"
 
@@ -711,6 +712,25 @@ TEST_CASE("mesh2d_from_mas gives each parallel of a turn its own region", "[mesh
     REQUIRE(mesh2d_from_mas(mas.at("magnetic"), magnetic) == magnetic.out_msh);
     CHECK(turns(regions2d(magnetic.out_msh)) == expected);
 
+    std::remove(magnetic.out_msh.c_str());
+}
+
+// ABT #2513: two conductors claiming the same piece of the section are refused with both names, the area and the
+// place. The fixture stores MKF's own overlapping bore turns (ABT #2512): a 3.72 mm flattened litz at 2.3 mm spacing.
+TEST_CASE("mesh2d_from_mas refuses two turns that overlap in the section", "[mesh-2d][abt2513]") {
+    std::ifstream f(MAS_COMPLETE_DIR "/abt2511_t50_flattened_litz.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    MeshOptions magnetic;
+    magnetic.out_msh = "/tmp/mvbpp_mesh2d_abt2513.msh";
+    try {
+        mesh2d_from_mas(mas.contains("magnetic") ? mas.at("magnetic") : mas, magnetic);
+        FAIL("the overlapping turns were meshed");
+    } catch (const mvb::Refusal& refusal) {
+        INFO(refusal.what());
+        CHECK(refusal.reason() == mvb::RefusalReason::InconsistentMasData);
+        CHECK_FALSE(std::string(refusal.what()).empty());
+    }
     std::remove(magnetic.out_msh.c_str());
 }
 

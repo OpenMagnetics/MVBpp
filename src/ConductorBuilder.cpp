@@ -105,6 +105,7 @@
 #include <Standard_Failure.hxx>
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -4645,16 +4646,15 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                     const double ovB = (i + 1 < e || e < path.prims.size()) ? 0.35 * path.wireRadius : 0.0;
                     gp_Pnt a2(ptrs[i]->seg.a.XYZ() - d * ovA);
                     try {
-                        // 10% PROUD in height: the lead crosses the wrap with both rect
-                        // sections axially aligned, so exact-height prisms meet the wrap in
-                        // COPLANAR top/bottom faces -- the boolean's tangent T-junction line
-                        // is exactly the edge tetgen cannot recover (measured on 03_buck:
-                        // edge 3/3 on curve 34, at every ladder size down to 49 um). A lead
-                        // 5% proud each side turns every intersection transversal; the extra
-                        // copper is confined to the short lead runs.
+                        // The lead is drawn at the wire's own section (ABT #2566). It used to be built 10 % taller,
+                        // because exact-height prisms met the wrap in coplanar top and bottom faces whose tangent
+                        // T-junction line tetgen could not recover (03_buck, 2026-08); that put copper in the STEP that
+                        // is not in the design. The pieces of a conductor are welded into one body before they are
+                        // meshed, so the coplanar faces are one face there.
+                        if (diagR) std::cerr << "[rect-wire] lead prism '" << ptrs[i]->label << "' (run " << k << ")\n";
                         TopoDS_Face prof = BRepBuilderAPI_MakeFace(
                             rectProfileWire(a2, gp_Dir(d), gp_Dir(0, 1, 0),
-                                            path.wireWidth, 1.10 * path.wireHeight, path.wireCornerRadius)).Face();
+                                            path.wireWidth, path.wireHeight, path.wireCornerRadius)).Face();
                         TopoDS_Shape prism =
                             BRepPrimAPI_MakePrism(prof, gp_Vec(d) * (len + ovA + ovB)).Shape();
                         if (prism.IsNull()) { okAll = false; rectFailWhy = "lead prism null (run " + std::to_string(k) + ")"; break; }
@@ -21147,13 +21147,24 @@ smoothLinksOf(p, pi);
         std::cerr << "[ConductorBuilder] DIAGNOSTIC: collisions are REPORTED, not refused (--skip-"
                      "collision-check / MVB_SKIP_COLLISION_CHECK) -- the geometry below may contain "
                      "overlapping conductors and is not a valid part.\n";
+    // MVB_CHECK_TIME=1: what the judging passes cost, in process CPU seconds (the gate is single-threaded).
+    const bool timeChecks = std::getenv("MVB_CHECK_TIME") != nullptr;
+    const std::clock_t checksStart = std::clock();
     if (!pendingPinLeads.empty())
         checkPinLeadClearance(paths, bobbinPd, opts.coreObstacles);
     {
+        const std::clock_t gateStart = std::clock();
         const EnamelGateVerdict verdict = checkCollisions(paths);
+        const std::clock_t gateEnd = std::clock();
         // The port-plane gate (ABT #1400) throws, so a refused port leaves the verdict at NotRun.
         checkPortPlanes(paths, pinEnds);
         checkWindowContainment(paths, windowBoundsPerPath);
+        if (timeChecks)
+            std::fprintf(stderr, "[check-time] pin leads %.3f s, enamel gate %.3f s, port planes + window %.3f s, all checks %.3f s; "
+                                 "process CPU so far %.3f s\n",
+                         double(gateStart - checksStart) / CLOCKS_PER_SEC, double(gateEnd - gateStart) / CLOCKS_PER_SEC,
+                         double(std::clock() - gateEnd) / CLOCKS_PER_SEC, double(std::clock() - checksStart) / CLOCKS_PER_SEC,
+                         double(std::clock()) / CLOCKS_PER_SEC);
         // Published only once containment has also passed (it throws otherwise). A diagnostic
         // build's gates certify nothing, whatever they found: its verdict is Skipped.
         if (opts.enamelGateVerdictOut)

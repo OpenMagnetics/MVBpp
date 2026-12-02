@@ -1,5 +1,11 @@
 // A refusal carries its reason (mvb::RefusalReason), so nobody has to read its message to know what it is.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS_Shape.hxx>
+#include <gp_Pnt.hxx>
 #include "constructive_models/Magnetic.h"
 #include "mvb/Refusal.h"
 #include "mvb/Utils.h"
@@ -68,4 +74,21 @@ TEST_CASE("A real-winding wind MKF could not make at all is refused as MkfProduc
     CHECK(refused);
     // The ideal wind of the same record is not refused: the design is drawable, only not as a real winding.
     CHECK_NOTHROW(mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/false));
+}
+
+// ABT #2236. A bobbin cut the kernel does not deliver used to hand back the UNCUT solid without a word, so the bobbin
+// overlapped the pin or shunt that pierces it. What pierces a bobbin never takes half of it: a cut that leaves less
+// than half is a collapsed cut, and it is thrown.
+TEST_CASE("A bobbin cut that collapses is thrown, not replaced by the uncut bobbin", "[refusal][abt2236]") {
+    const double mm = 1e-3;
+    const TopoDS_Shape bobbin = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10 * mm, 10 * mm, 10 * mm).Shape();
+    // a pin through it: the cut is delivered, and the pin's volume is gone from the bobbin
+    const TopoDS_Shape pin = BRepPrimAPI_MakeBox(gp_Pnt(4 * mm, -1 * mm, 4 * mm), 2 * mm, 12 * mm, 2 * mm).Shape();
+    const TopoDS_Shape cut = mvb::cut_bobbin(bobbin, {pin});
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(cut, props);
+    CHECK(props.Mass() == Catch::Approx(960e-9).epsilon(1e-9));   // 1000 mm3 less the 2 x 2 x 10 mm3 inside it
+    // a "piercing" part that takes 70 % of the solid: not a pierce, and not handed back uncut
+    const TopoDS_Shape slab = BRepPrimAPI_MakeBox(gp_Pnt(-1 * mm, -1 * mm, -1 * mm), 12 * mm, 12 * mm, 8 * mm).Shape();
+    CHECK_THROWS_AS(mvb::cut_bobbin(bobbin, {slab}), mvb::BobbinCutFailure);
 }

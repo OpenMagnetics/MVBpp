@@ -603,7 +603,9 @@ TopoDS_Shape cut_bobbin(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Sha
     // ~quadratic-on-tools growth in OCCT's internal data structures).
     constexpr std::size_t BOP_TOOL_CHUNK = 8;
 
+    std::size_t solidIndex = 0;
     for (const auto& solid : solids) {
+        const std::size_t thisSolid = solidIndex++;
         TopoDS_Shape solidScaled = BRepBuilderAPI_Transform(solid, up).Shape();
         Bnd_Box solidBox;
         BRepBndLib::Add(solidScaled, solidBox);
@@ -621,6 +623,7 @@ TopoDS_Shape cut_bobbin(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Sha
 
         TopoDS_Shape current = solidScaled;
         bool ok = true;
+        std::string why;
         for (std::size_t i = 0; i < relevant.size();) {
             TopTools_ListOfShape args, batchTools;
             args.Append(current);
@@ -639,23 +642,22 @@ TopoDS_Shape cut_bobbin(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Sha
             cutter.SetCheckInverted(false);
             cutter.SetNonDestructive(false);
             cutter.Build();
-            if (!cutter.IsDone()) { ok = false; break; }
+            if (!cutter.IsDone()) { why = "the cut did not finish"; ok = false; break; }
             TopoDS_Shape step = cutter.Shape();
-            if (step.IsNull())   { ok = false; break; }
+            if (step.IsNull())   { why = "the cut returned no shape"; ok = false; break; }
             current = step;
         }
-        if (!ok) {
-            cbld.Add(resultComp, solid);
-            continue;
-        }
+        if (!ok)
+            throw BobbinCutFailure("cut_bobbin: bobbin solid " + std::to_string(thisSolid) + " of " + std::to_string(solids.size()) +
+                                   " against " + std::to_string(relevant.size()) + " piercing part(s): " + why);
 
         // Validate the cut before accepting it. The winding sits AGAINST the bobbin -- the
         // wire's inner radius equals the column's outer radius and the turns fit between the
         // flanges -- so a correct cut removes at most thin tangent slivers, never a large
         // fraction of a solid. OCCT's boolean (especially on an analytic exact-cylinder flange,
         // and non-deterministically under the parallel path) can instead COLLAPSE a solid to a
-        // degenerate/inverted sheet. Detect either failure by volume and keep the ORIGINAL
-        // solid uncut rather than emit the corrupt result.
+        // degenerate/inverted sheet. Detect either failure by volume and THROW: the uncut solid
+        // would overlap what pierces it (ABT #2236).
         GProp_GProps origProps;
         BRepGProp::VolumeProperties(solidScaled, origProps);
         const double origVol = std::abs(origProps.Mass());
@@ -667,10 +669,11 @@ TopoDS_Shape cut_bobbin(const TopoDS_Shape& bobbin, const std::vector<TopoDS_Sha
             if (props.Mass() < 0) inverted = true;
             resultVol += props.Mass();
         }
-        if (inverted || resultVol < 0.5 * origVol) {
-            cbld.Add(resultComp, solid);
-            continue;
-        }
+        if (inverted || resultVol < 0.5 * origVol)
+            throw BobbinCutFailure("cut_bobbin: bobbin solid " + std::to_string(thisSolid) + " of " + std::to_string(solids.size()) +
+                                   " against " + std::to_string(relevant.size()) + " piercing part(s): the cut left " +
+                                   std::to_string(resultVol) + " mm3 of " + std::to_string(origVol) + " mm3" +
+                                   (inverted ? ", with an inverted solid" : "") + " (a collapsed cut)");
 
         TopoDS_Shape downScaled = BRepBuilderAPI_Transform(current, down).Shape();
         cbld.Add(resultComp, downScaled);
