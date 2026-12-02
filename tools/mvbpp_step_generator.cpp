@@ -1,4 +1,5 @@
 #include "mvb/MagneticBuilder.h"
+#include "mvb/DebugFloor.h"
 #include "mvb/StepExporter.h"
 #include <map>
 #include <optional>
@@ -37,6 +38,8 @@ static void printUsage(const char* prog) {
                  "                        build is printed to stderr as a FINDING (same message)\n"
                  "                        and the copper is left as drawn. Interpenetrating copper:\n"
                  "                        a picture, never a part. Also via MVB_SKIP_COLLISION_CHECK.\n"
+                 "                        A winding that cannot be laid out or drawn at all is shown as\n"
+                 "                        MKF's ideal layout (closed turns, no leads), with a FINDING.\n"
               << "  --fem                 FEM geometry: one-piece / conformal conductors (slow); "
                  "default is the fast drawing compound.\n"
                  "                        With --real, also writes <output>.leads.json: the\n"
@@ -151,9 +154,14 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
         // ABT #1215: the FEM product's terminal-lead lengths, measured with the settings the
         // conductors were drawn with, written next to the STEP once it has its final name.
         std::optional<std::map<std::string, mvb::ConductorBuilder::TerminalLeadLength>> leads;
+        bool drewRealWinding = useRealWinding;   // false once the debug drawing fell to the ideal layout
         if (useRealWinding) {
-            // Real winding requires the MKF wind (turn blocking on); no fallback.
-            auto enriched = mvb::magnetic_autocomplete_safe(magnetic, true);
+            // Real winding requires the MKF wind (turn blocking on); no fallback in the product drawing. The debug
+            // drawing (--skip-collision-check) always draws: where the real winding cannot be laid out or drawn it
+            // shows MKF's ideal layout and says so (mvb/DebugFloor.h).
+            const nlohmann::json magneticJson = nlohmann::json(magnetic);
+            const bool debugDrawing = std::getenv("MVB_SKIP_COLLISION_CHECK") != nullptr;
+            const auto drawWith = [&](const OpenMagnetics::Magnetic& enriched, bool realWinding) {
             // MVB_DUMP_TURNS=<path>: dump the ENRICHED turnsDescription (exactly what MKF's wind/
             // blocking placed and what ConductorBuilder consumes) BEFORE drawing, so turn placement
             // can be analysed even when the 3D build throws on a collision. This is the "MKF painter"
@@ -183,7 +191,7 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
                 std::cerr << "[dump-turns] wrote " << dump << "\n";
             }
             mvb::DrawConfig cfg{format, includeBobbin, scale, symmetryPlanes};
-            cfg.useRealWindingGeometry = true;
+            cfg.useRealWindingGeometry = realWinding;
             cfg.paintCoating = coatedFootprint;   // CD by default (ABT #1261); --coated => OUTER envelope
             cfg.femReady = femReady;              // --fem => slow one-piece/conformal meshable geometry
             if (g_weldMode) cfg.weld = *g_weldMode;   // --weld off|auto|all
@@ -208,12 +216,14 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
             if (coreSegments >= 0)      cfg.corePolygonSegments = coreSegments;
             else if (segments >= 0)     cfg.corePolygonSegments = segments;
             result = builder.drawMagnetic(enriched, outputPath.parent_path().string(), cfg);
-            if (femReady && !result.empty()) {
+            if (femReady && realWinding && !result.empty()) {   // the ideal layout has no leads to measure
                 leads = builder.measureTerminalLeadLengths(
                     enriched, cfg.paintCoating, cfg.femReady, cfg.wirePolygonSegments,
                     cfg.corePolygonSegments,
                     mvb::MagneticBuilder::declaredCoreCoatingThickness(enriched.get_core()));
             }
+            };
+            drewRealWinding = !mvb::drawRealWindingOrDebugFloor(magneticJson, debugDrawing, drawWith).has_value();
         } else if (useMkf) {
             try {
                 // Use MVB++'s safe MKF wrapper to avoid Coil::wind() crashes on raw MAS files
@@ -243,7 +253,7 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
                     mvb::MagneticBuilder::writeTerminalLeadSidecar(*leads, outputPath.string());
                 std::cout << "Terminal leads: " << sidecar << "\n";
             }
-            paintProjections(magnetic, useRealWinding, outputPath);
+            paintProjections(magnetic, drewRealWinding, outputPath);
             return true;
         } else {
             std::cerr << "Failed to generate STEP for " << inputPath << "\n";

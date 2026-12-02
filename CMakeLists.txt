@@ -269,6 +269,7 @@ add_library(mvb++ ${_mvbpp_lib_kind}
     src/StepExporter.cpp
     src/Symmetry.cpp
     src/Utils.cpp
+    src/DebugFloor.cpp
     src/TurnBuilder.cpp
     src/ConductorBuilder.cpp
     src/TerminalFillet.cpp
@@ -349,6 +350,7 @@ add_executable(mvb_tests
     tests/test_core_coating.cpp
     tests/test_corner_fit.cpp
     tests/test_refusal.cpp
+    tests/test_debug_floor.cpp
     tests/test_no_findings.cpp
     tests/test_symmetry.cpp
     tests/test_mas_battery.cpp

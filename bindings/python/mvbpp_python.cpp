@@ -20,6 +20,7 @@
 #include <pybind11/stl.h>
 
 #include "mvb/MagneticBuilder.h"
+#include "mvb/DebugFloor.h"
 #include "mvb/SectionBuilder.h"
 #include "mvb/SpacerBuilder.h"   // ABT #1170
 #include "mvb/ShuntBuilder.h"    // ABT #1176
@@ -323,18 +324,23 @@ std::vector<mvb::NamedShape> build_magnetic(const std::string& json_str, int pol
     // femReady: false [default] -> fast per-run compound (drawing); true -> the slow one-piece /
     // conformal FEM geometry (single body where a sweep closes, conformal mitre for dense toroids).
     if (useRealWindingGeometry) {
-        auto magnetic = mvb::magnetic_autocomplete_safe(j, /*useRealWindingGeometry=*/true);
-        return b.buildAllNamed(magnetic, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
-                               polygonSegments, polygonSegments, paintCoating,
-                               /*emitCoatingShells=*/false, /*includeInsulation=*/false,
-                               // The declared core coating, drawn as its own solid. This binding
-                               // reaches buildAllNamed directly, so it has to make the same call
-                               // MagneticBuilder::drawMagnetic makes -- otherwise a coated core
-                               // draws bare in every consumer that goes through the bindings,
-                               // which is every 3D viewer.
-                               mvb::MagneticBuilder::declaredCoreCoatingThickness(magnetic.get_core()),
-                               /*useRealWindingGeometry=*/true,
-                               femReady);
+        // The debug drawing always draws (mvb/DebugFloor.h): where the real winding cannot be laid out or drawn,
+        // MKF's ideal layout is drawn and the refusal is printed to stderr as a FINDING.
+        std::vector<mvb::NamedShape> named;
+        mvb::drawRealWindingOrDebugFloor(j, skipCollisionCheck, [&](const OpenMagnetics::Magnetic& magnetic, bool realWinding) {
+            named = b.buildAllNamed(magnetic, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                    polygonSegments, polygonSegments, paintCoating,
+                                    /*emitCoatingShells=*/false, /*includeInsulation=*/false,
+                                    // The declared core coating, drawn as its own solid. This binding
+                                    // reaches buildAllNamed directly, so it has to make the same call
+                                    // MagneticBuilder::drawMagnetic makes -- otherwise a coated core
+                                    // draws bare in every consumer that goes through the bindings,
+                                    // which is every 3D viewer.
+                                    mvb::MagneticBuilder::declaredCoreCoatingThickness(magnetic.get_core()),
+                                    /*useRealWindingGeometry=*/realWinding,
+                                    femReady);
+        });
+        return named;
     }
     auto magnetic = mvb::magnetic_from_json(j);
     return b.buildAllNamed(magnetic, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
@@ -453,8 +459,9 @@ Notes
   their coating allows) by raising.  True is the DEBUG drawing: the winding is drawn
   as planned anyway, each refusal is printed to stderr as a FINDING, and the pieces
   of each conductor are left unwelded.  The result may show copper inside copper: it
-  is a picture to look at, never a part to build or to mesh.  A design that cannot be
-  routed at all still raises.
+  is a picture to look at, never a part to build or to mesh.  A winding that cannot be
+  laid out (MKF) or drawn at all is shown as MKF's ideal layout instead, every turn a
+  closed loop without leads, with a FINDING on stderr naming the stage and the reason.
 )doc";
 
     auto def_draw = [&](const char* name,

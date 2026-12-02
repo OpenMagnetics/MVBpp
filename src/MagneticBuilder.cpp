@@ -1,4 +1,5 @@
 #include "mvb/MagneticBuilder.h"
+#include "mvb/DebugFloor.h"
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
@@ -1424,10 +1425,26 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const MAS::Magnetic& magn
         return apply_symmetry(std::move(all), symmetryPlanes);
     }
 
-    OpenMagnetics::Magnetic enriched = magnetic_autocomplete_safe(magnetic, useRealWindingGeometry);
+    if (useRealWindingGeometry) {
+        // The debug drawing always draws (mvb/DebugFloor.h): where the real winding cannot be laid out or drawn it
+        // shows MKF's ideal layout, with the refusal as a FINDING. The product drawing throws as before.
+        const bool debugDrawing = skipGeometryChecks || diagnosticSkipCollisionCheck_ ||
+                                  std::getenv("MVB_SKIP_COLLISION_CHECK") != nullptr;
+        nlohmann::json magneticJson;
+        to_json(magneticJson, magnetic);
+        std::vector<NamedShape> all;
+        drawRealWindingOrDebugFloor(magneticJson, debugDrawing, [&](const OpenMagnetics::Magnetic& enriched, bool realWinding) {
+            all = buildAllNamed(enriched, includeBobbin, symmetryPlanes,
+                                wirePolygonSegments, corePolygonSegments, paintCoating, emitCoatingShells,
+                                includeInsulation, coreCoatingThickness, realWinding, femReady,
+                                skipGeometryChecks, enamelGateVerdictOut);
+        });
+        return all;
+    }
+    OpenMagnetics::Magnetic enriched = magnetic_autocomplete_safe(magnetic, false);
     return buildAllNamed(enriched, includeBobbin, symmetryPlanes,
                          wirePolygonSegments, corePolygonSegments, paintCoating, emitCoatingShells,
-                         includeInsulation, coreCoatingThickness, useRealWindingGeometry, femReady,
+                         includeInsulation, coreCoatingThickness, false, femReady,
                          skipGeometryChecks, enamelGateVerdictOut);
 }
 
