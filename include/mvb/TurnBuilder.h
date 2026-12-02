@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <vector>
 
 #include "MAS.hpp"
 #include "mvb/Utils.h"
@@ -56,6 +58,27 @@ public:
                                   int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS,
                                   bool paintCoating = false,
                                   const std::optional<WoundColumnSpec>& woundColumn = std::nullopt);
+
+    // The centreline of the closed turn buildTurn draws (same arguments, same dispatch: round,
+    // oblong or rectangular column, main or wound column), as a closed polyline in metres (the last
+    // point repeats the first), with the copper section that sweeps it. A faceted ring (round wire on a
+    // round column, wireRevolutionSegments > 0) is its N-gon of vertices; exact arcs are sampled
+    // finely enough that the polyline sags under 1 % of the wire radius. It places the mesher's
+    // chord-bound refinement on closed-turn builds whose turns are not circles about the column axis
+    // (ABT #2736). A toroidal turn throws: its path is not built here.
+    struct ClosedTurnCentreline {
+        std::vector<std::array<double, 3>> points;
+        double wireRadius = 0.0;      // half the smaller section side (round: the copper radius)
+        bool rectangular = false;     // buildTurn's rectangular-section test
+        double wireWidth = 0.0, wireHeight = 0.0;
+    };
+    static ClosedTurnCentreline closedTurnCentreline(const MAS::Turn& turn,
+                                                     const MAS::Wire& wire,
+                                                     const MAS::CoreBobbinProcessedDescription& bobbin,
+                                                     bool isToroidal,
+                                                     int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS,
+                                                     bool paintCoating = false,
+                                                     const std::optional<WoundColumnSpec>& woundColumn = std::nullopt);
 
     // Build a turn using ONLY the data on the Turn itself: coordinates,
     // dimensions, cross_sectional_shape, additional_coordinates and

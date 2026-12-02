@@ -38,6 +38,8 @@
 #include <cmath>
 #include <numbers>
 #include <map>
+#include <tuple>
+#include <array>
 #include <vector>
 #include <string>
 #include <cstdlib>
@@ -470,12 +472,17 @@ static TopoDS_Shape build_concentric_round_column_turn(double turn_radius, doubl
     }
 }
 
-static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double wire_radius,
-                                                       double height_pos,
-                                                       double half_col_width, double half_col_depth,
-                                                       bool rect_wire,
-                                                       double wire_width, double wire_height,
-                                                       double corner_radius = 0.0) {
+// The path of a closed turn around a rectangular column: straight runs at the MAS radial position on
+// the X faces (and the same clearance past the Z faces), joined by quarter arcs. Shared by the solid
+// (build_concentric_rect_column_turn) and its centreline (TurnBuilder::closedTurnCentreline), so the
+// two cannot disagree.
+struct RectColumnWrap {
+    double wireX, wireZ;   // the straight runs' offsets from the column axis
+    double segX, segZ;     // the straight runs' half extents (the arc centres)
+    double bend;           // the arcs' radius
+};
+static RectColumnWrap rect_column_wrap(double radial_pos, double half_col_width, double half_col_depth,
+                                       bool rect_wire, double wire_width, double wire_radius) {
     // The straight runs sit at exactly the MAS radial position: coordinates[0] is the
     // cross-section centre on the X faces, and the same clearance past the column is used
     // on the Z faces. This offset is MKF data and must never be adjusted here.
@@ -486,11 +493,6 @@ static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double 
             + " m lies inside the column (half-width " + std::to_string(half_col_width)
             + " m) — inconsistent MAS turn/bobbin data");
     }
-
-    double wire_x_pos = half_col_width + clearance;   // == radial_pos, exactly
-    double wire_z_pos = half_col_depth + clearance;
-    double y = height_pos;
-
     // Corner bend radius. Normally equal to the clearance (arc axis at the column corner).
     // When the wire sits closer to the column than half a wire the quarter-torus would
     // self-intersect (major < minor), so grow ONLY the corner radius and pull the arc axis
@@ -502,12 +504,12 @@ static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double 
     // wire (the width lies radially in the racetrack; a foil bends about its thin axis), the
     // wire radius for round wire. max(w,h)/2 would wrongly reject foil windings whose HEIGHT
     // is large but which bend trivially.
-    double turn_turn_radius = clearance;
+    double bend = clearance;
     double corner_inset = 0.0;
-    double min_bend = (rect_wire ? wire_width / 2.0 : wire_radius) * 1.02;
-    if (turn_turn_radius < min_bend) {
+    const double min_bend = (rect_wire ? wire_width / 2.0 : wire_radius) * 1.02;
+    if (bend < min_bend) {
         corner_inset = min_bend - clearance;
-        turn_turn_radius = min_bend;
+        bend = min_bend;
         if (corner_inset > std::min(half_col_width, half_col_depth)) {
             throw std::runtime_error(
                 "build_concentric_rect_column_turn: minimum bend radius " + std::to_string(min_bend)
@@ -516,8 +518,24 @@ static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double 
                 + std::to_string(half_col_depth) + " m) — adjacent corner arcs would cross");
         }
     }
-    double seg_x = half_col_width - corner_inset;   // straight-run half-extent along X
-    double seg_z = half_col_depth - corner_inset;   // straight-run half-extent along Z
+    return {half_col_width + clearance, half_col_depth + clearance,
+            half_col_width - corner_inset, half_col_depth - corner_inset, bend};
+}
+
+static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double wire_radius,
+                                                       double height_pos,
+                                                       double half_col_width, double half_col_depth,
+                                                       bool rect_wire,
+                                                       double wire_width, double wire_height,
+                                                       double corner_radius = 0.0) {
+    const RectColumnWrap wrap = rect_column_wrap(radial_pos, half_col_width, half_col_depth, rect_wire,
+                                                 wire_width, wire_radius);
+    const double wire_x_pos = wrap.wireX;   // == radial_pos, exactly
+    const double wire_z_pos = wrap.wireZ;
+    const double y = height_pos;
+    const double turn_turn_radius = wrap.bend;
+    const double seg_x = wrap.segX;   // straight-run half-extent along X
+    const double seg_z = wrap.segZ;   // straight-run half-extent along Z
 
     gp_Pnt pts[8] = {
         gp_Pnt(+seg_x,      y, +wire_z_pos),
@@ -1339,6 +1357,91 @@ TopoDS_Shape TurnBuilder::buildTurn(const MAS::Turn& turn,
     return maybe_fuse_turn(build_concentric_rect_column_turn(radial_pos, wire_radius, height_pos,
                                               half_col_width, half_col_depth,
                                               rect_wire, wire_w, wire_h, corner_radius));
+}
+
+TurnBuilder::ClosedTurnCentreline TurnBuilder::closedTurnCentreline(const MAS::Turn& turn,
+                                                                   const MAS::Wire& wire,
+                                                                   const MAS::CoreBobbinProcessedDescription& bobbin,
+                                                                   bool isToroidal,
+                                                                   int wireRevolutionSegments,
+                                                                   bool paintCoating,
+                                                                   const std::optional<WoundColumnSpec>& woundColumn) {
+    const std::string name = turn.get_name().empty() ? std::string("<unnamed>") : turn.get_name();
+    if (isToroidal)
+        throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' is toroidal; its closed-turn "
+                                 "path is not built here");
+    const auto& coords = turn.get_coordinates();
+    if (coords.size() < 2)
+        throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' has fewer than 2 coordinates");
+    ClosedTurnCentreline out;
+    out.rectangular = is_rectangular_wire(wire);
+    std::tie(out.wireWidth, out.wireHeight) = get_wire_dimensions(wire, turn, paintCoating);
+    out.wireRadius = std::min(out.wireWidth, out.wireHeight) / 2.0;
+    const double y = coords[1];
+    auto& P = out.points;
+    // an exact arc about (cx, cz) of radius R from angle a0 to a1 (radians, x = cos, z = sin), endpoints included
+    auto arc = [&](double cx, double cz, double R, double a0, double a1) {
+        const double sag = 0.01 * out.wireRadius;
+        const double step = R > sag ? 2.0 * std::acos(1.0 - sag / R) : std::numbers::pi / 2.0;
+        const int n = std::max(2, static_cast<int>(std::ceil(std::fabs(a1 - a0) / step)));
+        for (int k = 0; k <= n; ++k) {
+            const double a = a0 + (a1 - a0) * k / n;
+            const std::array<double, 3> q{cx + R * std::cos(a), y, cz + R * std::sin(a)};
+            if (P.empty() || std::hypot(P.back()[0] - q[0], P.back()[2] - q[2]) > 1e-12) P.push_back(q);
+        }
+    };
+    auto round = [&](double R) {
+        if (!(R > 0.0))
+            throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' has a non-positive radius");
+        // build_concentric_round_column_turn: round wire is the faceted ring (build_polygon_ring) when
+        // revolution segments are asked for; a rectangular section is an exact revolve
+        if (!out.rectangular && wireRevolutionSegments > 0) {
+            for (int i = 0; i <= wireRevolutionSegments; ++i) {
+                const double az = 2.0 * std::numbers::pi * (i % wireRevolutionSegments) / wireRevolutionSegments;
+                P.push_back({R * std::cos(az), y, R * std::sin(az)});
+            }
+        } else {
+            arc(0.0, 0.0, R, 0.0, 2.0 * std::numbers::pi);
+        }
+    };
+    auto oblong = [&](double R, double halfWidth, double halfDepth) {
+        const double sh = halfDepth - halfWidth;
+        if (sh <= 0.0) { round(R); return; }   // build_concentric_oblong_turn: effectively round
+        P.push_back({R, y, -sh});
+        arc(0.0, sh, R, 0.0, std::numbers::pi);              // +Z bend, through +X -> -X
+        arc(0.0, -sh, R, std::numbers::pi, 2.0 * std::numbers::pi);   // -Z bend, back to +X
+    };
+    auto rect = [&](double R, double halfWidth, double halfDepth) {
+        const RectColumnWrap w = rect_column_wrap(R, halfWidth, halfDepth, out.rectangular, out.wireWidth, out.wireRadius);
+        const double h = std::numbers::pi / 2.0;
+        P.push_back({w.wireX, y, -w.segZ});
+        arc(w.segX, w.segZ, w.bend, 0.0, h);               // +X face up to the +Z face
+        arc(-w.segX, w.segZ, w.bend, h, 2.0 * h);           // +Z face over to the -X face
+        arc(-w.segX, -w.segZ, w.bend, 2.0 * h, 3.0 * h);    // -X face down to the -Z face
+        arc(w.segX, -w.segZ, w.bend, 3.0 * h, 4.0 * h);     // -Z face back to the +X face
+    };
+    if (woundColumn) {
+        const double rel = std::abs(coords[0] - woundColumn->axisX);
+        if (rel <= woundColumn->halfWidth && woundColumn->shape == MAS::ColumnShape::ROUND)
+            throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' radial offset " +
+                                     std::to_string(rel) + " m lies inside its wound column");
+        switch (woundColumn->shape) {
+            case MAS::ColumnShape::ROUND: round(rel); break;
+            case MAS::ColumnShape::OBLONG: oblong(rel, woundColumn->halfWidth, woundColumn->halfDepth); break;
+            default: rect(rel, woundColumn->halfWidth, woundColumn->halfDepth); break;
+        }
+        for (auto& q : P) q[0] += woundColumn->axisX;
+    } else {
+        const double halfWidth = bobbin.get_column_width().value_or(0.0);
+        const double halfDepth = bobbin.get_column_depth();
+        if (bobbin.get_column_shape() == MAS::ColumnShape::ROUND) round(coords[0]);
+        else if (bobbin.get_column_shape() == MAS::ColumnShape::OBLONG) oblong(coords[0], halfWidth, halfDepth);
+        else rect(coords[0], halfWidth, halfDepth);
+    }
+    // closed: the last point repeats the first
+    if (std::hypot(P.back()[0] - P.front()[0], P.back()[2] - P.front()[2]) > 1e-12) P.push_back(P.front());
+    else P.back() = P.front();
+    return out;
 }
 
 void TurnBuilder::clearCache() {

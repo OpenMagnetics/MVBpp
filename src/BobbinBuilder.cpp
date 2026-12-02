@@ -113,7 +113,7 @@ std::vector<NamedShape> BobbinBuilder::buildPinRailsNamed(const std::vector<Open
 
 TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescription& bobbin, double flangeThickness, bool axisIsY, int polygonSegments,
                                         const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails,
-                                        std::optional<double> flangeOverhangLimit) {
+                                        std::optional<double> flangeOverhangLimit, bool exactColumn) {
     if (flangeThickness < 0.0 || std::isnan(flangeThickness)) {
         throw std::invalid_argument("BobbinBuilder: flangeThickness is invalid");
     }
@@ -167,6 +167,13 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             TopoDS_Shape c = build_polygon_cylinder(h, radius, polygonSegments, circumscribed);
             return translate_shape(c, 0.0, 0.0, zBottom);
         };
+        // What faces the core column (the bore, the flange holes) follows the column: the same exact
+        // cylinder around an exact column (one shared face, ABT #2737), else a circumscribed polygon so
+        // the faceting never bites into an inscribed polygon column.
+        auto make_bore = [&](double radius, double h, double zBottom) -> TopoDS_Shape {
+            TopoDS_Shape c = build_polygon_cylinder(h, radius, exactColumn ? 0 : polygonSegments, /*circumscribed=*/true);
+            return translate_shape(c, 0.0, 0.0, zBottom);
+        };
 
         TopoDS_Shape outerCyl = make_cyl(outerR, height, -height / 2.0);
 
@@ -175,9 +182,8 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             body = outerCyl;
         } else {
             double innerHeight = height * 1.1;
-            // The bore faces the core column: circumscribe so faceting never bites in.
-            TopoDS_Shape innerCyl =
-                make_cyl(innerR, innerHeight, -innerHeight / 2.0, /*circumscribed=*/true);
+            // The bore faces the core column (make_bore).
+            TopoDS_Shape innerCyl = make_bore(innerR, innerHeight, -innerHeight / 2.0);
             BRepAlgoAPI_Cut cutOp(outerCyl, innerCyl);
             checkIsDone(cutOp, "round body hollow");
             body = cutOp.Shape();
@@ -189,18 +195,16 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             double holeMargin = (holeHeight - flangeThickness) / 2.0;
 
             TopoDS_Shape topFlangeDisc = make_cyl(flangeOuterR, flangeThickness, height / 2.0);
-            // Flange holes face the core column: circumscribe so faceting never bites in
+            // Flange holes face the core column (make_bore); a faceted hole is never inscribed
             // (measured on EP 13: inscribed chords cut 0.42 mm^3 into the EXACT column).
-            TopoDS_Shape topHole = make_cyl(innerR, holeHeight, height / 2.0 - holeMargin,
-                                            /*circumscribed=*/true);
+            TopoDS_Shape topHole = make_bore(innerR, holeHeight, height / 2.0 - holeMargin);
             BRepAlgoAPI_Cut topCut(topFlangeDisc, topHole);
             checkIsDone(topCut, "round top flange");
 
             TopoDS_Shape bottomFlangeDisc = make_cyl(flangeOuterR, flangeThickness,
                                                      -(height / 2.0 + flangeThickness));
-            TopoDS_Shape bottomHole = make_cyl(innerR, holeHeight,
-                                               -(height / 2.0 + flangeThickness) - holeMargin,
-                                               /*circumscribed=*/true);
+            TopoDS_Shape bottomHole = make_bore(innerR, holeHeight,
+                                                -(height / 2.0 + flangeThickness) - holeMargin);
             BRepAlgoAPI_Cut bottomCut(bottomFlangeDisc, bottomHole);
             checkIsDone(bottomCut, "round bottom flange");
 

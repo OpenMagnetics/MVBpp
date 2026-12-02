@@ -140,6 +140,15 @@ public:
     std::vector<ConductorBuilder::PathPolyline> buildRealWindingPaths(
         const OpenMagnetics::Magnetic& magnetic) const;
 
+    // The CLOSED turns' centrelines (ABT #2736): one closed polyline per turn of the coil's
+    // turnsDescription, on exactly the path buildAllNamed's per-turn loops follow
+    // (TurnBuilder::closedTurnCentreline, with the same wound-column resolution), named
+    // "<winding> parallel <k> turn <turn name>", copper section. For the mesher's chord-bound
+    // refinement on closed-turn builds. Throws for a toroid, for a coil without turns and for a turn
+    // whose winding has no wire.
+    std::vector<ConductorBuilder::PathPolyline> buildClosedTurnPaths(
+        const OpenMagnetics::Magnetic& magnetic) const;
+
     // ---- ABT #1248: toroid mounting ------------------------------------------------------------
     // The mounting a toroid is built with: its bobbin's base.mounting when the bobbin is a toroid
     // base, otherwise MKF Settings toroid_mounting (default VERTICAL). Throws for a non-toroid.

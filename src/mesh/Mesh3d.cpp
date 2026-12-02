@@ -294,6 +294,10 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
     struct Seg { double a[3], b[3]; int c; double s0, s1, r; };
     struct Smp { double p[3]; int c; double s, r; };
     std::vector<Seg> segs; std::vector<Smp> smp;
+    // A CLOSED conductor (a closed turn, MagneticBuilder::buildClosedTurnPaths: one primitive whose last point is its
+    // first, ABT #2736) has no ends: two of its points lie min(|ds|, L - |ds|) apart along it, or the samples either
+    // side of its seam read as a whole loop apart and its own copper becomes a "corridor".
+    std::vector<double> loopLength(paths.size(), 0.0);   // > 0 for a closed conductor: its length
     double rmin = 1e30, rmax = 0.0, segMax = 0.0;
     int ci = 0;
     // A RECTANGULAR CONDUCTOR IS NOT LOCATED BY THIS MODEL. Every conductor here is a tube of radius wireRadius about
@@ -310,6 +314,8 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
         if (!(r > 0.0)) throw std::runtime_error("chord bound: conductor '" + pl.name + "' has no positive wire radius");
         rmin = std::min(rmin, r); rmax = std::max(rmax, r);
         double sAcc = 0.0;
+        const bool closed = pl.prims.size() == 1 && pl.prims.front().size() > 2 &&
+                            pl.prims.front().front() == pl.prims.front().back();
         for (const auto& prim : pl.prims)
             for (size_t k = 0; k + 1 < prim.size(); ++k) {
                 Seg g; for (int d = 0; d < 3; ++d) { g.a[d] = prim[k][d]; g.b[d] = prim[k + 1][d]; }
@@ -325,6 +331,7 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
                 }
                 sAcc += len;
             }
+        if (closed) loopLength[static_cast<size_t>(ci)] = sAcc;
         ++ci;
     }
     ChordPoints out; out.samples = smp.size();
@@ -383,7 +390,12 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
                 // the pair's own target and the widest gap whose bound can still bind it
                 const double tPair = std::max(targetOf(q.c), targetOf(g.c));
                 const double dmaxPair = (tPair / 0.8) * (tPair / 0.8) / (4.0 * std::min(q.r, g.r));
-                if (g.c == q.c && std::fabs(g.s0 + t * (g.s1 - g.s0) - q.s) < M_PI * (q.r + g.r + dmaxPair)) continue;  // own wire, nearby
+                if (g.c == q.c) {
+                    double ds = std::fabs(g.s0 + t * (g.s1 - g.s0) - q.s);
+                    const double L = loopLength[static_cast<size_t>(q.c)];
+                    if (L > 0.0) ds = std::min(ds, L - ds);
+                    if (ds < M_PI * (q.r + g.r + dmaxPair)) continue;  // own wire, nearby
+                }
                 double cq[3], dv[3]; for (int d = 0; d < 3; ++d) { cq[d] = g.a[d] + t * ab[d]; dv[d] = cq[d] - q.p[d]; }
                 const double c2c = std::sqrt(dv[0]*dv[0] + dv[1]*dv[1] + dv[2]*dv[2]);
                 const double gap = c2c - q.r - g.r;
@@ -2628,12 +2640,39 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                         // they are looked for on its built surfaces whenever the design has one
                         bool rectangularConductors = false;
                         for (const auto& wn : conductorSolidWinding) rectangularConductors = rectangularConductors || ls.rectangular_windings.count(wn) > 0;
-                        if ((!tight.empty() || rectangularConductors) && continuous) {
+                        // CLOSED TURNS NOT REVOLVED ABOUT THE AXIS (ABT #2736): the per-turn loops of an oblong or
+                        // rectangular column, or of a wound outer leg, are not circles of the layout radius, so the
+                        // RingBand mapping below refuses them. Their corridors are located on the loops' own
+                        // centrelines (MagneticBuilder::buildClosedTurnPaths, the path every loop is built on) by the
+                        // same chord_points_3d as the real winding's. Whether a loop is a circle about the axis is
+                        // read off those centrelines, not assumed from the column shape; round main-column designs
+                        // keep the RingBand path. A toroid's closed turns have no centreline builder and keep the
+                        // RingBand path's refusal.
+                        std::optional<RealPaths> closedPaths;
+                        if (!continuous && !tight.empty() &&
+                            enriched.get_core().get_functional_description().get_type() != MAS::CoreType::TOROIDAL) {
+                            mvb::MagneticBuilder cb;
+                            closedPaths = cb.buildClosedTurnPaths(enriched);
+                            bool revolved = true;
+                            for (const auto& pl : *closedPaths)
+                                for (const auto& prim : pl.prims) {
+                                    const double r0 = std::hypot(prim.front()[0], prim.front()[2]);
+                                    for (const auto& q : prim)
+                                        revolved = revolved && std::fabs(std::hypot(q[0], q[2]) - r0) <= 1e-9 * r0;
+                                }
+                            if (revolved) closedPaths.reset();
+                            else
+                                std::fprintf(stderr, "[mesh3d] chord bound: the %zu closed turn(s) are not circles about the "
+                                             "axis; their corridors are located on the closed-turn centrelines\n",
+                                             closedPaths->size());
+                        }
+                        const std::optional<RealPaths>& chordPaths = continuous ? realPaths : closedPaths;
+                        if ((!tight.empty() || rectangularConductors) && (continuous || closedPaths)) {
                             // REAL WINDING: the corridors are located on the built 3D centrelines
                             // (chord_points_3d), not by revolving the layout -- MVB++'s turns are
                             // helices/stadiums, and the circle mapping below refused 17_cllc, both
                             // pushpulls and isolated_buck ("cannot locate layout").
-                            if (!realPaths)
+                            if (!chordPaths)
                                 throw std::runtime_error("mesh3d: " + std::to_string(tight.size()) + " layout corridor(s) "
                                     "are tighter than the conductor target" + (rectangularConductors ? " and the design has "
                                     "rectangular conductors," : "") + " but the real-winding centrelines that "
@@ -2641,7 +2680,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                             std::vector<double> pathTarget;
                             double chordT = cond_t;
                             if (perWAuto) {
-                                for (const auto& pl : *realPaths) {
+                                for (const auto& pl : *chordPaths) {
                                     std::optional<double> t;
                                     for (const auto& [wn, wt] : ls.target_by_winding)
                                         if (pl.name.rfind(wn + " parallel ", 0) == 0) t = wt * perWscale;
@@ -2667,7 +2706,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                 std::vector<mvb::mesh::RoundCentreline> rounds;
                                 {
                                     size_t pi = 0;
-                                    for (const auto& pl : *realPaths) {
+                                    for (const auto& pl : *chordPaths) {
                                         const double t = pathTarget.empty() ? cond_t : pathTarget[pi];
                                         ++pi;
                                         if (pl.isRectangular) continue;
@@ -2683,7 +2722,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                              sc.points.size() - sc.roundHits, sc.ownHits, sc.roundSamples, sc.roundHits, sc.seconds);
                                 surfaceCorridors = std::move(sc.points);
                             }
-                            auto cp = std::make_shared<const ChordPoints>(chord_points_3d(*realPaths, chordT, pathTarget, surfaceCorridors));
+                            auto cp = std::make_shared<const ChordPoints>(chord_points_3d(*chordPaths, chordT, pathTarget, surfaceCorridors));
                             if (cp->h.empty() && !tight.empty())
                                 throw std::runtime_error("mesh3d: the layout has " + std::to_string(tight.size()) +
                                     " corridor(s) tighter than the conductor target (tightest " +

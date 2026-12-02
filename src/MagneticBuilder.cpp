@@ -693,7 +693,34 @@ std::vector<std::optional<double>> flangeOverhangLimits(const std::vector<WoundC
 template<typename CoilT>
 TopoDS_Shape buildWoundLegBobbins(const CoilT& coil, const MAS::MagneticCore& core,
                                   const MAS::CoreBobbinProcessedDescription& bobbinPd, double flangeThickness,
-                                  int polygonSegments, bool& mainWound, std::optional<double>& mainFlangeOverhangLimit);
+                                  int polygonSegments, bool& mainWound, std::optional<double>& mainFlangeOverhangLimit,
+                                  bool exactColumn);
+
+// Is the core's round column faceted (ShapeBuilder::facetsRoundColumn)? The former's bore follows it
+// (BobbinBuilder::buildBobbin exactColumn, ABT #2737). The family is read from the drawn pieces (what
+// buildCoreShapes_impl builds), else from the functional description; a core naming neither cannot say
+// what its column is, and that throws rather than guessing the bore.
+bool coreFacetsRoundColumn(const MAS::MagneticCore& core, int corePolygonSegments) {
+    std::optional<MAS::CoreShapeFamily> family;
+    if (const auto& geo = core.get_geometrical_description()) {
+        for (const auto& piece : *geo) {
+            if (piece.get_type() == MAS::CoreGeometricalDescriptionElementType::PLATE) continue;
+            if (const auto& sh = piece.get_shape())
+                if (const auto* cs = std::get_if<MAS::CoreShape>(&*sh)) { family = cs->get_family(); break; }
+        }
+    }
+    if (!family)
+        if (const auto* cs = std::get_if<MAS::CoreShape>(&core.get_functional_description().get_shape()))
+            family = cs->get_family();
+    if (!family)
+        throw std::runtime_error("buildBobbin: the core states its shape only by name, so whether its round column is "
+                                 "faceted (which the bobbin bore must follow) is unknown");
+    auto builder = shapes::createShapeBuilder(*family, "", corePolygonSegments);
+    if (!builder)
+        throw std::runtime_error("buildBobbin: no 3D geometry builder for core family '" +
+                                 nlohmann::json(*family).get<std::string>() + "', so the bobbin bore cannot follow its column");
+    return builder->facetsRoundColumn();
+}
 
 // Internal bobbin builder. Public surface goes through buildBobbinNamed().
 template<typename CoilT>
@@ -730,18 +757,19 @@ TopoDS_Shape buildBobbinShape_impl(const CoilT& coil, const MAS::MagneticCore& c
     // main column's only when a section is wound there (buildWoundLegBobbins).
     bool mainWound = true;
     std::optional<double> mainFlangeOverhangLimit;
+    const bool exactColumn = !coreFacetsRoundColumn(core, polygonSegments);
     TopoDS_Shape legFormers = buildWoundLegBobbins(coil, core, bobbinPd, flangeThickness, polygonSegments, mainWound,
-                                                   mainFlangeOverhangLimit);
+                                                   mainFlangeOverhangLimit, exactColumn);
     if (legFormers.IsNull()) {
         return BobbinBuilder::buildBobbin(bobbinPd, flangeThickness, !isCoreToroidal(core), polygonSegments,
-                                          getPinRails(coil));   // ABT #1249
+                                          getPinRails(coil), std::nullopt, exactColumn);   // ABT #1249
     }
     if (!mainWound) return legFormers;
     TopoDS_Compound comp;
     BRep_Builder bld;
     bld.MakeCompound(comp);
     bld.Add(comp, BobbinBuilder::buildBobbin(bobbinPd, flangeThickness, !isCoreToroidal(core), polygonSegments, {},
-                                             mainFlangeOverhangLimit));
+                                             mainFlangeOverhangLimit, exactColumn));
     bld.Add(comp, legFormers);
     return comp;
 }
@@ -933,7 +961,8 @@ std::map<std::string, TurnBuilder::WoundColumnSpec> resolveWoundColumnsPerSectio
 template<typename CoilT>
 TopoDS_Shape buildWoundLegBobbins(const CoilT& coil, const MAS::MagneticCore& core,
                                   const MAS::CoreBobbinProcessedDescription& bobbinPd, double flangeThickness,
-                                  int polygonSegments, bool& mainWound, std::optional<double>& mainFlangeOverhangLimit) {
+                                  int polygonSegments, bool& mainWound, std::optional<double>& mainFlangeOverhangLimit,
+                                  bool exactColumn) {
     mainWound = false;
     mainFlangeOverhangLimit.reset();
     auto sectionsOpt = coil.get_sections_description();
@@ -1037,7 +1066,8 @@ TopoDS_Shape buildWoundLegBobbins(const CoilT& coil, const MAS::MagneticCore& co
             legPd.set_column_corner_radius(frame.cornerRadius);
         }
         legPd.set_winding_windows({windows[static_cast<std::size_t>(leg.window)]});
-        TopoDS_Shape former = BobbinBuilder::buildBobbin(legPd, flangeThickness, true, polygonSegments, {}, limits[i]);
+        TopoDS_Shape former = BobbinBuilder::buildBobbin(legPd, flangeThickness, true, polygonSegments, {}, limits[i],
+                                                         exactColumn);
         if (former.IsNull()) {
             throw std::runtime_error("buildWoundLegBobbins: the former of section '" + leg.section + "' built empty");
         }
@@ -1945,6 +1975,52 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamedFromTurns(
         }
         const std::string& n = turns[i].get_name();
         out.emplace_back(s, n.empty() ? ("Turn_" + std::to_string(i)) : n, Role::Turn);
+    }
+    return out;
+}
+
+std::vector<ConductorBuilder::PathPolyline> MagneticBuilder::buildClosedTurnPaths(
+    const OpenMagnetics::Magnetic& magnetic) const {
+    const auto& coil = magnetic.get_coil();
+    const auto& core = magnetic.get_core();
+    if (isCoreToroidal(core))
+        throw std::runtime_error("buildClosedTurnPaths: a toroid's closed turns have no centreline builder");
+    const auto turnsOpt = coil.get_turns_description();
+    if (!turnsOpt || turnsOpt->empty())
+        throw std::runtime_error("buildClosedTurnPaths: the coil has no turns description");
+    const auto& turns = *turnsOpt;
+    auto bobbinPd = getBobbinProcessed(coil);
+    patchBobbinDimensions(bobbinPd, core);
+    const WoundColumnResolver woundColumns(coil, core, bobbinPd);
+    std::map<std::string, MAS::Wire> wireMap;   // as buildTurnsImpl resolves it
+    for (const auto& winding : coil.get_functional_description()) {
+        const auto& wireVar = winding.get_wire();
+        wireMap[winding.get_name()] = std::holds_alternative<std::string>(wireVar)
+            ? OpenMagnetics::find_wire_by_name(std::get<std::string>(wireVar))
+            : MAS::Wire(std::get<OpenMagnetics::Wire>(wireVar));
+    }
+    std::vector<ConductorBuilder::PathPolyline> out;
+    for (size_t i = 0; i < turns.size(); ++i) {
+        const auto& turn = turns[i];
+        const std::string baseName = turn.get_name().empty() ? ("Turn_" + std::to_string(i)) : turn.get_name();
+        const auto it = wireMap.find(turn.get_winding());
+        if (it == wireMap.end())
+            throw std::runtime_error("buildClosedTurnPaths: turn '" + baseName + "' references winding '" +
+                                     turn.get_winding() + "', which has no wire in coil.functionalDescription");
+        const auto woundColumn = woundColumns.resolve(turn.get_section(), turn.get_winding(), baseName);
+        const auto c = TurnBuilder::closedTurnCentreline(turn, it->second, bobbinPd, /*isToroidal=*/false,
+                                                         DEFAULT_WIRE_REVOLUTION_SEGMENTS, /*paintCoating=*/false,
+                                                         woundColumn);
+        ConductorBuilder::PathPolyline pl;
+        pl.name = turn.get_winding() + " parallel " + std::to_string(turn.get_parallel()) + " turn " + baseName;
+        pl.wireRadius = c.wireRadius;
+        pl.isRectangular = c.rectangular;
+        pl.wireWidth = c.wireWidth;
+        pl.wireHeight = c.wireHeight;
+        pl.prims.push_back(c.points);
+        pl.primIsLead.push_back(false);
+        pl.end0 = pl.end1 = c.points.front();   // a closed loop has no free end
+        out.push_back(std::move(pl));
     }
     return out;
 }

@@ -10,6 +10,13 @@
 #include "mvb/shapes/ShapeBuilder.h"
 #include "MAS.hpp"
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Cylinder.hxx>
+#include <cmath>
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -493,5 +500,38 @@ TEST_CASE("A U core's wound leg is H when the record carries it", "[shapes][abt2
         const auto dims = dimensions_of(record);
         record["dimensions"]["H"] = {{"nominal", dims.at("A") / 2}};
         CHECK_THROWS_AS(piece_of(record), std::runtime_error);
+    }
+}
+
+// ABT #2737. ShapeBuilder::facetsRoundColumn() tells the bobbin whether the round column it sits on is an
+// exact cylinder (the bore becomes that same cylinder) or an inscribed polygon (the bore stays a polygon
+// circumscribed about it). A wrong answer is the EP 17 failure again, or its reverse (an exact bore touching
+// a polygon column at every vertex), so each family's answer is checked against the piece it draws: a
+// faceted family has no cylindrical face of the column's radius, an exact one has.
+TEST_CASE("Each family says whether it draws its round column faceted, and the piece agrees",
+          "[shapes][bobbin][abt2737]") {
+    struct Case { const char* shape; const char* radiusLetter; };   // the letter whose half is the column radius
+    const Case cases[] = {
+        {"EP 17", "F"}, {"PM 87/70", "F"}, {"RM 10", "F"},                        // exact posts
+        {"ETD 24/15/9", "F"}, {"ER 26/11/8", "F"}, {"P 18/11", "F"}, {"PQ 32/20", "F"},
+        {"EPC 25", "F2"},                                                        // the stadium pole's end arcs
+    };
+    for (const auto& c : cases) {
+        const json record = catalogue_shape(c.shape);
+        json patched = record;
+        mvb::patch_dimension_nominals(patched);
+        const auto shape = patched.get<MAS::CoreShape>();
+        auto builder = mvb::shapes::createShapeBuilder(shape.get_family(), shape.get_family_subtype().value_or(""), 12);
+        REQUIRE(builder != nullptr);
+        const double radius = dimensions_of(record).at(c.radiusLetter) / 2.0;
+        const TopoDS_Shape piece = builder->buildPiece(shape);
+        bool exactFace = false;
+        for (TopExp_Explorer e(piece, TopAbs_FACE); e.More(); e.Next()) {
+            BRepAdaptor_Surface s(TopoDS::Face(e.Current()));
+            if (s.GetType() == GeomAbs_Cylinder && std::fabs(s.Cylinder().Radius() - radius) < 1e-9) exactFace = true;
+        }
+        INFO(c.shape << ": column radius " << radius * 1e3 << " mm, exact cylinder face " << exactFace
+                     << ", facetsRoundColumn " << builder->facetsRoundColumn());
+        CHECK(builder->facetsRoundColumn() == !exactFace);
     }
 }

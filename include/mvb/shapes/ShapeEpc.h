@@ -15,6 +15,9 @@ namespace shapes {
 // The gap cutters are ShapeBuilder's: their centre tool is F x gap x F2 when the record carries
 // F2, which is the pole's bounding box.
 class ShapeEpc : public ShapeE {
+public:
+    // The pole's half discs are inscribed polygons when segments > 0 (stadiumFace); a round pole is one.
+    bool facetsRoundColumn() const override { return m_corePolygonSegments > 0; }
 protected:
     TopoDS_Face buildProfile(const std::map<std::string, double>& dims) const override;
     TopoDS_Shape buildWindingWindow(const std::map<std::string, double>& dims) const override;

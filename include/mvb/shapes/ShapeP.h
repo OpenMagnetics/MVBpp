@@ -7,6 +7,9 @@ namespace shapes {
 
 class ShapeP : public ShapeBuilder {
 public:
+    // The central column is build_polygon_cylinder(..., m_corePolygonSegments): faceted when segments > 0.
+    bool facetsRoundColumn() const override { return m_corePolygonSegments > 0; }
+public:
     TopoDS_Shape applyMachining(const TopoDS_Shape& piece,
                                 const MAS::Machining& machining,
                                 const std::map<std::string, double>& dims) const override;

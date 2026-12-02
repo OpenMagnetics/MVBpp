@@ -244,3 +244,76 @@ TEST_CASE("02_flyback: a wire corner on the former is concentric with the former
     // Non-vacuous: every innermost-layer turn of 02 contributes its four corners.
     REQUIRE(onFormer >= 4);
 }
+
+// ABT #2737. A round former's bore and flange holes face the core column, and must follow it. They
+// were always a polygon circumscribed about the column radius; around an EXACT cylinder column (the
+// E/ETD/EP/RM/PM families draw theirs with MakeCylinder whatever the polygon segments) every flat
+// touches the column along a line. The fragment then leaves 3-degree cylinder slivers at the contact
+// lines and zero-angle air wedges between flats and column: on the EP 17 inductor (MKF
+// tests/testData/simple_inductor.json) gmsh refused the mesh at three conductor targets with "two
+// facets intersect" at r = 2.84 mm, the column radius. Around an exact column the bore is now that
+// same cylinder (one shared face); around a faceted column (P/PQ/ER/molded/drum at segments > 0) it
+// stays the circumscribed polygon, which clears an inscribed polygon everywhere.
+namespace {
+// The faces of the round former that reach the column radius from outside and are not its annular
+// end faces (planes across the axis): the bore and the flange holes.
+std::vector<TopoDS_Face> boreFaces(const TopoDS_Shape& former, double columnRadius) {
+    std::vector<TopoDS_Face> out;
+    const TopoDS_Edge axis = BRepBuilderAPI_MakeEdge(gp_Pnt(0, -1, 0), gp_Pnt(0, 1, 0)).Edge();
+    for (TopExp_Explorer e(former, TopAbs_FACE); e.More(); e.Next()) {
+        const TopoDS_Face f = TopoDS::Face(e.Current());
+        BRepAdaptor_Surface s(f);
+        if (s.GetType() == GeomAbs_Plane && s.Plane().Axis().Direction().IsParallel(gp_Dir(0, 1, 0), 1e-9)) continue;
+        BRepExtrema_DistShapeShape d(f, axis);
+        REQUIRE(d.IsDone());
+        if (d.Value() < columnRadius * (1.0 + 1e-6)) out.push_back(f);
+    }
+    return out;
+}
+double firstColumnRadius(const OpenMagnetics::Magnetic& m) {
+    const auto pd = m.get_core().get_processed_description();
+    REQUIRE(pd.has_value());
+    REQUIRE(pd->get_columns().at(0).get_shape() == MAS::ColumnShape::ROUND);
+    return pd->get_columns().at(0).get_width() / 2.0;
+}
+}  // namespace
+
+TEST_CASE("A round former's bore is the exact core column it sits on, when that column is an exact cylinder",
+          "[bobbin][abt2737]") {
+    std::ifstream in(std::string(MKF_TEST_DATA_DIR) + "/simple_inductor.json");   // EP 17
+    REQUIRE(in.good());
+    const json raw = json::parse(in);
+    const OpenMagnetics::Magnetic m =
+        mvb::magnetic_autocomplete_safe(raw.at("magnetic"), /*useRealWindingGeometry=*/false);
+    const double rCol = firstColumnRadius(m);
+    mvb::MagneticBuilder builder;
+    const auto former = builder.buildBobbinNamed(m.get_coil(), m.get_core(), /*corePolygonSegments=*/12);
+    REQUIRE_FALSE(former.shape.IsNull());
+    const auto faces = boreFaces(former.shape, rCol);
+    REQUIRE(faces.size() >= 3);   // the tube's bore and both flange holes
+    for (const auto& f : faces) {
+        BRepAdaptor_Surface s(f);
+        INFO("bore face of type " << static_cast<int>(s.GetType()));
+        REQUIRE(s.GetType() == GeomAbs_Cylinder);
+        const gp_Cylinder c = s.Cylinder();
+        CHECK(std::fabs(c.Radius() - rCol) < 1e-9);
+        CHECK(c.Axis().Direction().IsParallel(gp_Dir(0, 1, 0), 1e-9));
+        CHECK(c.Axis().Location().Distance(gp_Pnt(0, c.Axis().Location().Y(), 0)) < 1e-12);
+    }
+}
+
+TEST_CASE("A round former's bore stays a circumscribed polygon around a faceted core column",
+          "[bobbin][abt2737]") {
+    std::ifstream in("tests/realwinding_fixtures/round_2p_1layer.json");   // PQ 32/20: build_polygon_cylinder column
+    REQUIRE(in.good());
+    const json raw = json::parse(in);
+    const OpenMagnetics::Magnetic m =
+        mvb::magnetic_autocomplete_safe(raw.contains("magnetic") ? raw.at("magnetic") : raw, false);
+    const double rCol = firstColumnRadius(m);
+    mvb::MagneticBuilder builder;
+    const auto former = builder.buildBobbinNamed(m.get_coil(), m.get_core(), /*corePolygonSegments=*/12);
+    REQUIRE_FALSE(former.shape.IsNull());
+    const auto faces = boreFaces(former.shape, rCol);
+    REQUIRE_FALSE(faces.empty());
+    for (const auto& f : faces) CHECK(BRepAdaptor_Surface(f).GetType() == GeomAbs_Plane);
+}

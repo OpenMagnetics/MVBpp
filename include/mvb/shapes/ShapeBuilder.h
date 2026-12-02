@@ -24,6 +24,16 @@ public:
     void setCorePolygonSegments(int segments) { m_corePolygonSegments = segments; }
     int  corePolygonSegments() const { return m_corePolygonSegments; }
 
+    // Is the ROUND central column drawn as an inscribed polygon prism (build_polygon_cylinder with
+    // m_corePolygonSegments) rather than an exact cylinder? A part fitted around the column -- the
+    // bobbin's bore and flange holes -- must follow it: around an exact cylinder it is that same
+    // cylinder, so the two share one face; a polygon bore circumscribed about an exact column
+    // touches it along a line at every flat, which leaves zero-angle air wedges no tet mesher can
+    // fill (EP 17: gmsh "two facets intersect" at the column radius, ABT #2737). Each family answers for
+    // the column it draws: faceted at segments > 0 for P, PQ, ER/ETD/EQ/EER, EPC, molded and drum; exact for
+    // E, EP, PM, RM, EPX and UR.
+    virtual bool facetsRoundColumn() const { return false; }
+
     // Build a single core piece (includes intrinsic family rotation)
     virtual TopoDS_Shape buildPiece(const MAS::CoreShape& shapeData) const;
 

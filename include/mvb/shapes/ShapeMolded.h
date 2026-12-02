@@ -24,6 +24,9 @@ namespace shapes {
 // inductor is a plain rectangular body. It is rendered translucent so the winding inside is
 // visible, which is the only way to see anything of the construction.
 class ShapeMolded : public ShapeBuilder {
+public:
+    // The central column is build_polygon_cylinder(..., m_corePolygonSegments): faceted when segments > 0.
+    bool facetsRoundColumn() const override { return m_corePolygonSegments > 0; }
 protected:
     TopoDS_Face buildProfile(const std::map<std::string, double>& dims) const override;
     TopoDS_Shape buildWindingWindow(const std::map<std::string, double>& dims) const override;

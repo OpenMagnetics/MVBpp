@@ -19,6 +19,11 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS.hxx>
+#include <cmath>
 #include <gp_Trsf.hxx>
 #include <map>
 #include <regex>
@@ -377,4 +382,81 @@ TEST_CASE("A display drawing draws each closed turn as its two abutting halves",
     INFO(halvedTurns << " whole revolutions are drawn as two solids");
     CHECK(halvedTurns > 10);
     CHECK(judged == 6);
+}
+
+// ABT #2736. The mesher's chord-bound refinement on CLOSED-turn builds (OMFEM_CLOSED_TURNS) placed its
+// corridors by revolving each layout point about the column axis. That holds only for a round main
+// column: EL 25/6.3's oblong loops and this E 42's lateral-leg loops were refused ("the turn centres lie
+// inside copper at only 10.4 % of azimuths"). The corridors are now located on the closed turns' own
+// centrelines (MagneticBuilder::buildClosedTurnPaths), which must therefore BE the path each built
+// loop follows: every centreline point inside its own turn's copper, about one wire radius deep.
+TEST_CASE("Each closed turn's centreline runs along the middle of the loop buildAllNamed draws, on any column",
+          "[turns][multicolumn][abt2736]") {
+    std::ifstream f(std::string(MAS_COMPLETE_DIR) + "/multicolumn_e42_transformer.json");
+    REQUIRE(f.is_open());
+    json j;
+    f >> j;
+    const MAS::Magnetic magnetic = mvb::magnetic_from_json(j);
+    const MAS::Coil coil = *magnetic.get_coil();
+    const MAS::MagneticCore core = *magnetic.get_core();
+
+    mvb::MagneticBuilder builder;
+    const std::vector<mvb::NamedShape> turns = builder.buildTurnsNamed(coil, core);
+    const auto paths = builder.buildClosedTurnPaths(OpenMagnetics::Magnetic(magnetic));
+    REQUIRE(paths.size() == turns.size());
+
+    const double lateralAxisX = -0.0180625;   // core columns[2] axis (E42, MAS metres)
+    size_t onLateralLeg = 0, notCircles = 0;
+    for (size_t t = 0; t < turns.size(); ++t) {
+        const auto& pl = paths[t];
+        INFO(pl.name << " vs solid " << turns[t].name);
+        REQUIRE(pl.name.find(" turn " + turns[t].name) != std::string::npos);
+        REQUIRE(pl.prims.size() == 1);
+        const auto& pts = pl.prims.front();
+        REQUIRE(pts.size() >= 5);
+        CHECK(pts.front() == pts.back());   // closed
+        double cx = 0.0, rMin = 1e30, rMax = 0.0;
+        for (const auto& q : pts) cx += q[0] / pts.size();
+        for (const auto& q : pts) { const double r = std::hypot(q[0] - cx, q[2]); rMin = std::min(rMin, r); rMax = std::max(rMax, r); }
+        if (std::abs(cx - lateralAxisX) < 1e-3) ++onLateralLeg;
+        if (rMax - rMin > 1e-6) ++notCircles;
+        // every centreline point is inside the copper, at least 0.9 wire radius from its surface
+        BRepClass3d_SolidClassifier cls;
+        std::vector<TopoDS_Shape> solids;
+        for (TopExp_Explorer e(turns[t].shape, TopAbs_SOLID); e.More(); e.Next()) solids.push_back(e.Current());
+        REQUIRE_FALSE(solids.empty());
+        for (size_t k = 0; k + 1 < pts.size(); ++k) {
+            const gp_Pnt p(pts[k][0], pts[k][1], pts[k][2]);
+            bool inside = false;
+            for (const auto& s : solids) {
+                cls.Load(s);
+                cls.Perform(p, 1e-9);
+                // a point where a straight run meets its corner arc lies ON both sub-solids' shared cap
+                inside = inside || cls.State() == TopAbs_IN || cls.State() == TopAbs_ON;
+            }
+            INFO("point " << k << " (" << p.X() * 1e3 << ", " << p.Y() * 1e3 << ", " << p.Z() * 1e3 << ") mm");
+            REQUIRE(inside);
+            const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
+            double depth = 1e30;
+            for (const auto& s : solids) {
+                for (TopExp_Explorer fe(s, TopAbs_FACE); fe.More(); fe.Next()) {
+                    // a face shared with an overlapping sub-solid of the same loop (straight vs corner) is interior
+                    BRepExtrema_DistShapeShape d(v, fe.Current());
+                    if (!d.IsDone()) continue;
+                    const gp_Pnt c = d.PointOnShape2(1);
+                    bool interior = false;
+                    for (const auto& o : solids) {
+                        if (o.IsSame(s)) continue;
+                        cls.Load(o);
+                        cls.Perform(c, 1e-9);
+                        interior = interior || cls.State() == TopAbs_IN || cls.State() == TopAbs_ON;
+                    }
+                    if (!interior) depth = std::min(depth, d.Value());
+                }
+            }
+            CHECK(depth > 0.9 * pl.wireRadius);
+        }
+    }
+    CHECK(onLateralLeg > 0);   // the Secondary's leg loops are covered
+    CHECK(notCircles > 0);     // and the loops are rectangular, the case the RingBand mapping refused
 }

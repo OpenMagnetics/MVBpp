@@ -10,6 +10,9 @@ namespace shapes {
 // (asymmetric drums, TDG DRC convention), B total height, C post OD, D top flange
 // thickness, E groove height, F bottom flange thickness, H optional bore.
 class ShapeDrum : public ShapeBuilder {
+public:
+    // The central column is build_polygon_cylinder(..., m_corePolygonSegments): faceted when segments > 0.
+    bool facetsRoundColumn() const override { return m_corePolygonSegments > 0; }
 protected:
     TopoDS_Face buildProfile(const std::map<std::string, double>& dims) const override;
     TopoDS_Shape buildWindingWindow(const std::map<std::string, double>& dims) const override;

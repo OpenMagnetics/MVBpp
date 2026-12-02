@@ -31,12 +31,18 @@ public:
     // side. Where another wound column's former stands closer than that, the caller gives the room there is and the
     // flanges stand out by the smaller of the two -- still on every side, x and z alike (Alf, 2026-11-23: "the
     // flanges have to have all the width (in X and Z axis) of the minimum of all the sizes").
+    // exactColumn (ABT #2737): the round core column this former sits on is an EXACT cylinder (the
+    // core family's ShapeBuilder::facetsRoundColumn() is false). The bore and the flange holes are then
+    // that same cylinder, so the core and the bobbin share one face. Otherwise (a faceted column, or a
+    // caller that has no core) they stay a polygon circumscribed about the column radius, which clears
+    // an inscribed polygon column everywhere.
     static TopoDS_Shape buildBobbin(const MAS::CoreBobbinProcessedDescription& bobbin,
                                     double flangeThickness,
                                     bool axisIsY = false,
                                     int polygonSegments = DEFAULT_CORE_POLYGON_SEGMENTS,
                                     const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails = {},
-                                    std::optional<double> flangeOverhangLimit = std::nullopt);
+                                    std::optional<double> flangeOverhangLimit = std::nullopt,
+                                    bool exactColumn = false);
 
     // The rail blocks as OCCT boxes in MKF's bobbin frame, named "<bobbinName> <block name>".
     static std::vector<NamedShape> buildPinRailsNamed(const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails,
