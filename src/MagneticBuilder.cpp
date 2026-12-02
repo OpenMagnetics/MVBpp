@@ -1727,6 +1727,7 @@ ConductorBuilder::Options MagneticBuilder::realWindingConductorOptions(
     patchBobbinDimensions(bobbinPd, magnetic.get_core());
     toroidalCore = isCoreToroidal(magnetic.get_core());
     ConductorBuilder::Options copts;
+    copts.checks = checks();
     if (toroidalCore) {   // ABT #1248
         copts.toroidMounting = toroidMountingFrameOf(magnetic);
         copts.toroidCoreDepthAlongDown = coreDepthAlongDown(coreShapes, copts.toroidMounting->down);
@@ -1954,6 +1955,7 @@ std::vector<ConductorBuilder::PathPolyline> MagneticBuilder::buildRealWindingPat
     patchBobbinDimensions(bobbinPd, magnetic.get_core());
     const bool toroidalCore = isCoreToroidal(magnetic.get_core());
     ConductorBuilder::Options copts;
+    copts.checks = checks();
     copts.femReady = true;
     copts.paintCoating = false;   // centrelines + copper radius; coating handled by the consumer
     if (roundedLeadCorners_) copts.roundedLeadCorners = *roundedLeadCorners_;

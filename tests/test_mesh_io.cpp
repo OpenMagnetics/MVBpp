@@ -738,6 +738,27 @@ TEST_CASE("mesh2d_from_mas refuses two turns that overlap in the section", "[mes
 // four section curves in the order it is given. The ring found on 18_stacked came out sorted by
 // tag as width, width, thickness, thickness (a fused junction had renumbered one edge), and gmsh
 // refused it: "Curve loop is not closed".
+// The corpus pass turns every judging pass on in the export with MVB_CHECKS=all; the mesher, which refuses to run beside
+// any other MVB_* or OMFEM_* variable, has to let that one through (2026-12-01: it refused it, and every mesh of the
+// batch's pass failed in 8 s).
+TEST_CASE("The mesher runs beside MVB_CHECKS in the environment and beside no other MVB++ switch", "[mesh-api][abt2695]") {
+    struct Env {
+        std::string name; std::optional<std::string> before;
+        Env(const char* n, const char* v) : name(n) { if (const char* b = std::getenv(n)) before = b; setenv(n, v, 1); }
+        ~Env() { if (before) setenv(name.c_str(), before->c_str(), 1); else unsetenv(name.c_str()); }
+    };
+    const auto holds = [](const std::vector<std::string>& names, const std::string& n) { return std::find(names.begin(), names.end(), n) != names.end(); };
+    Env checks("MVB_CHECKS", "all");
+    Env verbose("OMFEM_GMSH_VERBOSE", "1");
+    Env weld("MVB_WELD_ALL", "1");
+    Env target("OMFEM_COND_TARGET", "0.0004");
+    const std::vector<std::string> refused = mvb::mesh::recipe_environment_conflicts();
+    CHECK_FALSE(holds(refused, "MVB_CHECKS"));
+    CHECK_FALSE(holds(refused, "OMFEM_GMSH_VERBOSE"));
+    CHECK(holds(refused, "MVB_WELD_ALL"));
+    CHECK(holds(refused, "OMFEM_COND_TARGET"));
+}
+
 TEST_CASE("walk_ring hands a section ring over end to end, whatever order it was found in", "[mesh-3d]") {
     // 154 and 161: the two 5 mm sides; 166 and 2051: the two 1 mm sides. Corners 1..4.
     const std::map<int, std::vector<int>> ends{{154, {1, 2}}, {161, {3, 4}}, {166, {2, 3}}, {2051, {4, 1}}};

@@ -38,6 +38,23 @@ enum class EnamelGateVerdict {
                       // certified) or the gate skipped (MVB_LEAD_NO_VALIDATE)
 };
 
+// WHICH JUDGING PASSES A BUILD RUNS (ABT #2695; Alf, 2026-11-30: "any check is only run with tests, never when we generate
+// a 3D for OMFEM or the web"). A judging pass looks at copper that is already built and rules on it: the pin-lead
+// clearance, the enamel gate with its certified prover, the port planes, the window containment, and the 2D mesher's
+// per-turn overlap scan. They belong to the tests and the corpus passes; a drawing made for someone runs none.
+//   Off             no judging pass. The default of the library: every caller that does not ask (the web, the Python
+//                   and WASM bindings, mvbpp_step_generator without --checks).
+//   EnamelGateOnly  the enamel gate alone. The OMFEM mesh export (Alf, 2026-12-01): the mesher consumes the gate's
+//                   verdict -- only a Certified build may skip cutting the conductors against each other.
+//   All             every pass. The test binary and the corpus scripts (MVB_CHECKS=all).
+// The collision debug drawing (diagnosticSkipCollisionCheck) always runs every pass: it exists to LIST what collides.
+// What is not a judging pass, and is not switched: a refusal of the input (missing or inconsistent MAS data) and a
+// construction step that cannot be completed.
+enum class Checks { Off, EnamelGateOnly, All };
+// The process default a builder starts from: Off, or what MVB_CHECKS says ("off", "gate", "all"; anything else throws).
+Checks defaultChecks();
+void setDefaultChecks(Checks checks);
+
 // THE ENAMEL GATE ON ONE HAND-BUILT ROUND WIRE, for the tests of the gate itself (ABT #2100): `pieces` in the order
 // the wire runs through them, each carrying its turn ordinal; the copper radius and the coated radius of the wire.
 // Returns the gate's verdict, or throws its Refusal (RefusalReason::ConductorCollision) exactly as a build does.
@@ -236,6 +253,8 @@ public:
         // solver. Nothing in the library sets this — only the tools and tests that exist to
         // investigate a specific refusal (see the [realwinding][diagnostic] tests).
         bool diagnosticSkipCollisionCheck = false;
+        // Which judging passes this build runs (see Checks). The process default unless the caller says otherwise.
+        Checks checks = defaultChecks();
         // When non-null, buildAll writes the enamel gate's verdict for THIS build here. It is
         // set to NotRun on entry and only overwritten by the gate's own outcome, so a build
         // that throws leaves NotRun behind (see EnamelGateVerdict).

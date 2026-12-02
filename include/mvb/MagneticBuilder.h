@@ -360,6 +360,10 @@ public:
     // copper does not fit is drawn as planned instead of refused, each refusal printed to stderr as
     // a FINDING. The result may interpenetrate: a picture of the winding, never a part.
     void setDiagnosticSkipCollisionCheck(bool skip) { diagnosticSkipCollisionCheck_ = skip; }
+    // Which judging passes the real-winding conductors of this builder run (mvb::Checks, ABT #2695). Unset: the
+    // process default (mvb::defaultChecks(): Off unless MVB_CHECKS or the test binary says otherwise).
+    void setChecks(Checks checks) { checks_ = checks; }
+    Checks checks() const { return checks_.value_or(defaultChecks()); }
     bool diagnosticSkipCollisionCheck() const { return diagnosticSkipCollisionCheck_; }
     // Real-winding conductors of a display drawing (paintCoating) as triangles drawn straight from their path
     // (ConductorBuilder::Options::displayTriangles): for a caller whose output is triangles that are only looked at.
@@ -371,6 +375,7 @@ public:
     std::optional<WeldMode> weldMode_;
     std::optional<bool> roundedLeadCorners_;
     bool diagnosticSkipCollisionCheck_ = false;
+    std::optional<Checks> checks_;
     bool displayTriangles_ = false;
     // Shared by buildRealWindingConductorsNamed and measureTerminalLeadLengths.
     ConductorBuilder::Options realWindingConductorOptions(

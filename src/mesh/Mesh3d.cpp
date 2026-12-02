@@ -712,6 +712,11 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     }
     step("buildAllNamed (3D solids)");
     mvb::MagneticBuilder builder;
+    // THE ONE JUDGING PASS OF THE EXPORT (ABT #2695; Alf, 2026-12-01): the enamel gate, because its verdict is an input
+    // here -- only a Certified build may hand its conductors to the fragment as disjoint tools and weld per conductor
+    // (see gateCertified below). Every other pass belongs to the tests; where they run all of them (the test binary,
+    // a corpus pass with MVB_CHECKS=all) this build does too.
+    builder.setChecks(mvb::defaultChecks() == mvb::Checks::All ? mvb::Checks::All : mvb::Checks::EnamelGateOnly);
     // Turn-part fusing (MVB++ global): OFF by default here to preserve the existing solids-path
     // behaviour (thermal FEA meshes the unfused compound fine). OMFEM_FUSE_TURNS=1 fuses each turn
     // into ONE solid -- needed for the winding-loss eddy mesh (overlapping compound sub-solids crash

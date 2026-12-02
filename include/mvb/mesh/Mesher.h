@@ -84,6 +84,11 @@ struct MeshResult {
 // gmsh (millimetres, the conductors and core exactly as meshed) as sidecars[".step"].
 MeshResult meshMagnetic(const nlohmann::json& magnetic, const nlohmann::json& recipe, bool withStep = false);
 
+// The OMFEM_* and MVB_* variables of the process environment that meshMagnetic refuses to run beside (it takes every
+// meshing knob from the recipe). Two are let through, because they change no mesh: OMFEM_GMSH_VERBOSE (gmsh prints what
+// it does) and MVB_CHECKS (which judging passes run on the finished drawing, ABT #2695).
+std::vector<std::string> recipe_environment_conflicts();
+
 // The recipe schema: every knob with section, key, unit, default and one documentation line.
 nlohmann::json recipeTemplate();
 

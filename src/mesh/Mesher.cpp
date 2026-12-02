@@ -23,6 +23,21 @@ extern char** environ;
 
 namespace mvb::mesh {
 
+std::vector<std::string> recipe_environment_conflicts() {
+    std::vector<std::string> names;
+    for (char** e = environ; e && *e; ++e) {
+        const std::string entry(*e);
+        // OMFEM_GMSH_VERBOSE only makes gmsh print what it does (stage, counts, memory): it changes no mesh.
+        if (entry.rfind("OMFEM_GMSH_VERBOSE=", 0) == 0) continue;
+        // MVB_CHECKS chooses which judging passes run on the finished drawing (ABT #2695: off when a 3D is generated,
+        // all in the tests and the corpus passes). A judging pass can refuse a mesh, never change one, and the corpus
+        // pass has no other way to turn them on in the export.
+        if (entry.rfind("MVB_CHECKS=", 0) == 0) continue;
+        if (entry.rfind("OMFEM_", 0) == 0 || entry.rfind("MVB_", 0) == 0) names.push_back(entry.substr(0, entry.find('=')));
+    }
+    return names;
+}
+
 namespace {
 
 // The sections omfem_mesh3d records in its effective recipe (the skin layer's "layers" is not
@@ -37,11 +52,7 @@ const std::vector<std::string> kMesh3dSections{"wire", "conductor", "core", "air
 struct RecipeEnvironment {
     RecipeEnvironment() {
         std::string set;
-        for (char** e = environ; e && *e; ++e)
-            // OMFEM_GMSH_VERBOSE only makes gmsh print what it does (stage, counts, memory): it changes no mesh.
-            if ((std::string(*e).rfind("OMFEM_", 0) == 0 && std::string(*e).rfind("OMFEM_GMSH_VERBOSE=", 0) != 0) ||
-                std::string(*e).rfind("MVB_", 0) == 0)
-                set += std::string(set.empty() ? "" : ", ") + std::string(*e).substr(0, std::string(*e).find('='));
+        for (const std::string& name : recipe_environment_conflicts()) set += std::string(set.empty() ? "" : ", ") + name;
         if (!set.empty())
             throw std::runtime_error("meshMagnetic: takes every meshing knob from the recipe, but the process "
                                      "environment already sets " + set + "; unset them (a knob the recipe lacks has to join the recipe table first)");

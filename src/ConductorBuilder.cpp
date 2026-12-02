@@ -104,6 +104,7 @@
 #include <iostream>
 #include <Standard_Failure.hxx>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <ctime>
 #include <cstdlib>
@@ -5593,6 +5594,23 @@ void stitchPinLead(std::vector<Primitive>& prims, const PendingPinLead& pl, doub
 }
 
 }  // namespace
+
+// The process default of ConductorBuilder::Options::checks (see Checks in ConductorBuilder.h).
+static Checks checksFromEnvironment() {
+    const char* value = std::getenv("MVB_CHECKS");
+    if (value == nullptr) return Checks::Off;
+    const std::string v(value);
+    if (v == "off") return Checks::Off;
+    if (v == "gate") return Checks::EnamelGateOnly;
+    if (v == "all") return Checks::All;
+    throw std::runtime_error("MVB_CHECKS must be 'off', 'gate' or 'all', got '" + v + "'");
+}
+static std::atomic<Checks>& checksDefault() {
+    static std::atomic<Checks> value{checksFromEnvironment()};
+    return value;
+}
+Checks defaultChecks() { return checksDefault().load(); }
+void setDefaultChecks(Checks checks) { checksDefault().store(checks); }
 
 // The enamel gate on ONE hand-built round wire (declared in ConductorBuilder.h, for the tests of the gate itself).
 EnamelGateVerdict enamelGateOnOneWire(const std::vector<Primitive>& pieces, double conductingRadius, double coatedRadius) {
@@ -21379,15 +21397,20 @@ smoothLinksOf(p, pi);
     // MVB_CHECK_TIME=1: what the judging passes cost, in process CPU seconds (the gate is single-threaded).
     const bool timeChecks = std::getenv("MVB_CHECK_TIME") != nullptr;
     const std::clock_t checksStart = std::clock();
-    if (!pendingPinLeads.empty())
+    // WHICH PASSES RUN (ABT #2695, see Checks): none unless the caller asked -- the tests, the corpus passes, the OMFEM
+    // export for the gate alone. The debug drawing runs them all, to list what collides.
+    const Checks checks = (skipChecks && !tlsDisplayOnly) ? Checks::All : opts.checks;
+    if (checks == Checks::All && !pendingPinLeads.empty())
         checkPinLeadClearance(paths, bobbinPd, opts.coreObstacles);
     {
         const std::clock_t gateStart = std::clock();
-        const EnamelGateVerdict verdict = checkCollisions(paths);
+        const EnamelGateVerdict verdict = checks == Checks::Off ? EnamelGateVerdict::NotRun : checkCollisions(paths);
         const std::clock_t gateEnd = std::clock();
-        // The port-plane gate (ABT #1400) throws, so a refused port leaves the verdict at NotRun.
-        checkPortPlanes(paths, pinEnds);
-        checkWindowContainment(paths, windowBoundsPerPath);
+        if (checks == Checks::All) {
+            // The port-plane gate (ABT #1400) throws, so a refused port leaves the verdict at NotRun.
+            checkPortPlanes(paths, pinEnds);
+            checkWindowContainment(paths, windowBoundsPerPath);
+        }
         if (timeChecks)
             std::fprintf(stderr, "[check-time] pin leads %.3f s, enamel gate %.3f s, port planes + window %.3f s, all checks %.3f s; "
                                  "process CPU so far %.3f s\n",

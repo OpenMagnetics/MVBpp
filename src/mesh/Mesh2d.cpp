@@ -34,6 +34,7 @@
 #include <sys/stat.h>
 #include <gmsh.h>
 #include <mmg/mmg3d/libmmg3d.h>
+#include "mvb/ConductorBuilder.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/TurnBuilder.h"
 #include "mvb/SectionBuilder.h"
@@ -688,7 +689,9 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     // to one of them, so MKF's four toroid bore turns placed 2.3 mm apart for a 3.72 mm wire (ABT #2512) were meshed
     // with 'turn 48_inner' at 5.31 mm^2 instead of 10.56, and it surfaced only as a fill factor of 1.02 in OMFEM's
     // litz homogenisation. A turn's own copper disk lies inside its own face by construction: the same conductor.
+    // A judging pass (ABT #2695): run where the checks are asked for (the tests, a corpus pass), not when a mesh is made.
     for (const auto& [surf, claims] : surf_claims) {
+        if (mvb::defaultChecks() != mvb::Checks::All) break;
         if (claims.size() < 2) continue;
         std::set<std::string> conductors;
         for (const auto& r : claims) {

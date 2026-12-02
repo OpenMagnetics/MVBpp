@@ -182,3 +182,29 @@ TEST_CASE("Enamel gate: a toroid wrap's rim corner clears the ring-change wrap b
     REQUIRE_FALSE(all.empty());
     CHECK(v == EnamelGateVerdict::Certified);
 }
+
+// ABT #2695 (Alf, 2026-11-30: "any check is only run with tests, never when we generate a 3D for OMFEM or the web").
+// A builder told to run no judging pass draws the same design and reports NotRun: nothing was judged, so nothing is
+// certified. With the gate alone (the OMFEM export) and with every pass (the tests) the verdict is the gate's.
+TEST_CASE("Enamel gate verdict: a build with the checks off runs no gate and reports NotRun", "[gateverdict][realwinding][abt2695]") {
+    auto verdictWith = [](mvb::Checks checks) {
+        mvb::MagneticBuilder builder;
+        builder.setChecks(checks);
+        EnamelGateVerdict v = EnamelGateVerdict::Certified;   // as a previous build left it
+        const auto all = build(builder, buck(), /*realWinding=*/true, /*skipChecks=*/false, &v);
+        REQUIRE_FALSE(all.empty());
+        return v;
+    };
+    CHECK(verdictWith(mvb::Checks::Off) == EnamelGateVerdict::NotRun);
+    CHECK(verdictWith(mvb::Checks::EnamelGateOnly) == EnamelGateVerdict::Certified);
+    CHECK(verdictWith(mvb::Checks::All) == EnamelGateVerdict::Certified);
+}
+
+// The debug drawing lists what collides, so it judges whatever the builder was told: its verdict is Skipped, never NotRun.
+TEST_CASE("Enamel gate verdict: the debug drawing runs the passes even with the checks off", "[gateverdict][realwinding][abt2695]") {
+    mvb::MagneticBuilder builder;
+    builder.setChecks(mvb::Checks::Off);
+    EnamelGateVerdict v = EnamelGateVerdict::NotRun;
+    build(builder, buck(), /*realWinding=*/true, /*skipChecks=*/true, &v);
+    CHECK(v == EnamelGateVerdict::Skipped);
+}

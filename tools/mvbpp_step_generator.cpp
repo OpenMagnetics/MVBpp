@@ -30,6 +30,8 @@ static void printUsage(const char* prog) {
               << "  -d, --output-dir <dir> Output directory (batch mode)\n"
               << "  --no-mkf              Skip MKF enrichment\n"
               << "  --real                Real winding: continuous conductor per (winding, parallel)\n"
+              << "  --checks <off|gate|all>  Judging passes of a real-winding build (enamel gate, pin leads,\n"
+                 "                        port planes, window): off by default; the tests and corpus passes use all\n"
               << "  --skip-collision-check  DIAGNOSTIC: build the conductors even when two of\n"
                  "                        them overlap. Every collision refusal of the conductor\n"
                  "                        build is printed to stderr as a FINDING (same message)\n"
@@ -321,6 +323,10 @@ int main(int argc, char* argv[]) {
             coatedFootprint = true;
         } else if (arg == "--fem") {
             femReady = true;
+        } else if (arg == "--checks") {
+            // The judging passes (mvb::Checks): off (the default), gate, all. The tests and the corpus passes use all.
+            if (i + 1 >= argc) { std::cerr << "--checks needs off, gate or all\n"; return 1; }
+            setenv("MVB_CHECKS", argv[++i], 1);
         } else if (arg == "--skip-collision-check") {
             // Diagnosis only: builds the conductors even when two of them overlap, so the
             // overlap can be LOOKED AT instead of only read about in an exception. The STEP
