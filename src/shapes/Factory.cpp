@@ -73,7 +73,7 @@ std::unique_ptr<ShapeBuilder> createShapeBuilder(MAS::CoreShapeFamily family,
         case MAS::CoreShapeFamily::C:
             builder = std::make_unique<ShapeC>(); break;
         case MAS::CoreShapeFamily::P:
-            builder = std::make_unique<ShapeP>(); break;
+            builder = std::make_unique<ShapeP>(subtype); break;
         case MAS::CoreShapeFamily::PM:
             builder = std::make_unique<ShapePm>(subtype); break;
         case MAS::CoreShapeFamily::EPC:  // an E-like core with a stadium pole, not an EP pot (ABT #2586)

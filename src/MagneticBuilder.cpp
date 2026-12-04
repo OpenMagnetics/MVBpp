@@ -445,7 +445,10 @@ std::vector<TopoDS_Shape> buildCoreShapes_impl(const MAS::MagneticCore& core,
         // slab families in f31bca46) drew no core and named the wrong cause. Say what is missing.
         // The family's MAS spelling (core_shape_family_to_string does not know every family).
         const std::string familyName = nlohmann::json(shapeData->get_family()).get<std::string>();
-        auto builder = shapes::createShapeBuilder(shapeData->get_family(), "", corePolygonSegments);
+        // The record's own subtype goes to the builder (ABT #2700, #2702). This call used to pass "", so in every assembled
+        // core a PM piece of subtype 1 was cut with subtype 2's openings, and a pot core had no subtype to cut its by.
+        auto builder = shapes::createShapeBuilder(shapeData->get_family(), shapeData->get_family_subtype().value_or(""),
+                                                  corePolygonSegments);
         if (!builder)
             throw std::runtime_error("buildCoreShapes: no 3D geometry builder for core family '" +
                                      familyName + "' (shape '" +

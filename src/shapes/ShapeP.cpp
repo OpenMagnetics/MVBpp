@@ -4,7 +4,9 @@
 #include "mvb/Utils.h"
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <gp_Ax2.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <gp_Pnt.hxx>
 #include <Bnd_Box.hxx>
@@ -45,7 +47,81 @@ TopoDS_Shape ShapeP::buildWindingWindow(const std::map<std::string, double>& dim
 TopoDS_Shape ShapeP::applyExtras(const std::map<std::string, double>& dims,
                                  const TopoDS_Shape& piece) const {
     const double b = required(dims, "B");
-    return translate_shape(piece, 0.0, 0.0, -b);
+    return translate_shape(potSubtype_ ? cutPotOpenings(dims, piece) : piece, 0.0, 0.0, -b);
+}
+
+// A POT CORE IS NOT A CLOSED POT (ABT #2700). Until 2026-12 this builder drew family P as a round cup with a centre
+// post and nothing else: no wire slot, no notch, no centre hole. The winding could not leave it (every P design was
+// refused with "no core-free exit azimuth", ABT #2204), and the core a FEM received had a solid post where the part
+// has a hole (P 22/13: H = 4.55 mm in a 9.25 mm post, 24 % of its area) and a whole skirt where the part has two
+// slots. The openings are the ones the reference builder cuts (MVB, cadquery_builder.py, class P), by subtype, in
+// the piece's own frame: back plate at z = 0, mating face at z = B, slots along the x axis.
+//   1, 2  a wire slot G wide through the skirt on each side, over the window's height D;
+//   2     and, where the record gives C, an outer notch G wide on each side from x = C/2 outwards, over the full
+//         height B (C is the distance across the two notches). A record without C gets the slot and no notch: the
+//         reference builder invented a depth there (0.95 x the half-chord where slot and window meet), and a made-up
+//         factor is not a dimension of the part (Alf, widget 2026-12-01: "Slot only");
+//   3     a stadium hole through the back plate on each side, G/2 wide, from the post to G/2 short of the window wall;
+//   all   the centre hole H, where the record gives one.
+TopoDS_Shape ShapeP::cutPotOpenings(const std::map<std::string, double>& dims, const TopoDS_Shape& piece) const {
+    const std::string& subtype = *potSubtype_;
+    if (subtype != "1" && subtype != "2" && subtype != "3" && subtype != "4")
+        throw std::runtime_error("shape '" + m_shapeName + "' is a pot core of subtype '" + subtype +
+                                 "'; the subtypes this builder knows are 1 to 4");
+    const double a = required(dims, "A") / 2.0;
+    const double b = required(dims, "B");
+    const double d = required(dims, "D");
+    const double e = required(dims, "E") / 2.0;
+    const double f = required(dims, "F") / 2.0;
+    // Past every face a tool crosses, so that no tool face lies on a face of the piece.
+    const double over = 0.05 * a;
+    TopoDS_Shape result = piece;
+    auto cutBox = [&](double x0, double x1, double halfWidth, double z0, double z1, const char* step) {
+        for (const double side : {1.0, -1.0}) {
+            const gp_Pnt lo(side > 0 ? x0 : -x1, -halfWidth, z0), hi(side > 0 ? x1 : -x0, halfWidth, z1);
+            result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), step);
+        }
+    };
+    if (subtype == "1" || subtype == "2") {
+        const double g = required(dims, "G") / 2.0;
+        if (!(g < e))
+            throw std::runtime_error("shape '" + m_shapeName + "' has a wire slot G as wide as its winding window E");
+        // The slot only has skirt to remove (E/2 .. A/2); the tool starts inside the empty window so that its inner
+        // face touches nothing. Its floor is the window's floor, z = B - D.
+        cutBox(0.5 * (f + e), a + over, g, b - d, b + over, "cutting a wire slot through the skirt");
+        if (subtype == "2") {
+            if (const auto c = featureDimension(dims, "C")) {
+                const double notch = *c / 2.0;
+                if (!(notch < a))
+                    throw std::runtime_error("shape '" + m_shapeName + "' has a notch distance C not below its diameter A");
+                cutBox(notch, a + over, g, -over, b + over, "cutting an outer notch");
+            }
+        }
+    }
+    else if (subtype == "3") {
+        const double w = required(dims, "G") / 4.0;   // half of the hole's width G/2
+        const double x0 = f + w, x1 = e - w;          // the centres of the stadium's two round ends
+        if (!(x1 > x0))
+            throw std::runtime_error("shape '" + m_shapeName + "' has no room between post and window wall for its back-plate holes");
+        const double plate = b - d;
+        for (const double side : {1.0, -1.0}) {
+            const gp_Pnt lo(side > 0 ? x0 : -x1, -w, -over), hi(side > 0 ? x1 : -x0, w, plate + over);
+            result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), "cutting a back-plate hole");
+            for (const double xc : {x0, x1}) {
+                const gp_Ax2 axis(gp_Pnt(side * xc, 0.0, -over), gp_Dir(0, 0, 1));
+                result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeCylinder(axis, w, plate + 2.0 * over).Shape()),
+                              "rounding a back-plate hole");
+            }
+        }
+    }
+    if (const auto h = featureDimension(dims, "H")) {
+        if (!(*h / 2.0 < f))
+            throw std::runtime_error("shape '" + m_shapeName + "' has a centre hole H as wide as its post F");
+        const gp_Ax2 axis(gp_Pnt(0.0, 0.0, -over), gp_Dir(0, 0, 1));
+        result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeCylinder(axis, *h / 2.0, b + 2.0 * over).Shape()),
+                      "drilling the centre hole");
+    }
+    return result;
 }
 
 // Round-column gap cut: cylinder of radius F/2, height = gap length,

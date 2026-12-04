@@ -18,6 +18,7 @@
 #include <gp_Cylinder.hxx>
 #include <cmath>
 #include <BRepBndLib.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <Bnd_Box.hxx>
@@ -534,4 +535,95 @@ TEST_CASE("Each family says whether it draws its round column faceted, and the p
                      << ", facetsRoundColumn " << builder->facetsRoundColumn());
         CHECK(builder->facetsRoundColumn() == !exactFace);
     }
+}
+
+namespace {
+
+// The catalogue record as the typed shape the builders take.
+MAS::CoreShape shape_of(json record) {
+    mvb::patch_dimension_nominals(record);
+    return record.get<MAS::CoreShape>();
+}
+
+bool is_core(const TopoDS_Shape& piece, double x, double y, double z) {
+    BRepClass3d_SolidClassifier classifier(piece, gp_Pnt(x, y, z), 1e-9);
+    return classifier.State() == TopAbs_IN;
+}
+
+}  // namespace
+
+// ABT #2700. A pot core was drawn as a closed cup: no wire slot, no notch, no centre hole. No winding could leave it,
+// and the FEM got a solid post where the part has a hole. P 22/13 (subtype 2: A 21.6, B 6.7, C 14.9, D 4.7, E 18.2,
+// F 9.25, G 3.7, H 4.55 mm) has all three openings; the piece stands with its column on y, mating face at y = 0, back
+// plate below, slots on the x axis.
+TEST_CASE("A pot core has its wire slots, its notches and its centre hole", "[shapes][abt2700]") {
+    const MAS::CoreShape shape = shape_of(catalogue_shape("P 22/13"));
+    REQUIRE(shape.get_family_subtype().value_or("") == "2");
+    const auto dims = mvb::flatten_dimensions(*shape.get_dimensions());
+    const double a = dims.at("A") / 2, b = dims.at("B"), c = dims.at("C") / 2, d = dims.at("D"), e = dims.at("E") / 2,
+                 f = dims.at("F") / 2, h = dims.at("H") / 2;
+    const auto builder = mvb::shapes::createShapeBuilder(shape.get_family(), *shape.get_family_subtype());
+    REQUIRE(builder);
+    const TopoDS_Shape piece = builder->buildPiece(shape);
+    REQUIRE_FALSE(piece.IsNull());
+    const double yWindow = -d / 2, yPlate = -b + (b - d) / 2;   // half-way up the window, half-way through the back plate
+    const double rSkirt = (e + a) / 2, rPost = (h + f) / 2;
+
+    SECTION("the skirt is open at the two slots and whole a quarter turn from them") {
+        CHECK_FALSE(is_core(piece, rSkirt, yWindow, 0));
+        CHECK_FALSE(is_core(piece, -rSkirt, yWindow, 0));
+        CHECK(is_core(piece, 0, yWindow, rSkirt));
+        CHECK(is_core(piece, 0, yWindow, -rSkirt));
+    }
+    SECTION("the post has its hole, through the back plate too") {
+        CHECK_FALSE(is_core(piece, 0, yWindow, 0));
+        CHECK_FALSE(is_core(piece, 0, yPlate, 0));
+        CHECK(is_core(piece, rPost, yWindow, 0));
+        CHECK(is_core(piece, 0, yWindow, rPost));
+    }
+    SECTION("the back plate is notched from C/2 outwards at the slots, and whole a quarter turn from them") {
+        CHECK(is_core(piece, (f + c) / 2, yPlate, 0));
+        CHECK_FALSE(is_core(piece, (c + a) / 2, yPlate, 0));
+        CHECK_FALSE(is_core(piece, -(c + a) / 2, yPlate, 0));
+        CHECK(is_core(piece, 0, yPlate, (c + a) / 2));
+    }
+}
+
+// A subtype-2 pot core whose record has no notch distance C (12 of the 34 in the catalogue) gets its slot and no
+// notch: nothing in the record says how deep one would be (Alf, 2026-12-01: "Slot only").
+TEST_CASE("A pot core without a notch distance keeps its back plate whole", "[shapes][abt2700]") {
+    const json record = catalogue_shape("P 41/25");
+    REQUIRE(record.value("familySubtype", "") == "2");
+    REQUIRE_FALSE(record.at("dimensions").contains("C"));
+    const auto dims = dimensions_of(record);
+    const double a = dims.at("A") / 2, b = dims.at("B"), d = dims.at("D"), e = dims.at("E") / 2;
+    const TopoDS_Shape piece = piece_of(record);
+    const double rSkirt = (e + a) / 2;
+    CHECK_FALSE(is_core(piece, rSkirt, -d / 2, 0));           // the slot, over the window's height
+    CHECK_FALSE(is_core(piece, -rSkirt, -d / 2, 0));
+    CHECK(is_core(piece, rSkirt, -b + (b - d) / 2, 0));       // the back plate under it
+    CHECK(is_core(piece, -rSkirt, -b + (b - d) / 2, 0));
+}
+
+// ABT #2702. An assembled core built its pieces with an empty subtype, so a PM piece of subtype 1 (PM 50/39) got
+// subtype 2's openings: the assembly's half was not the piece the record describes.
+TEST_CASE("A PM core of subtype 1 is assembled from subtype 1 pieces", "[shapes][abt2702]") {
+    const MAS::CoreShape shape = shape_of(catalogue_shape("PM 50/39"));
+    REQUIRE(shape.get_family_subtype().value_or("") == "1");
+    const double asRecord = volume_of(mvb::shapes::createShapeBuilder(shape.get_family(), "1")->buildPiece(shape));
+    const double asSubtype2 = volume_of(mvb::shapes::createShapeBuilder(shape.get_family(), "2")->buildPiece(shape));
+    REQUIRE(std::abs(asRecord - asSubtype2) > 1e-3 * asRecord);   // the two subtypes are different pieces
+
+    MAS::CoreGeometricalDescriptionElement half;
+    half.set_type(MAS::CoreGeometricalDescriptionElementType::HALF_SET);
+    half.set_coordinates({0.0, 0.0, 0.0});
+    half.set_rotation(std::optional<std::vector<double>>(std::vector<double>{0.0, 0.0, 0.0}));
+    half.set_shape(std::optional<MAS::CoreShapeDataOrNameUnion>(shape));
+    MAS::MagneticCore core;
+    core.set_geometrical_description(std::optional<std::vector<MAS::CoreGeometricalDescriptionElement>>(
+        std::vector<MAS::CoreGeometricalDescriptionElement>{half}));
+    mvb::MagneticBuilder builder;
+    const auto pieces = builder.buildCoreNamed(core);
+    REQUIRE(pieces.size() == 1);
+    CHECK(volume_of(pieces[0].shape) == Catch::Approx(asRecord).epsilon(1e-9));
 }
