@@ -14,6 +14,7 @@
 #include "mvb/MagneticBuilder.h"
 #include "constructive_models/Magnetic.h"
 #include "mvb/Refusal.h"
+#include "mvb/mesh/MeshRecipe.h"
 #include "mvb/mesh/SizeField.h"
 #include "mvb/mesh/SurfaceCorridors.h"
 
@@ -487,6 +488,113 @@ TEST_CASE("A faceted wire's surface algorithm leaves no flat wedge under the rid
     CHECK(withDefault >= 3);
 }
 
+// ABT #2572: on the outside of a tight bend the chord of a mesh edge on a ridge takes up the facet's dip, and the
+// wedge under it comes out flat. The bound gives those ridge arcs a size of their own.
+TEST_CASE("The ridge sag bound leaves no flat wedge under a ridge on the outside of a tight bend",
+          "[mesh-api][sizing][abt2572]") {
+    using namespace mvb::mesh;
+    const double held = worst_tet_in_tight_faceted_bend(ridge_sag_share_default());
+    INFO("worst gamma with the default share " << ridge_sag_share_default() << ": " << held);
+    CHECK(held > 0.03);   // measured 0.0482 (2026-11-30, fork om-4.15.2, one thread); shares up to 0.4 give 0.0569
+    // What the bound rests on: without it gmsh builds the flat wedge on this bend (measured 0.00171, same day; a
+    // share of 0.9 leaves 0.0025). If a later gmsh stops, this fails and the bound can be revisited.
+    const double free = worst_tet_in_tight_faceted_bend(0.0);
+    INFO("worst gamma with no bound: " << free);
+    CHECK(free < 0.005);
+    CHECK_THROWS_AS(worst_tet_in_tight_faceted_bend(1.0), std::invalid_argument);
+    CHECK_THROWS_AS(worst_tet_in_tight_faceted_bend(-0.1), std::invalid_argument);
+}
+
+// A facet that narrows to a point ends in a degenerate edge, which has no curve to project on: the bound passes it by
+// (no ridge lies across such a facet) instead of failing the mesh. flyback_transformer_complete stopped on exactly
+// that with "OpenCASCADE curve is null in projection" in the first whole-corpus pass of the bound (2026-12-01).
+// gmsh puts a node on the middle of every curve it does not hold as a Line, however short; a straight spline shorter
+// than the finest size of the mesh must take none (two_switch_forward, 2026-12-01: three tets of volume 0 on a 79 um
+// side).
+TEST_CASE("A straight spline shorter than the finest mesh size takes no middle node", "[mesh-api][sizing][abt2572]") {
+    const double mm = 1e-3;
+    // a triangle of three straight splines, 1 mm each, as gmsh meshes it on its own: one node on the middle of each
+    CHECK(mvb::mesh::mesh_spline_triangle(5.0 * mm, false, false).nodes == 6);
+    const mvb::mesh::SplineTriangle coarse = mvb::mesh::mesh_spline_triangle(5.0 * mm, true, false);
+    CHECK(coarse.curves.curves == 3);
+    CHECK(coarse.curves.straightSplines == 3);
+    CHECK(coarse.curves.heldToEnds == 3);
+    CHECK(coarse.curves.finestSize == Catch::Approx(5.0 * mm));
+    CHECK(coarse.nodes == 3);   // the three corners
+    // sides longer than the finest size are left to gmsh: nothing is held and the mesh is the one it makes anyway
+    const mvb::mesh::SplineTriangle fine = mvb::mesh::mesh_spline_triangle(0.3 * mm, true, false);
+    CHECK(fine.curves.straightSplines == 3);
+    CHECK(fine.curves.heldToEnds == 0);
+    CHECK(fine.nodes == mvb::mesh::mesh_spline_triangle(0.3 * mm, false, false).nodes);
+}
+
+// A curved side shorter than twice the finest size has exactly one middle node, so a straight side held beside it
+// leaves its two ends and the curved sides' lone middle nodes on one circle with nothing inside: where a faceted wire
+// bends on a short arc, the first form of the rule got a tet of no height across exactly those four nodes (06_llc 9
+// of them, 14_dab 4, 10_emi 1; 2026-12-02). A straight side of such a face keeps its middle node; beside a long
+// curved side it is held, which is where the rule pays (02_flyback: tets below 0.1 from 38,884 to 829).
+TEST_CASE("A short straight side keeps its middle node beside a short curved side, and is held beside a long one",
+          "[mesh-api][sizing][abt2572]") {
+    const double mm = 1e-3;
+    // the triangle of 1 mm sides with one curved side, at 5 mm: the curved side has one middle node
+    const mvb::mesh::SplineTriangle small = mvb::mesh::mesh_spline_triangle(5.0 * mm, true, true);
+    CHECK(small.curves.curves == 3);
+    CHECK(small.curves.straightSplines == 2);
+    CHECK(small.curves.heldToEnds == 0);
+    CHECK(small.curves.keptBesideACurvedSide == 2);
+    CHECK(small.nodes == 6);   // the three corners and a node on the middle of every side
+    CHECK(small.nodes == mvb::mesh::mesh_spline_triangle(5.0 * mm, false, true).nodes);
+    // a quarter ring 0.2 mm wide at 0.5 mm: its arcs (3.1 and 3.5 mm) carry several nodes, its 0.2 mm ends are held
+    const mvb::mesh::SplineStrip ring = mvb::mesh::mesh_spline_strip(0.5 * mm, true);
+    CHECK(ring.curves.curves == 4);
+    CHECK(ring.curves.straightSplines == 2);
+    CHECK(ring.curves.heldToEnds == 2);
+    CHECK(ring.curves.keptBesideACurvedSide == 0);
+    CHECK(ring.curves.keptForACornerOnlyFace == 0);
+    // the same ring at 5 mm: now its arcs are short too (one middle node each), and the ends keep theirs
+    const mvb::mesh::SplineStrip coarse = mvb::mesh::mesh_spline_strip(5.0 * mm, true);
+    CHECK(coarse.curves.heldToEnds == 0);
+    CHECK(coarse.curves.keptBesideACurvedSide == 2);
+}
+
+// A flat four-sided facet whose four sides are all held carries only its corners, and four corners of a rectangle lie
+// on one circle with nothing inside: the tetrahedraliser lays a tet of no height across them (06_llc, 14_dab, 10_emi,
+// 2026-12-02: every new flat tet of the rule's first form sat on a 15 to 30 um strip of a wire's facets). The strip's
+// longest side keeps its middle node.
+TEST_CASE("A face whose every side is short is not left with only its corners", "[mesh-api][sizing][abt2572]") {
+    const double mm = 1e-3;
+    const mvb::mesh::SplineStrip strip = mvb::mesh::mesh_spline_strip(5.0 * mm, false);   // 1 mm x 0.2 mm, meshed far coarser
+    CHECK(strip.curves.straightSplines == 4);
+    CHECK(strip.curves.heldToEnds == 3);
+    CHECK(strip.curves.keptForACornerOnlyFace == 1);
+    CHECK(strip.nodes == 5);   // the four corners and the middle of one long side
+    // sides longer than the finest size: nothing is held, nothing to keep
+    const mvb::mesh::SplineStrip fine = mvb::mesh::mesh_spline_strip(0.1 * mm, false);
+    CHECK(fine.curves.heldToEnds == 0);
+    CHECK(fine.curves.keptForACornerOnlyFace == 0);
+}
+
+TEST_CASE("The ridge sag bound passes by a facet that narrows to a point", "[mesh-api][sizing][abt2572]") {
+    using namespace mvb::mesh;
+    RidgeSagBound bound;
+    REQUIRE_NOTHROW(bound = ridge_sag_bound_on_half_cone(ridge_sag_share_default()));
+    CHECK(bound.ridgeArcs == 1);   // the base arc
+    CHECK(bound.bounded == 0);     // nothing across it on either side: no bound
+}
+
+// The mesher uses that share when the recipe states none, and says so in the recipe it returns.
+TEST_CASE("The recipe's ridge sag share defaults to the bound's own default", "[mesh-api][sizing][abt2572]") {
+    using namespace mvb::mesh;
+    CHECK(ridge_sag_share_default() > 0.0);
+    bool found = false;
+    for (const auto& knob : mesh_recipe_knobs())
+        if (std::string(knob.section) == "conductor" && std::string(knob.key) == "ridge_sag_share") {
+            found = true;
+            CHECK(std::stod(knob.def) == ridge_sag_share_default());
+        }
+    CHECK(found);
+}
+
 TEST_CASE("meshMagnetic refuses knobs from the environment and leaves none behind", "[mesh-api]") {
     const nlohmann::json magnetic = {{"core", nlohmann::json::object()}, {"coil", nlohmann::json::object()}};
     for (const char* var : {"OMFEM_NO_BOBBIN", "MVB_WELD_ALL"}) {
@@ -538,6 +646,26 @@ TEST_CASE("meshMagnetic meshes again in the same process after a mesh and after 
     REQUIRE_THROWS_WITH(meshMagnetic(mas.at("magnetic"), strict), ContainsSubstring("below the quality floor"));
     const std::size_t second = tetsOf(meshMagnetic(mas.at("magnetic"), nlohmann::json::object()));
     CHECK(second == first);
+}
+
+// The rule of the test above, where a mesh is made: the export applies it unless its recipe says 0.
+TEST_CASE("The mesh of a magnetic holds its short straight curves to their ends unless the recipe says otherwise", "[mesh-api][abt2572]") {
+    std::ifstream f(MAS_EXAMPLES_DIR "/000_debug.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    const auto nodesOf = [](const MeshResult& r) { return r.mesh.nodeIds.size(); };
+    // the corpus's fast recipe: with the core at 3 mm the finest size is the conductor's, above the sides of the wire's
+    // polygon section (at the default 0.3 mm core no straight curve of this design is shorter than the finest size)
+    const auto recipe = [](int shortStraightCurves) {
+        return nlohmann::json{{"air", {{"target_m", 0.01}}}, {"core", {{"target_m", 0.003}}}, {"mesher", {{"short_straight_curves", shortStraightCurves}}}};
+    };
+    const std::size_t held = nodesOf(meshMagnetic(mas.at("magnetic"), recipe(1)));
+    const std::size_t gmshOwn = nodesOf(meshMagnetic(mas.at("magnetic"), recipe(0)));
+    INFO("nodes with the rule " << held << ", with gmsh's middle nodes " << gmshOwn);
+    CHECK(held > 0);
+    // the knob reaches the mesher: the two meshes differ (which of them has more nodes is not a property of the rule)
+    CHECK(held != gmshOwn);
+    REQUIRE_THROWS(meshMagnetic(mas.at("magnetic"), recipe(2)));
 }
 
 TEST_CASE("meshMagnetic calls no gmsh after closing the session it opened", "[mesh-api]") {

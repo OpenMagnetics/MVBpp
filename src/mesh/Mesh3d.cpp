@@ -2639,6 +2639,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 mvb::mesh::SizeFieldBuilder sizer(3, opt.air_target);
                 sizer.add_ceiling(opt.air_target);
                 double cmin = opt.core_target;
+                std::optional<double> ridge_floor;   // the smallest size a ridge arc was given (ridge sag bound), when any was
                 // THE CORE TARGET SIZES THE CORE. It used to be only a floor on cmin, so the core was meshed at
                 // the AIR ceiling: on 07_cmc_t2515_w800 (core.target 3 mm, air 10 mm) the toroid got 3736 tets
                 // and its bore faces stayed coarse 17 um from 0.125 mm copper, which left 68k air tets below
@@ -2807,6 +2808,86 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     std::fprintf(stderr, "[mesh3d] faceted-wire faces meshed by 2D algorithm %d: %zu of %zu conductor face(s)\n",
                                  mvb::mesh::faceted_wire_face_algorithm_2d(), faceted_faces.size(),
                                  cond_faces.size() + [&] { size_t n = 0; for (const auto& [t, fs] : faces_by_target) n += fs.size(); return n; }());
+                    // ---- RIDGE SAG BOUND (ABT #2572) --------------------------------------------
+                    // The ridge arcs on the convex side of a faceted wire's bends get a size of their own, short enough
+                    // that the chord of a mesh edge does not take up the facet's dip (SizeField.h has the geometry and
+                    // 05_pfc's numbers). A Distance field per size class cost 30 % of 12_boost's meshing time; a size
+                    // of the curve's own costs a set lookup.
+                    {
+                        double share = mvb::mesh::ridge_sag_share_default();
+                        if (const char* shareText = std::getenv("OMFEM_RIDGE_SAG_SHARE")) {
+                            char* end = nullptr;
+                            share = std::strtod(shareText, &end);
+                            if (end == shareText || *end != '\0' || !(share >= 0.0) || !(share < 1.0))
+                                throw std::runtime_error(std::string("mesh3d: conductor.ridge_sag_share must be a number in [0, 1), got '") + shareText + "'");
+                        }
+                        const auto ridgeStart = std::chrono::steady_clock::now();
+                        const mvb::mesh::RidgeSagBound ridges = mvb::mesh::bound_ridge_sag(sizer, faceted_faces, share, cmin);
+                        const double ridgeSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - ridgeStart).count();
+                        if (ridges.tightest) {
+                            const auto& t = *ridges.tightest;
+                            // Mesh.MeshSizeMin is handed cmin below: without this the sizes just given are clamped up to it.
+                            ridge_floor = t.size;
+                            std::fprintf(stderr, "[mesh3d] ridge sag bound (share %.3g of the facet dip): %zu of %zu ridge arc(s) given a size below the conductor's "
+                                         "in %zu size class(es); tightest %.4g mm (ridge radius %.4g mm, arc %.4g mm long, dip %.4g um, cos phi %.3f) at (%.3f, %.3f, %.3f) mm; %.2f s\n",
+                                         share, ridges.bounded, ridges.ridgeArcs, ridges.sizeClasses, t.size * 1e3, t.radius * 1e3, t.length * 1e3, t.dip * 1e6,
+                                         t.cosPhi, t.at[0] * 1e3, t.at[1] * 1e3, t.at[2] * 1e3, ridgeSeconds);
+                        } else if (share > 0.0 && !faceted_faces.empty()) {
+                            std::fprintf(stderr, "[mesh3d] ridge sag bound (share %.3g of the facet dip): none of %zu ridge arc(s) needs an edge below the conductor size; %.2f s\n",
+                                         share, ridges.ridgeArcs, ridgeSeconds);
+                        }
+                    }
+                    // ---- CURVE CENSUS (diagnostic, MESH3D_CURVE_DIAG="x,y,z,r" in mm) -----------------
+                    // Changes no mesh, which is why it is not a recipe knob (and why its name is outside the OMFEM_ / MVB_
+                    // variables the mesher refuses to run beside).
+                    // gmsh gives a curve it does not hold as a 3D straight line at least Mesh.MinimumCurveNodes (3) nodes,
+                    // however short the curve (OCCEdge::minimumMeshSegments). The census counts the curves by gmsh's type
+                    // and how many of the others are straight; the curves within r of the point are listed.
+                    if (const char* diag = std::getenv("MESH3D_CURVE_DIAG")) {
+                        double px = 0, py = 0, pz = 0, pr = 0;
+                        if (std::sscanf(diag, "%lf,%lf,%lf,%lf", &px, &py, &pz, &pr) != 4)
+                            throw std::runtime_error("mesh3d: MESH3D_CURVE_DIAG must be 'x,y,z,r' in mm");
+                        gmsh::vectorpair curves;
+                        gmsh::model::getEntities(curves, 1);
+                        std::map<std::string, size_t> byType, straightByType;
+                        std::map<int, size_t> straightShort;   // floor(log2(length / 1 um)) -> straight non-Line curves
+                        for (const auto& c : curves) {
+                            std::string type;
+                            gmsh::model::getType(1, c.second, type);
+                            ++byType[type];
+                            std::vector<double> mn, mx, pts;
+                            gmsh::model::getParametrizationBounds(1, c.second, mn, mx);
+                            std::vector<double> us(9);
+                            for (int k = 0; k < 9; ++k) us[k] = mn.at(0) + (mx.at(0) - mn.at(0)) * k / 8.0;
+                            gmsh::model::getValue(1, c.second, us, pts);
+                            const double ex = pts[24] - pts[0], ey = pts[25] - pts[1], ez = pts[26] - pts[2];
+                            const double chord = std::sqrt(ex * ex + ey * ey + ez * ez);
+                            double length = 0.0, off = 0.0;
+                            for (int k = 1; k < 9; ++k) {
+                                const double dx = pts[3 * k] - pts[3 * k - 3], dy = pts[3 * k + 1] - pts[3 * k - 2], dz = pts[3 * k + 2] - pts[3 * k - 1];
+                                length += std::sqrt(dx * dx + dy * dy + dz * dz);
+                                if (chord > 0.0) {
+                                    const double qx = pts[3 * k] - pts[0], qy = pts[3 * k + 1] - pts[1], qz = pts[3 * k + 2] - pts[2];
+                                    const double cx = qy * ez - qz * ey, cy = qz * ex - qx * ez, cz = qx * ey - qy * ex;
+                                    off = std::max(off, std::sqrt(cx * cx + cy * cy + cz * cz) / chord);
+                                }
+                            }
+                            const bool straight = chord > 0.0 && off < 1e-9 * chord;
+                            if (straight) ++straightByType[type];
+                            if (straight && type != "Line") ++straightShort[static_cast<int>(std::floor(std::log2(length / 1e-6)))];
+                            const double mx_ = pts[12] * 1e3 - px, my_ = pts[13] * 1e3 - py, mz_ = pts[14] * 1e3 - pz;
+                            if (std::sqrt(mx_ * mx_ + my_ * my_ + mz_ * mz_) < pr)
+                                std::fprintf(stderr, "[curve-diag] curve %d type '%s' length %.2f um chord %.2f um off-chord %.3g um: (%.6f, %.6f, %.6f) -> (%.6f, %.6f, %.6f) mm\n",
+                                             c.second, type.c_str(), length * 1e6, chord * 1e6, off * 1e6, pts[0] * 1e3, pts[1] * 1e3, pts[2] * 1e3,
+                                             pts[24] * 1e3, pts[25] * 1e3, pts[26] * 1e3);
+                        }
+                        for (const auto& [type, n] : byType)
+                            std::fprintf(stderr, "[curve-diag] type '%s': %zu curve(s), %zu straight\n", type.c_str(), n, straightByType[type]);
+                        for (const auto& [bin, n] : straightShort)
+                            std::fprintf(stderr, "[curve-diag] straight curves gmsh does not hold as a Line, length %.0f..%.0f um: %zu\n",
+                                         std::pow(2.0, bin), std::pow(2.0, bin + 1), n);
+                        std::fprintf(stderr, "[curve-diag] done\n");
+                    }
                     // ---- LOCAL CHORD-BOUND REFINEMENT --------------------------------------
                     // Everything above is the design-wide conductor size. THIS is where the tight
                     // corridors -- and only they -- get the finer size their clearance demands.
@@ -3152,7 +3233,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     }
                 }
                 (void)post_half3;
-                sizer.finalize(cmin);
+                sizer.finalize(ridge_floor ? std::min(cmin, *ridge_floor) : cmin);
                 // ---- SKIN-DEPTH BOUNDARY LAYERS (OMFEM_SKIN_DELTA, 2026-09-11) ------------------
                 // What Ansys Maxwell's skin-depth refinement and gmsh's advancing-layer method do:
                 // mesh the copper SURFACE, extrude that surface mesh INWARD in layers whose thickness
@@ -3316,6 +3397,23 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     if (!(apexMax > 0.0)) throw std::runtime_error("mesh3d_from_mas: mapped copper: no coating clearance to cap the pyramid apex height (wire has no outer dimensions); set OMFEM_SKIN_APEX_MAX (m)");
                     gmsh::option::setNumber("Mesh.PyramidApexMaxHeight", apexMax);
                     std::fprintf(stderr, "[mesh3d] mapped copper: pyramid apex height capped at %.4g mm (clearance %.4g mm)\n", apexMax*1e3, gapMin*1e3);
+                }
+                // ---- A SHORT STRAIGHT CURVE TAKES NO MIDDLE NODE (ABT #2572) -------------------------
+                // SizeField.h has the why: without this every straight spline, however short, carries a node on its
+                // middle. Mapped copper holds transfinite curves of its own and is left as it is.
+                bool holdShortStraightCurves = true;
+                if (const char* text = std::getenv("OMFEM_SHORT_STRAIGHT_CURVES")) {
+                    if (std::string(text) == "0") holdShortStraightCurves = false;
+                    else if (std::string(text) != "1")
+                        throw std::runtime_error(std::string("mesh3d: mesher.short_straight_curves must be 0 or 1, got '") + text + "'");
+                }
+                if (!skinMapped && holdShortStraightCurves) {
+                    const mvb::mesh::StraightCurves straight = mvb::mesh::hold_short_straight_curves_to_their_ends();
+                    std::fprintf(stderr, "[mesh3d] straight curves: %zu of %zu curve(s) are straight splines; %zu of them are shorter than the finest size "
+                                         "(%.4g mm) and take no middle node, %zu more keep theirs beside a short curved side and %zu so that no face is left with "
+                                         "only its corners; %.2f s\n",
+                                 straight.straightSplines, straight.curves, straight.heldToEnds, straight.finestSize * 1e3,
+                                 straight.keptBesideACurvedSide, straight.keptForACornerOnlyFace, straight.seconds);
                 }
                 mvb::mesh::generate_robust(3, skinMapped ? std::vector<int>{1} : mvb::mesh::algorithm_chain_3d());
                 if (!skinMapped) mvb::mesh::optimize_mesh(3);

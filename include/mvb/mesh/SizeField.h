@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 
 #include <map>
@@ -97,6 +98,12 @@ public:
     // dist_band*size_min when <=0. Skipped (no field) if entities is empty.
     void add_distance_refinement(const std::vector<double>& entities, double size_min,
                                  double dist_min = 0.0, double dist_max = 0.0, int sampling = 100);
+
+    // A size of its OWN for CAD CURVES of a 3D model: the mesh edges ON those curves are at most `size` long, and
+    // nothing else is sized by it (gmsh asks a Constant field which entity it is meshing, so the surfaces and volumes
+    // around the curves keep the other fields, and the field costs a set lookup per evaluation, not a distance query).
+    // Skipped (no field) if curves is empty.
+    void add_curve_size(const std::vector<double>& curves, double size);
 
     // Graded refinement toward POINTS (0-dim CAD entities): a small halo around a singular corner,
     // size_min at the point ramping to air_target at dist_max. Use this, not a band along a whole
@@ -213,6 +220,94 @@ int faceted_wire_face_algorithm_2d();
 // face by `algorithm2d`. Returns the number of tetrahedra below gamma 0.1. Opens and closes its own gmsh session;
 // throws when one is already open.
 std::size_t flat_tets_in_faceted_bend(int algorithm2d);
+
+// ---- RIDGE SAG BOUND (ABT #2572) -------------------------------------------------------------------------------
+// A RIDGE of a faceted round wire is the CAD curve between two facets. In a bend it is an arc, and a mesh edge of
+// length L on an arc of radius R is a chord that sags L^2 / (8 R) towards the bend's centre. The nodes on the two
+// ridges beside it lie two facet DIPS under it (dip = r sin^2(pi / N) for an N-gon of radius r). On the CONVEX side of
+// the bend the sag is towards the copper: the wedge the tetrahedraliser builds under a ridge edge (the edge and the
+// nodes beside it) is dip - sag cos(phi) thick, phi the ridge's angle from the outside of the bend, and it is FLAT
+// where the two are equal. 05_pfc (0.8 mm wire as a 12-gon, dip 26.8 um; outer ridge radius 0.822 mm; conductor
+// size 0.48 mm, so 426 um edges, sag 27.6 um): four boundary nodes within 0.8 um of one plane, gamma 2e-8 before the
+// optimiser, 76 such quads on that mesh.
+// The bound holds sag cos(phi) to `share` of the dip: L <= sqrt(8 share R dip / cos(phi)), a size of their own for
+// the ridge arcs that need it (SizeFieldBuilder::add_curve_size: the facets and the volume keep theirs).
+
+// The share the mesher uses when its recipe states none (conductor.ridge_sag_share): half the dip. A quarter was
+// no better on 05_pfc and 12_boost and slower (2026-11-30).
+double ridge_sag_share_default();
+
+struct RidgeSagBound {
+    std::size_t ridgeArcs = 0;      // curved curves between two faceted faces
+    std::size_t bounded = 0;        // of them, those given a size of their own
+    std::size_t sizeClasses = 0;    // the fields that took (sizes within 10 % share one)
+    struct Arc { double size, radius, dip, cosPhi, length; std::array<double, 3> at; };   // metres
+    std::optional<Arc> tightest;    // the smallest size given, when any was
+};
+
+// Reads the CURRENT gmsh model (a 3D model, built and synchronised). `facetedFaces`: the faces of the faceted round
+// wires. `conductorSize`: the size those wires are meshed at anyway. An arc gets a size only when its bound is below
+// both that size and its own length (an arc no longer than its bound is one edge inside it already). The sizes go
+// to `sizer`; a caller that hands Mesh.MeshSizeMin a floor of its own must lower it to tightest->size, or gmsh
+// clamps the bound away. Throws on a share outside [0, 1) or a non-positive size; share 0 bounds nothing.
+RidgeSagBound bound_ridge_sag(SizeFieldBuilder& sizer, const std::vector<int>& facetedFaces, double share, double conductorSize);
+
+// The behaviour the bound rests on, measured on a bend alone: 05_pfc's wire (a 12-gon of radius 0.4 mm, a vertex on
+// the bend's outer equator, ridge radius 0.822 mm there), a quarter bend between two 3 mm straights, meshed at
+// 0.48 mm with the faceted-wire surface algorithm and bound_ridge_sag at `share`, not optimised. Returns the worst
+// tetrahedron's gamma. Opens and closes its own gmsh session; throws when one is already open.
+double worst_tet_in_tight_faceted_bend(double share);
+// For the tests: the bound asked of half a cone, every face given as faceted. The cone's curved face ends, at the apex,
+// in a degenerate edge (a facet narrowed to a point); the base arc is the one curved ridge, and nothing lies across it.
+RidgeSagBound ridge_sag_bound_on_half_cone(double share);
+
+// A SHORT STRAIGHT CURVE TAKES NO MIDDLE NODE (ABT #2572). gmsh gives a curve at least Mesh.MinimumCurveNodes (3) nodes
+// unless it holds it as a 3D Line (OCCEdge::minimumMeshSegments), however short the curve is. The sides of a faceted
+// wire's polygon sections and the ridges of its straight runs come out of the sweeps and the booleans as straight
+// SPLINES: two_switch_forward has 31,884 of them among 65,824 curves, 25,352 shorter than 128 um, each with a node
+// forced on its middle. Where a 79 um side of a lead riser ends in a 30 degree tip against its stub, the
+// tetrahedraliser used the whole side AND its two halves: three tets of volume 0 (gamma 0, 2026-12-01).
+// A straight spline shorter than the finest size of the mesh (Mesh.MeshSizeMin x Mesh.MeshSizeFactor: gmsh clamps every
+// size up to it) is held to its two ends (transfinite, 2 nodes). That is exactly the count gmsh gives a Line there: its
+// count is int(a + 1.99), a the curve's length measured in local sizes, and a < 1 when the curve is shorter than every
+// size. It costs no meshing. Left alone: a straight spline at least that long (where the mesh is coarser than the curve
+// it keeps gmsh's middle node; telling which needs the size field, and meshing the curves twice to ask it cost 12 %
+// of 01_simple's generation), and every curved curve (its chord is not the curve, the middle node keeps it off its
+// neighbours).
+// THE SIDES OF ONE SMALL FACE ARE TREATED ALIKE: a straight side of a face that also has a curved side shorter than
+// twice the finest size keeps its middle node. Such a curved side has exactly one middle node (gmsh's count), and the
+// two ends of a bare straight side with the lone middle nodes of the curved sides that leave them are four nodes on
+// one circle with nothing inside it: the tetrahedraliser lays a tet of no height across them (the first form of the
+// rule: 06_llc's worst tet 3.0e-4 -> 3.7e-5, 14_dab's 4.1e-3 -> 1.6e-5). Beside a long curved side the straight side
+// is held: the bend strips of a wire round a rectangular column are where the rule pays.
+// A FACE IS NOT LEFT WITH ONLY ITS CORNERS: where every side of a face of four or more sides would be held, its
+// longest side keeps its middle node. Four corners of a flat facet lie on one circle with nothing inside it, and the
+// tetrahedraliser then lays a tet of no height across them (the first form of the rule did this on the 15 to 30 um
+// corner-only rectangle is the same four-nodes-on-a-circle case with no curved side in it).
+// Reads and constrains the CURRENT gmsh model, after its sizes are final (Mesh.MeshSizeMin set) and before the mesh is
+// generated; the constraints survive gmsh::model::mesh::clear(), and a later call first removes them from every
+// straight spline, so a retry at another size starts clean. Not for a model that carries transfinite curves of its own
+// (mapped copper).
+struct StraightCurves {
+    std::size_t curves = 0;            // all the model's curves
+    std::size_t straightSplines = 0;   // straight, and not held by gmsh as a Line
+    std::size_t heldToEnds = 0;        // of them, those shorter than the finest size and held to their two ends
+    std::size_t keptBesideACurvedSide = 0;    // shorter too, but left their middle node beside a short curved side: see below
+    std::size_t keptForACornerOnlyFace = 0;   // the same, for the second reason below
+    double finestSize = 0.0;           // Mesh.MeshSizeMin x Mesh.MeshSizeFactor when called, metres
+    double seconds = 0.0;              // wall time of the call
+};
+StraightCurves hold_short_straight_curves_to_their_ends();
+// For the tests: a triangle of 1 mm sides in the plane, two sides straight splines and the third a curved spline or
+// a straight one, meshed (2D) at `size` everywhere, with the call above or without it. Returns the nodes of the mesh.
+// Opens and closes its own gmsh session; throws when one is already open.
+struct SplineTriangle { std::size_t nodes = 0; StraightCurves curves; };
+SplineTriangle mesh_spline_triangle(double size, bool holdShortStraightCurves, bool curvedSide);
+// For the tests: a strip in the plane, meshed (2D) at `size` everywhere after the call above: 1 mm x 0.2 mm with four
+// straight splines for sides, or (arcSides) a quarter of a ring 0.2 mm wide, two arcs of 3.1 and 3.5 mm between two
+// straight splines of 0.2 mm. Returns the nodes of the mesh. Opens and closes its own gmsh session.
+struct SplineStrip { std::size_t nodes = 0; StraightCurves curves; };
+SplineStrip mesh_spline_strip(double size, bool arcSides);
 
 // Generate a `dim`-D mesh trying each algorithm in `chain` until one yields a non-empty mesh.
 // Sets Mesh.Algorithm (2D) / Mesh.Algorithm3D (3D) per attempt, catches gmsh failures, escalates

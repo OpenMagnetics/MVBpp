@@ -1,5 +1,10 @@
 #include "mvb/mesh/SizeField.h"
+#include <array>
 #include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <vector>
 
 #include <gmsh.h>
 
@@ -125,6 +130,19 @@ void SizeFieldBuilder::add_distance_refinement(const std::vector<double>& entiti
     gf::setNumber(tf, "StopAtDistMax", 1);   // far field defers to the ceiling, not this threshold
     fields_.push_back(tf);
     finest_ = std::min(finest_, size_min);
+}
+
+void SizeFieldBuilder::add_curve_size(const std::vector<double>& curves, double size) {
+    if (curves.empty()) return;
+    if (dim_ != 3) throw std::invalid_argument("add_curve_size: 3D models only");
+    if (!(size > 0.0)) throw std::invalid_argument("add_curve_size: size must be > 0");
+    const int fc = gf::add("Constant");
+    gf::setNumbers(fc, "CurvesList", curves);
+    gf::setNumber(fc, "VIn", size);
+    gf::setNumber(fc, "VOut", air_target_);
+    gf::setNumber(fc, "IncludeBoundary", 0);
+    fields_.push_back(fc);
+    finest_ = std::min(finest_, size);
 }
 
 void SizeFieldBuilder::add_point_refinement(const std::vector<double>& points, double size_min,
@@ -362,6 +380,370 @@ std::size_t flat_tets_in_faceted_bend(int algorithm2d) {
     std::vector<double> gamma;
     gmsh::model::mesh::getElementQualities(tets, gamma, "gamma");
     return static_cast<std::size_t>(std::count_if(gamma.begin(), gamma.end(), [](double g) { return g < 0.1; }));
+}
+
+double ridge_sag_share_default() { return 0.5; }
+
+RidgeSagBound bound_ridge_sag(SizeFieldBuilder& sizer, const std::vector<int>& facetedFaces, double share, double conductorSize) {
+    if (!(share >= 0.0) || !(share < 1.0)) throw std::invalid_argument("bound_ridge_sag: the share must be in [0, 1)");
+    if (!(conductorSize > 0.0)) throw std::invalid_argument("bound_ridge_sag: the conductor size must be > 0");
+    RidgeSagBound out;
+    if (share == 0.0 || facetedFaces.empty()) return out;
+    using Vec = std::array<double, 3>;
+    const auto sub = [](const Vec& a, const Vec& b) { return Vec{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    const auto dot = [](const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const auto norm = [&](const Vec& a) { return std::sqrt(dot(a, a)); };
+    std::map<int, std::vector<int>> facesOfCurve;      // curve -> the faceted faces it bounds
+    std::map<int, std::vector<int>> curvesOfFace;
+    for (int f : std::set<int>(facetedFaces.begin(), facetedFaces.end())) {
+        gmsh::vectorpair bd;
+        gmsh::model::getBoundary({{2, f}}, bd, false, false, false);
+        for (const auto& dt : bd) {
+            facesOfCurve[std::abs(dt.second)].push_back(f);
+            curvesOfFace[f].push_back(std::abs(dt.second));
+        }
+    }
+    const auto endsOf = [](int c) {
+        gmsh::vectorpair bd;
+        gmsh::model::getBoundary({{1, c}}, bd, false, false, false);
+        std::set<int> pts;
+        for (const auto& dt : bd) pts.insert(dt.second);
+        return pts;
+    };
+    std::map<int, std::vector<double>> curvesBySizeBin;   // floor(log(lmax) / log(1.1)) -> curves
+    for (const auto& [c, fs] : facesOfCurve) {
+        if (fs.size() != 2) continue;
+        double lo = 0.0, hi = 0.0;
+        { std::vector<double> mn, mx; gmsh::model::getParametrizationBounds(1, c, mn, mx); lo = mn.at(0); hi = mx.at(0); }
+        std::vector<double> xyz;
+        gmsh::model::getValue(1, c, {lo, 0.5 * (lo + hi), hi}, xyz);
+        const Vec p0{xyz.at(0), xyz.at(1), xyz.at(2)}, pm{xyz.at(3), xyz.at(4), xyz.at(5)}, p1{xyz.at(6), xyz.at(7), xyz.at(8)};
+        // the circle through the arc's two ends and its middle: the middle's offset from the chord
+        const double chordLen = norm(sub(p1, p0));
+        if (!(chordLen > 0.0)) continue;   // a closed curve is no ridge of a bend
+        const Vec mid{0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])};
+        const Vec rise = sub(pm, mid);     // from the chord's middle to the arc's middle: away from the centre
+        const double h = norm(rise);
+        if (h < 1e-6 * chordLen) continue;  // straight
+        ++out.ridgeArcs;
+        const double radius = (0.25 * chordLen * chordLen + h * h) / (2.0 * h);
+        const double length = 4.0 * radius * std::atan(2.0 * h / chordLen);   // the arc subtends 4 atan(2 h / chord)
+        const Vec toCentre{-rise[0] / h, -rise[1] / h, -rise[2] / h};
+        // the two ridges beside this one, one across each facet, at their points closest to its middle
+        const std::set<int> myEnds = endsOf(c);
+        std::vector<Vec> across;
+        for (int f : fs) {
+            std::optional<Vec> best;
+            double bestD = std::numeric_limits<double>::infinity();
+            for (int other : curvesOfFace.at(f)) {
+                if (other == c) continue;
+                bool sharesEnd = false;
+                for (int pt : endsOf(other)) sharesEnd = sharesEnd || myEnds.count(pt) > 0;
+                if (sharesEnd) continue;
+                // The point of that ridge nearest this one's middle, found on the curve's own parametrisation.
+                // gmsh's projection needs the edge's 3D curve, and an edge a boolean left with its curve on the surface
+                // only has none: "OpenCASCADE curve is null in projection" stopped flyback_transformer_complete's mesh
+                // (2026-12-01). Evaluating the edge works for every kind.
+                std::vector<double> mn, mx;
+                gmsh::model::getParametrizationBounds(1, other, mn, mx);
+                double uLo = mn.at(0), uHi = mx.at(0);
+                Vec qa{};
+                bool isPoint = false;
+                // nine values across the span, then the span narrowed to the two steps around the nearest, five
+                // times: the point is placed to 1/2048 of the ridge's length, a micron on a 2 mm arc
+                for (int round = 0; round < 5; ++round) {
+                    const int n = 9;
+                    std::vector<double> us(n), pts;
+                    for (int k = 0; k < n; ++k) us[k] = uLo + (uHi - uLo) * k / (n - 1);
+                    gmsh::model::getValue(1, other, us, pts);
+                    if (round == 0) {
+                        // A facet that narrows to a point there has no ridge across it: its edge at the point is a
+                        // degenerate one, every parameter the same vertex.
+                        double extent = 0.0;
+                        for (int k = 1; k < n; ++k)
+                            extent += norm(sub(Vec{pts.at(3 * k), pts.at(3 * k + 1), pts.at(3 * k + 2)}, Vec{pts.at(0), pts.at(1), pts.at(2)}));
+                        if (!(extent > 1e-12 * chordLen)) { isPoint = true; break; }
+                    }
+                    int nearest = 0;
+                    double nearestD = std::numeric_limits<double>::infinity();
+                    for (int k = 0; k < n; ++k) {
+                        const Vec at{pts.at(3 * k), pts.at(3 * k + 1), pts.at(3 * k + 2)};
+                        const double dk = norm(sub(at, pm));
+                        if (dk < nearestD) { nearestD = dk; nearest = k; qa = at; }
+                    }
+                    const double step = (uHi - uLo) / (n - 1);
+                    const double centre = us[nearest];
+                    uLo = std::max(uLo, centre - step);
+                    uHi = std::min(uHi, centre + step);
+                }
+                if (isPoint) continue;
+                const double d = norm(sub(qa, pm));
+                if (d < bestD) { bestD = d; best = qa; }
+            }
+            if (best) across.push_back(*best);
+        }
+        if (across.size() != 2) continue;   // a facet cut down to a triangle has no ridge across it
+        // the middle of the two neighbouring ridges lies 2 x dip under this one, along the copper's inward normal
+        const Vec inward{0.5 * (across[0][0] + across[1][0]) - pm[0], 0.5 * (across[0][1] + across[1][1]) - pm[1],
+                         0.5 * (across[0][2] + across[1][2]) - pm[2]};
+        const double twoDip = norm(inward);
+        if (!(twoDip > 0.0)) continue;      // coplanar facets: no ridge
+        const double dip = 0.5 * twoDip;
+        const double cosPhi = dot(inward, toCentre) / twoDip;
+        if (!(cosPhi > 0.0)) continue;      // concave side or the flanks: the chord does not sag into the copper
+        const double lmax = std::sqrt(8.0 * share * radius * dip / cosPhi);
+        if (!(lmax < conductorSize)) continue;   // the conductor's own size already holds it
+        if (!(lmax < length)) continue;          // one edge over the whole arc is inside the bound
+        ++out.bounded;
+        const int bin = static_cast<int>(std::floor(std::log(lmax) / std::log(1.1)));
+        curvesBySizeBin[bin].push_back(static_cast<double>(c));
+        // the class's lower edge is the size given: never above a curve's own bound
+        const double size = std::pow(1.1, bin);
+        if (!out.tightest || size < out.tightest->size) out.tightest = RidgeSagBound::Arc{size, radius, dip, cosPhi, length, pm};
+    }
+    for (const auto& [bin, curves] : curvesBySizeBin) sizer.add_curve_size(curves, std::pow(1.1, bin));
+    out.sizeClasses = curvesBySizeBin.size();
+    return out;
+}
+
+RidgeSagBound ridge_sag_bound_on_half_cone(double share) {
+    if (gmsh::isInitialized()) throw std::runtime_error("ridge_sag_bound_on_half_cone: a gmsh session is already open");
+    gmsh::initialize();
+    struct Close { ~Close() { gmsh::finalize(); } } close;
+    go::setNumber("General.Terminal", 0);
+    gmsh::model::add("half_cone");
+    const double mm = 1e-3;
+    // Half a cone, base radius 5 mm, apex 10 mm up: its curved face has the base arc, two straight generators and,
+    // at the apex, a degenerate edge that shares no end with the arc.
+    gmsh::model::occ::addCone(0.0, 0.0, 0.0, 0.0, 0.0, 10.0 * mm, 5.0 * mm, 0.0, -1, std::acos(-1.0));
+    gmsh::model::occ::synchronize();
+    gmsh::vectorpair faces;
+    gmsh::model::getEntities(faces, 2);
+    std::vector<int> all;
+    for (const auto& f : faces) all.push_back(f.second);
+    SizeFieldBuilder sizer(3, 1.0 * mm);
+    return bound_ridge_sag(sizer, all, share, 1.0 * mm);
+}
+
+StraightCurves hold_short_straight_curves_to_their_ends() {
+    const auto start = std::chrono::steady_clock::now();
+    StraightCurves out;
+    double sizeMin = 0.0, sizeFactor = 0.0;
+    go::getNumber("Mesh.MeshSizeMin", sizeMin);
+    go::getNumber("Mesh.MeshSizeFactor", sizeFactor);
+    out.finestSize = sizeMin * sizeFactor;   // gmsh clamps every size up to the minimum, then scales it by the factor
+    gmsh::vectorpair curves;
+    gmsh::model::getEntities(curves, 1);
+    out.curves = curves.size();
+    gmsh::vectorpair straight;
+    std::map<int, double> shortOnes;   // curve -> its length, the straight splines shorter than the finest size
+    std::set<int> curved;              // the curves that are not straight: gmsh keeps a node on each one's middle
+    for (const auto& c : curves) {
+        std::string type;
+        gmsh::model::getType(1, c.second, type);
+        if (type == "Line") continue;
+        std::vector<double> mn, mx, pts;
+        gmsh::model::getParametrizationBounds(1, c.second, mn, mx);
+        const int n = 9;
+        std::vector<double> us(n);
+        for (int k = 0; k < n; ++k) us[k] = mn.at(0) + (mx.at(0) - mn.at(0)) * k / (n - 1);
+        gmsh::model::getValue(1, c.second, us, pts);
+        const double ex = pts.at(3 * n - 3) - pts.at(0), ey = pts.at(3 * n - 2) - pts.at(1), ez = pts.at(3 * n - 1) - pts.at(2);
+        const double chord = std::sqrt(ex * ex + ey * ey + ez * ez);
+        if (!(chord > 0.0)) { curved.insert(c.second); continue; }   // closed, or a point
+        double off = 0.0;               // the farthest of the nine points from the chord
+        for (int k = 1; k + 1 < n; ++k) {
+            const double qx = pts[3 * k] - pts[0], qy = pts[3 * k + 1] - pts[1], qz = pts[3 * k + 2] - pts[2];
+            const double cx = qy * ez - qz * ey, cy = qz * ex - qx * ez, cz = qx * ey - qy * ex;
+            off = std::max(off, std::sqrt(cx * cx + cy * cy + cz * cz) / chord);
+        }
+        // straight to rounding: the points of a straight spline come back within 1e-14 of their chord's length
+        if (!(off <= 1e-9 * chord)) { curved.insert(c.second); continue; }
+        straight.push_back(c);
+        if (chord < out.finestSize) shortOnes.emplace(c.second, chord);
+    }
+    out.straightSplines = straight.size();
+    // THE SIDES OF ONE SMALL FACE ARE TREATED ALIKE. A curved side keeps a middle node whatever its length, and it has
+    // ONLY that one while it is shorter than two local sizes (gmsh's count is int(a + 1.99) nodes, a the length in
+    // local sizes); no local size is below the finest, so a curved side shorter than twice the finest size has exactly
+    // one. On a face with such a side, a held straight side leaves its two ends A, B and the lone middle nodes P, Q of
+    // the curved sides that leave them: four nodes of a flat facet on one circle with nothing inside it, and the
+    // tetrahedraliser lays a tet of no height across them. Every new flat tet of the rule's first form was one of
+    // these (06_llc 9, 14_dab 4, 10_emi 1; 2026-12-02; curved sides of 20 to 214 um beside straight ones of 52 to
+    // 207 um): the facets where a faceted wire bends on a short arc. A straight side of such a face keeps its middle
+    // node. Beside a LONG curved side it is still held: that is where the rule pays (the bend strips of a wire round
+    // a rectangular column: 02_flyback's tets below 0.1 went from 38,884 to 829).
+    gmsh::vectorpair faces;
+    gmsh::model::getEntities(faces, 2);
+    std::map<int, bool> oneMiddleNode;   // a curved curve -> shorter than twice the finest size
+    const auto shortCurved = [&](int curve) {
+        if (!curved.count(curve)) return false;
+        auto found = oneMiddleNode.find(curve);
+        if (found == oneMiddleNode.end()) {
+            double length = 0.0;
+            gmsh::model::occ::getMass(1, curve, length);
+            found = oneMiddleNode.emplace(curve, length < 2.0 * out.finestSize).first;
+        }
+        return found->second;
+    };
+    for (const auto& f : faces) {
+        std::vector<int> upward, sides;
+        gmsh::model::getAdjacencies(2, f.second, upward, sides);
+        bool held = false;
+        for (int side : sides) held = held || shortOnes.count(std::abs(side)) > 0;
+        if (!held) continue;
+        bool hasShortCurvedSide = false;
+        for (int side : sides) hasShortCurvedSide = hasShortCurvedSide || shortCurved(std::abs(side));
+        if (!hasShortCurvedSide) continue;
+        for (int side : sides) out.keptBesideACurvedSide += shortOnes.erase(std::abs(side));
+    }
+    // A FACE IS NOT LEFT WITH ONLY ITS CORNERS. A face of four or more sides whose every side would be held carries
+    // no node but its corners, and the corners of a flat four-sided facet (a rectangle, a trapezoid with equal legs)
+    // lie on one circle with nothing inside it: the tetrahedraliser is then free to put a tet of no height across the
+    // four of them (06_llc, 14_dab, 10_emi, 2026-12-02: every new flat tet of the rule sat on such a strip of a wire's
+    // facets, 15 to 30 um wide). Its longest side keeps gmsh's middle node, which lies inside that circle. Faces in
+    // tag order; a face that a neighbour's choice already gave a node is left as it is.
+    for (const auto& f : faces) {
+        std::vector<int> upward, sides;
+        gmsh::model::getAdjacencies(2, f.second, upward, sides);
+        if (sides.size() < 4) continue;
+        int longest = 0;
+        double longestChord = 0.0;
+        bool everySideHeld = true;
+        for (int side : sides) {
+            const auto found = shortOnes.find(std::abs(side));
+            if (found == shortOnes.end()) { everySideHeld = false; break; }
+            if (found->second > longestChord) { longestChord = found->second; longest = found->first; }
+        }
+        if (!everySideHeld) continue;
+        shortOnes.erase(longest);
+        ++out.keptForACornerOnlyFace;
+    }
+    if (!straight.empty()) gmsh::model::mesh::removeConstraints(straight);   // what an earlier call held, at another size
+    for (const auto& [c, chord] : shortOnes) gmsh::model::mesh::setTransfiniteCurve(c, 2);
+    out.heldToEnds = shortOnes.size();
+    out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return out;
+}
+
+SplineStrip mesh_spline_strip(double size, bool arcSides) {
+    if (gmsh::isInitialized()) throw std::runtime_error("mesh_spline_strip: a gmsh session is already open");
+    if (!(size > 0.0)) throw std::invalid_argument("mesh_spline_strip: the size must be > 0");
+    gmsh::initialize();
+    struct Close { ~Close() { gmsh::finalize(); } } close;
+    go::setNumber("General.Terminal", 0);
+    gmsh::model::add("spline_strip");
+    namespace occ = gmsh::model::occ;
+    const double mm = 1e-3;
+    if (arcSides) {
+        // a quarter of a ring, radii 2 mm and 2.2 mm: two arcs of 3.1 and 3.5 mm between two straight ends of 0.2 mm
+        const int o = occ::addPoint(0.0, 0.0, 0.0), a = occ::addPoint(2.0 * mm, 0.0, 0.0), b = occ::addPoint(0.0, 2.0 * mm, 0.0),
+                  c = occ::addPoint(0.0, 2.2 * mm, 0.0), d = occ::addPoint(2.2 * mm, 0.0, 0.0);
+        const int ab = occ::addCircleArc(a, o, b), bc = occ::addBSpline({b, c}, -1, 1), cd = occ::addCircleArc(c, o, d),
+                  da = occ::addBSpline({d, a}, -1, 1);
+        occ::addPlaneSurface({occ::addCurveLoop({ab, bc, cd, da})});
+        occ::remove({{0, o}});
+    } else {
+        const int a = occ::addPoint(0.0, 0.0, 0.0), b = occ::addPoint(1.0 * mm, 0.0, 0.0), c = occ::addPoint(1.0 * mm, 0.2 * mm, 0.0),
+                  d = occ::addPoint(0.0, 0.2 * mm, 0.0);
+        const int ab = occ::addBSpline({a, b}, -1, 1), bc = occ::addBSpline({b, c}, -1, 1), cd = occ::addBSpline({c, d}, -1, 1),
+                  da = occ::addBSpline({d, a}, -1, 1);
+        occ::addPlaneSurface({occ::addCurveLoop({ab, bc, cd, da})});
+    }
+    occ::synchronize();
+    go::setNumber("Mesh.MeshSizeMin", size);
+    go::setNumber("Mesh.MeshSizeMax", size);
+    go::setNumber("Mesh.MeshSizeFromPoints", 0);
+    go::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
+    go::setNumber("Mesh.MeshSizeFromCurvature", 0);
+    SplineStrip out;
+    out.curves = hold_short_straight_curves_to_their_ends();
+    gmsh::model::mesh::generate(2);
+    std::vector<std::size_t> tags;
+    std::vector<double> xyz, uv;
+    gmsh::model::mesh::getNodes(tags, xyz, uv);
+    out.nodes = tags.size();
+    return out;
+}
+
+SplineTriangle mesh_spline_triangle(double size, bool holdShortStraightCurves, bool curvedSide) {
+    if (gmsh::isInitialized()) throw std::runtime_error("mesh_spline_triangle: a gmsh session is already open");
+    if (!(size > 0.0)) throw std::invalid_argument("mesh_spline_triangle: the size must be > 0");
+    gmsh::initialize();
+    struct Close { ~Close() { gmsh::finalize(); } } close;
+    go::setNumber("General.Terminal", 0);
+    gmsh::model::add("spline_triangle");
+    namespace occ = gmsh::model::occ;
+    const double mm = 1e-3;
+    const int a = occ::addPoint(0.0, 0.0, 0.0), b = occ::addPoint(1.0 * mm, 0.0, 0.0), c = occ::addPoint(0.5 * mm, 0.866 * mm, 0.0);
+    const int bulge = occ::addPoint(0.15 * mm, 0.5 * mm, 0.0);   // off the side c-a: that side is curved
+    const int ab = occ::addBSpline({a, b}, -1, 1), bc = occ::addBSpline({b, c}, -1, 1),
+              ca = curvedSide ? occ::addBSpline({c, bulge, a}, -1, 2) : occ::addBSpline({c, a}, -1, 1);
+    occ::addPlaneSurface({occ::addCurveLoop({ab, bc, ca})});
+    occ::remove({{0, bulge}});
+    occ::synchronize();
+    go::setNumber("Mesh.MeshSizeMin", size);
+    go::setNumber("Mesh.MeshSizeMax", size);
+    go::setNumber("Mesh.MeshSizeFromPoints", 0);
+    go::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
+    go::setNumber("Mesh.MeshSizeFromCurvature", 0);
+    SplineTriangle out;
+    if (holdShortStraightCurves) out.curves = hold_short_straight_curves_to_their_ends();
+    gmsh::model::mesh::generate(2);
+    std::vector<std::size_t> tags;
+    std::vector<double> xyz, uv;
+    gmsh::model::mesh::getNodes(tags, xyz, uv);
+    out.nodes = tags.size();
+    return out;
+}
+
+double worst_tet_in_tight_faceted_bend(double share) {
+    if (gmsh::isInitialized()) throw std::runtime_error("worst_tet_in_tight_faceted_bend: a gmsh session is already open");
+    gmsh::initialize();
+    struct Close { ~Close() { gmsh::finalize(); } } close;
+    go::setNumber("General.Terminal", 0);
+    go::setNumber("General.NumThreads", 1);
+    gmsh::model::add("tight_faceted_bend");
+    namespace occ = gmsh::model::occ;
+    const double mm = 1e-3, r = 0.4 * mm, bend = 0.822 * mm - r, size = 0.48 * mm;
+    const int n = 12;
+    std::vector<int> points, lines;
+    for (int k = 0; k < n; ++k) {
+        const double a = 2.0 * std::acos(-1.0) * k / n;   // a vertex on the bend's outer equator
+        points.push_back(occ::addPoint(bend + r * std::cos(a), r * std::sin(a), 0.0));
+    }
+    for (int k = 0; k < n; ++k) lines.push_back(occ::addLine(points[k], points[(k + 1) % n]));
+    const int section = occ::addPlaneSurface({occ::addCurveLoop(lines)});
+    gmsh::vectorpair turned, in, out;
+    occ::revolve({{2, section}}, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, std::acos(-1.0) / 2.0, turned);
+    if (turned.empty() || turned.front().first != 2)
+        throw std::runtime_error("worst_tet_in_tight_faceted_bend: the revolve did not return its end face first");
+    occ::extrude({{2, section}}, 0.0, 0.0, 3.0 * mm, in);
+    occ::extrude({turned.front()}, -3.0 * mm, 0.0, 0.0, out);
+    occ::removeAllDuplicates();
+    occ::synchronize();
+    go::setNumber("Mesh.MeshSizeFromCurvature", 0);
+    go::setNumber("Mesh.Algorithm3D", 1);
+    go::setNumber("Mesh.Optimize", 0);
+    go::setNumber("Mesh.OptimizeNetgen", 0);
+    gmsh::vectorpair faces;
+    gmsh::model::getEntities(faces, 2);
+    std::vector<int> faceted;
+    for (const auto& f : faces) {
+        gmsh::model::mesh::setAlgorithm(2, f.second, faceted_wire_face_algorithm_2d());
+        faceted.push_back(f.second);
+    }
+    SizeFieldBuilder sizer(3, size);
+    sizer.add_ceiling(size);
+    const RidgeSagBound bound = bound_ridge_sag(sizer, faceted, share, size);
+    sizer.finalize(bound.tightest ? std::min(size, bound.tightest->size) : size);
+    gmsh::model::mesh::generate(3);
+    std::vector<std::size_t> tets, nodeTags;
+    gmsh::model::mesh::getElementsByType(4, tets, nodeTags);
+    if (tets.empty()) throw std::runtime_error("worst_tet_in_tight_faceted_bend: the bend did not mesh");
+    std::vector<double> gamma;
+    gmsh::model::mesh::getElementQualities(tets, gamma, "gamma");
+    return *std::min_element(gamma.begin(), gamma.end());
 }
 
 static std::size_t element_count(int dim) {

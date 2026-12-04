@@ -20,6 +20,9 @@ const std::vector<RecipeKnob>& mesh_recipe_knobs() {
          "element size on and inside the conductors; auto = chord bound from the real turn clearances; corpus rule max(delta/2, dmin/4)"},
         {"conductor", "halo", "OMFEM_COND_HALO", "number", "x target", "8",
          "reach of the conductor-size refinement into the air, in multiples of conductor.target_m; grows to the air ceiling by 2x that radius"},
+        {"conductor", "ridge_sag_share", "OMFEM_RIDGE_SAG_SHARE", "number", "x facet dip", "0.5",
+         "faceted round wire, ridge arcs on the convex side of a bend: the mesh edge is kept short enough that its chord sags "
+         "at most this share of the facet's own dip (sag = dip leaves the wedge under the ridge edge flat: ABT #2572); 0 = no bound"},
         {"core", "target_m", "OMFEM_CORE_TARGET", "number", "m", "3e-4",
          "element size in the core (the core is a few % of the tets; it only gets fine where it touches the halo)"},
         {"air", "target_m", "OMFEM_AIR_TARGET", "number", "m", "1e-3", "element size ceiling in the far air"},
@@ -45,6 +48,9 @@ const std::vector<RecipeKnob>& mesh_recipe_knobs() {
          "Delaunay refinement refuses a point whose new tets would fall below this volume times their longest edge "
          "cubed (a point coplanar with a cavity face up to rounding: 12_boost min gamma 1e-28); 0 inserts every point"},
         {"mesher", "quality_floor", "OMFEM_MESH_QMIN", "number", "-", "1e-6", "a mesh holding a tet below this quality (gamma: 3 x inscribed / circumscribed radius) is refused; 0 accepts every mesh"},
+        {"mesher", "short_straight_curves", "OMFEM_SHORT_STRAIGHT_CURVES", "number", "0|1", "1",
+         "1: a straight curve gmsh does not hold as a Line and that is shorter than the finest size of the mesh takes no middle node "
+         "(two_switch_forward: 25,320 such curves, three tets of volume 0 on one of them: ABT #2572); 0: gmsh's own middle node on each"},
         {"mesher", "optimize_netgen", "OMFEM_MESH_NETGEN", "number", "0|1", "0",
          "run the Netgen optimiser before gmsh's own (serial, and it refines: 15_gan +65 % tets, +70-90 s, worst gamma 1e-6 -> 1e-3)"},
         {"mesher", "fragment_tolerance_m", "OMFEM_FRAG_TOL", "number", "m", "0", "OCC fuzzy value for the solid fragment (0 = exact)"},
