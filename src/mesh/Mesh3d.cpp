@@ -40,6 +40,7 @@
 #include "mvb/SectionBuilder.h"
 #include "mvb/StepExporter.h"
 #include "mvb/Symmetry.h"
+#include "mvb/Refusal.h"
 #include "mvb/Utils.h"
 #include "constructive_models/Magnetic.h"
 #include "physical_models/MagnetizingInductance.h"
@@ -72,10 +73,15 @@
 #include <gp_Trsf.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepExtrema_ShapeProximity.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopTools_ListOfShape.hxx>
@@ -686,6 +692,15 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     step(continuous ? "enrich (real winding)" : "enrich");
     OpenMagnetics::Magnetic enriched =
         mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/continuous);
+    // A REAL WINDING THAT LEFT ITS WINDOW IS NOT MESHED (ABT #2764; Alf, 2026-12-03). The drawing shows such a coil,
+    // copper through the core and all (ABT #864). Meshed, it reached gmsh as intersecting surfaces and failed four
+    // attempts later with "PLC Error: a segment and a facet intersect": 10 of the 36 P4 sweep designs that draw.
+    if (continuous)
+        if (const auto outside = mvb::real_winding_layout_outside_window(enriched))
+            throw mvb::Refusal(mvb::RefusalReason::RealWindingOutsideWindow,
+                               "mesh3d: the real-winding layout does not fit its winding window (" + *outside +
+                               "): copper lies outside the window, possibly inside the core, and that is not a geometry "
+                               "to mesh. The drawing shows it (mvbpp_step_generator --real).");
     // TERMINALS ON ONE PLANE (ABT #1155): the FEM port is a planar box face, so every lead tip
     // of a winding's parallels must lie on it -- MVB++ pins the concentric fan and (2026-09-11)
     // the toroidal lead tips to that plane under this switch. Same mode as the Ansys batches.
@@ -1476,6 +1491,189 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                          std::to_string(n[1]) + " exit port cap(s) after removing the joints -- it needs both ends");
     }
 
+    // A CONDUCTOR INSIDE THE CORE IS NOT MESHED (ABT #2764). Nothing upstream judges copper against the core: the
+    // enamel gate is copper against copper and the window check is axial. And the fragment below CANNOT see it: it
+    // runs in OCCT's glue mode (Geometry.OCCBooleanGlue), which is specified for arguments that touch on coincident
+    // faces and never truly intersect, so a wire drawn through a leg comes out of it unsplit, one core volume and one
+    // winding volume whose surfaces cross, and gmsh ends minutes later in "PLC Error: a segment and a facet
+    // intersect" (inductor_EER_ROUND, transformer_EQ_LITZ, transformer_PM_ROUND of the P4 sweep: the ride over the
+    // dragback clips a leg; 6 mm3 per turn on the faceted EER). The glue fragment's precondition is therefore proven
+    // here, on the solids as built: the exact distance of a conductor to a core piece wherever a screen finds their
+    // faces close, and where that is zero (they touch or interpenetrate) the exact common volume, which settles
+    // which of the two it is.
+    {
+        const auto tClear0 = std::chrono::steady_clock::now();
+        std::vector<std::pair<std::string, TopoDS_Shape>> corePieces;
+        for (const auto& ns : named) {
+            if (ns.name.find(" terminal ") != std::string::npos) continue;
+            if (ns.name.size() > coatingSuffix.size() &&
+                ns.name.compare(ns.name.size() - coatingSuffix.size(), coatingSuffix.size(), coatingSuffix) == 0) continue;
+            std::string w; int ix = 0;
+            if (classify(ns.name, w, ix, nctx3d) != "core") continue;
+            for (TopExp_Explorer ex(ns.shape, TopAbs_SOLID); ex.More(); ex.Next()) corePieces.push_back({ns.name, ex.Current()});
+        }
+        // THE SCREEN (cost only, never the verdict). The exact distance of every conductor to every core piece cost
+        // 7 % of the whole export over the corpus (1654 s of 23532 s; 220 s on 13_current_sense), nearly all of it
+        // proving that faces millimetres apart do not touch. So the faces that CAN touch are found first, on
+        // triangulations: both shapes are tessellated to `screenDeflection`, and OCCT's proximity tool names the face
+        // pairs whose triangles come within `screenReach` of each other. True surfaces lie within one deflection of
+        // their triangles, so two surfaces that touch or cross have triangles within two deflections; the reach is
+        // twice that again, because the tessellator's deflection is a target, not a bound. Only the named faces go
+        // to the exact measurement. A smaller deflection means more triangles, a larger one more exact measurements:
+        // the refusal is decided by the exact distance and the exact common volume either way.
+        const double screenDeflection = 2e-6;
+        const double screenReach = 4.0 * screenDeflection;
+        // THE CHECK WORKS ON COPIES AND LEAVES THE SHAPES AS IT FOUND THEM. A tessellation is stored on the shape it
+        // was made for, a boolean may raise the tolerances of its arguments, and these shapes go on to the STEP round
+        // trip and the mesher (a bounding box reads a triangulation where there is one). The copies are of the
+        // topology only: they stand on the same surfaces and curves, so every distance and volume is the same.
+        //
+        // A FACE THE TESSELLATOR GIVES NO TRIANGLES cannot be screened, and the proximity tool does not run on a shape
+        // that has one (10_emi, 14_dab, 20_iso_buckboost, multicolumn_e42 and single_switch_forward stopped there in
+        // the first whole-corpus pass of the screen, 2026-12-04). Such a face is not screened at all: it goes to the
+        // exact measurement against the WHOLE of the other shape. The screen runs on the faces that have triangles.
+        struct Screened {
+            TopoDS_Shape shape;         // the copy
+            TopoDS_Compound meshed;     // its faces with triangles: the screen's
+            TopoDS_Compound bare;       // its faces without: measured exactly against the whole other shape
+            std::size_t meshedFaces = 0, bareFaces = 0;
+        };
+        auto screenCopy = [&](const TopoDS_Shape& shape, const std::string& what) {
+            BRepBuilderAPI_Copy copy(shape, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False);
+            if (!copy.IsDone())
+                throw std::runtime_error("mesh3d_from_mas: cannot copy " + what + " for the copper-against-core check");
+            Screened s;
+            s.shape = copy.Shape();
+            BRepMesh_IncrementalMesh mesher(s.shape, screenDeflection, Standard_False, 0.5, Standard_False);
+            if (!mesher.IsDone())
+                throw std::runtime_error("mesh3d_from_mas: cannot tessellate " + what + " for the copper-against-core screen");
+            BRep_Builder bb;
+            bb.MakeCompound(s.meshed);
+            bb.MakeCompound(s.bare);
+            for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+                TopLoc_Location at;
+                if (BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), at).IsNull()) { bb.Add(s.bare, ex.Current()); ++s.bareFaces; }
+                else { bb.Add(s.meshed, ex.Current()); ++s.meshedFaces; }
+            }
+            return s;
+        };
+        std::vector<Screened> coreCopies, copperCopies;
+        coreCopies.reserve(corePieces.size());
+        copperCopies.reserve(conductorSolids.size());
+        std::size_t bareFaces = 0;
+        for (const auto& [coreName, corePiece] : corePieces) {
+            coreCopies.push_back(screenCopy(corePiece, "core piece '" + coreName + "'"));
+            bareFaces += coreCopies.back().bareFaces;
+        }
+        for (std::size_t c = 0; c < conductorSolids.size(); ++c) {
+            copperCopies.push_back(screenCopy(conductorSolids[c], "conductor '" + conductorSolidName[c] + "'"));
+            bareFaces += copperCopies.back().bareFaces;
+        }
+        double clearance = std::numeric_limits<double>::max();
+        std::size_t sharedPieces = 0, contacts = 0, measured = 0;
+        double sharedVolume = 0.0, largest = 0.0;
+        std::string where;
+        // The exact distance of two shapes (or sets of faces); a solid counts with its inside.
+        auto exactDistance = [&](const TopoDS_Shape& copper, const TopoDS_Shape& core, std::size_t c, const std::string& coreName) {
+            BRepExtrema_DistShapeShape dist(copper, core, Extrema_ExtFlag_MIN, Extrema_ExtAlgo_Tree);
+            if (!dist.IsDone())
+                throw std::runtime_error("mesh3d_from_mas: cannot measure the distance of conductor '" + conductorSolidName[c] +
+                                         "' to core piece '" + coreName + "'");
+            return dist.Value();
+        };
+        for (std::size_t c = 0; c < conductorSolids.size(); ++c) {
+            const Screened& copper = copperCopies[c];
+            // boxes from the geometry, never from the screen's triangles: chords lie inside a curved face, and a box
+            // that falls short of its shape could tell two touching shapes apart
+            Bnd_Box cb; BRepBndLib::Add(copper.shape, cb, /*useTriangulation=*/Standard_False);
+            for (std::size_t k = 0; k < corePieces.size(); ++k) {
+                const std::string& coreName = corePieces[k].first;
+                const Screened& core = coreCopies[k];
+                Bnd_Box kb; BRepBndLib::Add(core.shape, kb, /*useTriangulation=*/Standard_False);
+                if (kb.IsOut(cb)) continue;
+                // A conductor wholly inside the core has no face near the core's: one of its own points tells.
+                bool buried = false;
+                if (TopExp_Explorer vx(copper.shape, TopAbs_VERTEX); vx.More()) {
+                    BRepClass3d_SolidClassifier in(core.shape, BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())), Precision::Confusion());
+                    buried = in.State() == TopAbs_IN;
+                }
+                if (!buried) {
+                    double nearest = std::numeric_limits<double>::max();
+                    bool any = false;
+                    if (copper.meshedFaces > 0 && core.meshedFaces > 0) {
+                        BRepExtrema_ShapeProximity screen(screenReach);
+                        if (!screen.LoadShape1(copper.meshed) || !screen.LoadShape2(core.meshed))
+                            throw std::runtime_error("mesh3d_from_mas: the copper-against-core screen cannot load conductor '" +
+                                                     conductorSolidName[c] + "' and core piece '" + coreName + "' (" +
+                                                     std::to_string(copper.meshedFaces) + " and " + std::to_string(core.meshedFaces) +
+                                                     " faces with triangles)");
+                        screen.Perform();
+                        // The tool calls itself done only when some pair of triangles came within reach of each other
+                        // (OCCT 7.9.3, BRepExtrema_OverlapTool::Perform: done = Select(...) > 0). With both shapes
+                        // loaded, "not done" is its way of saying that nothing is near: an empty answer, not a failure
+                        // (10_emi, 14_dab, 20_iso_buckboost: copper 0.8 to 2.4 mm from the core stopped the export).
+                        if (screen.IsDone() && !screen.OverlapSubShapes1().IsEmpty()) {
+                            TopoDS_Compound copperFaces, coreFaces; BRep_Builder bb;
+                            bb.MakeCompound(copperFaces); bb.MakeCompound(coreFaces);
+                            for (BRepExtrema_MapOfIntegerPackedMapOfInteger::Iterator it(screen.OverlapSubShapes1()); it.More(); it.Next())
+                                bb.Add(copperFaces, screen.GetSubShape1(it.Key()));
+                            for (BRepExtrema_MapOfIntegerPackedMapOfInteger::Iterator it(screen.OverlapSubShapes2()); it.More(); it.Next())
+                                bb.Add(coreFaces, screen.GetSubShape2(it.Key()));
+                            nearest = std::min(nearest, exactDistance(copperFaces, coreFaces, c, coreName));
+                            any = true;
+                        }
+                    }
+                    // the faces the screen could not look at, each against the whole of the other shape
+                    if (copper.bareFaces > 0) { nearest = std::min(nearest, exactDistance(copper.bare, core.shape, c, coreName)); any = true; }
+                    if (core.bareFaces > 0) { nearest = std::min(nearest, exactDistance(copper.shape, core.bare, c, coreName)); any = true; }
+                    if (!any) continue;
+                    ++measured;
+                    clearance = std::min(clearance, nearest);
+                    if (nearest > Precision::Confusion()) continue;
+                }
+                ++contacts;
+                BRepAlgoAPI_Common common(copper.shape, core.shape);
+                if (!common.IsDone() || common.HasErrors())
+                    throw std::runtime_error("mesh3d_from_mas: conductor '" + conductorSolidName[c] + "' touches core piece '" +
+                                             coreName + "' and their common volume cannot be computed, so it cannot be told "
+                                             "whether the copper rests on the core or lies inside it");
+                for (TopExp_Explorer ex(common.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+                    GProp_GProps props;
+                    BRepGProp::VolumeProperties(ex.Current(), props);
+                    const double mass = props.Mass();
+                    if (!(mass > 0.0)) continue;
+                    ++sharedPieces;
+                    sharedVolume += mass;
+                    if (mass >= largest) {
+                        largest = mass;
+                        const gp_Pnt g = props.CentreOfMass();
+                        char buf[320];
+                        std::snprintf(buf, sizeof buf, "the largest is %.4g mm3 of '%s' in '%s', centred at (%.3f, %.3f, %.3f) mm",
+                                      mass * 1e9, conductorSolidName[c].c_str(), coreName.c_str(), g.X() * 1e3, g.Y() * 1e3, g.Z() * 1e3);
+                        where = buf;
+                    }
+                }
+            }
+        }
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - tClear0).count();
+        if (sharedPieces > 0) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%zu piece(s), %.4g mm3 in all; ", sharedPieces, sharedVolume * 1e9);
+            throw mvb::Refusal(mvb::RefusalReason::ConductorInsideCore,
+                               std::string("mesh3d: a conductor shares volume with the core (") + buf + where +
+                               "). Copper inside the core is not a geometry to mesh; the drawing shows it "
+                               "(mvbpp_step_generator --real).");
+        }
+        if (!conductorSolids.empty() && !corePieces.empty()) {
+            char nearest[96];
+            if (measured > 0) std::snprintf(nearest, sizeof nearest, "nearest %.1f um, measured exactly on %zu conductor-piece pair(s)", clearance * 1e6, measured);
+            else std::snprintf(nearest, sizeof nearest, "no conductor face within %.0f um of it", screenReach * 1e6);
+            std::fprintf(stderr, "[mesh3d] copper clear of the core: %s (%zu conductor solid(s) against %zu core piece(s), "
+                                 "%zu in contact without shared volume, %zu face(s) without triangles measured whole), %.1f s\n",
+                         nearest, conductorSolids.size(), corePieces.size(), contacts, bareFaces, seconds);
+        }
+    }
+
     // STEP round-trip (heals geometry for gmsh's kernel, as in the 2D path). Terminal cap faces are
     // NOT exported — they are already faces of the winding SOLID; a standalone duplicate would confuse
     // the import/fragment. We tag them post-mesh from the collected centres (termFaces) instead.
@@ -2143,7 +2341,6 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         size_t i = order[k];
         for (auto& dt : outMap[i+1]) if (dt.first==3) vol_region[dt.second]=imps[i].region;
     }
-
     std::map<std::string,std::vector<int>> groups;
     gmsh::vectorpair allv; gmsh::model::getEntities(allv, 3);
     for (auto& dt : allv) {

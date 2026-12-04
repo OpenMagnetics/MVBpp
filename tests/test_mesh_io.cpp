@@ -11,6 +11,8 @@
 #include "mvb/NamedShape.h"
 #include "mvb/mesh/MeshSupport.h"
 #include "mvb/mesh/Mesher.h"
+#include "mvb/MagneticBuilder.h"
+#include "constructive_models/Magnetic.h"
 #include "mvb/Refusal.h"
 #include "mvb/mesh/SizeField.h"
 #include "mvb/mesh/SurfaceCorridors.h"
@@ -757,6 +759,68 @@ TEST_CASE("The mesher runs beside MVB_CHECKS in the environment and beside no ot
     CHECK_FALSE(holds(refused, "OMFEM_GMSH_VERBOSE"));
     CHECK(holds(refused, "MVB_WELD_ALL"));
     CHECK(holds(refused, "OMFEM_COND_TARGET"));
+}
+
+// ABT #2764 (Alf, 2026-12-03: "Mesh refuses, drawing shows"). A real-winding layout that leaves its winding window is
+// legal winding data and is drawn so that the overflow is seen (ABT #864); meshed, its copper reached gmsh through
+// the core's legs and failed four attempts later with "PLC Error: a segment and a facet intersect" (10 of the 36 P4
+// sweep designs that draw). The fixture is one of them as MKF's adviser made it: RM 14LP, 9 turns of 1.94 mm round
+// wire, whose real-winding layout puts 'turn 7' 1.92 mm past the window's outer wall.
+TEST_CASE("A real winding that leaves its window is drawn, and the mesh export refuses it by reason", "[mesh-api][refusal][abt2764]") {
+    std::ifstream f("tests/realwinding_fixtures/sweep_inductor_rm14lp_round_outside_window.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    const auto& magnetic = mas.at("magnetic");
+    // MKF's verdict, as MVB++ hands it on
+    const OpenMagnetics::Magnetic wound = mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/true);
+    const auto outside = mvb::real_winding_layout_outside_window(wound);
+    REQUIRE(outside.has_value());
+    CHECK_FALSE(outside->empty());
+    // the drawing shows it
+    mvb::MagneticBuilder builder;
+    const auto drawn = builder.buildAllNamed(wound, /*includeBobbin=*/false, /*symmetryPlanes=*/0, mvb::DEFAULT_WIRE_POLYGON_SEGMENTS,
+                                             mvb::DEFAULT_CORE_POLYGON_SEGMENTS, /*paintCoating=*/false, /*emitCoatingShells=*/false,
+                                             /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0, /*useRealWindingGeometry=*/true);
+    CHECK_FALSE(drawn.empty());
+    // the mesh export refuses it, before any meshing, with the reason a caller switches on
+    bool refused = false;
+    try {
+        meshMagnetic(magnetic, nlohmann::json{{"air", {{"target_m", 0.01}}}, {"core", {{"target_m", 0.003}}}});
+    } catch (const mvb::Refusal& refusal) {
+        refused = true;
+        CHECK(refusal.reason() == mvb::RefusalReason::RealWindingOutsideWindow);
+        CHECK_FALSE(std::string(refusal.what()).empty());
+    }
+    CHECK(refused);
+    // a layout that fits is not touched by the rule
+    std::ifstream g(MAS_EXAMPLES_DIR "/15_gan_inductor_e138_3f4.json");
+    REQUIRE(g);
+    auto fits = nlohmann::json::parse(g);
+    mvb::patch_dimension_nominals(fits);
+    const auto& fitsMagnetic = fits.contains("magnetic") ? fits.at("magnetic") : fits;
+    CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(fitsMagnetic, true)).has_value());
+}
+
+// ABT #2764. A layout that fits its window can still be DRAWN into the core: on this P4 sweep design (EER 48/21/21,
+// 8 turns of 3.9 mm round wire, as MKF's adviser made it) the bump risers of the ride over the dragback reach 71 um
+// past the window's outer wall in front of the legs. The fragment used to hand the shared volume to the winding
+// without a word, and gmsh ended four attempts later in "PLC Error: a segment and a facet intersect".
+TEST_CASE("A conductor drawn into the core is refused by the mesh export by reason", "[mesh-api][refusal][abt2764]") {
+    std::ifstream f("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    const auto& magnetic = mas.at("magnetic");
+    // MKF's layout fits: this is not the layout-outside-window refusal
+    CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(magnetic, true)).has_value());
+    bool refused = false;
+    try {
+        meshMagnetic(magnetic, nlohmann::json{{"air", {{"target_m", 0.01}}}, {"core", {{"target_m", 0.003}}}});
+    } catch (const mvb::Refusal& refusal) {
+        refused = true;
+        CHECK(refusal.reason() == mvb::RefusalReason::ConductorInsideCore);
+        CHECK_FALSE(std::string(refusal.what()).empty());
+    }
+    CHECK(refused);
 }
 
 TEST_CASE("walk_ring hands a section ring over end to end, whatever order it was found in", "[mesh-3d]") {

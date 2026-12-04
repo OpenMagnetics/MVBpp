@@ -23,10 +23,12 @@ enum class RefusalReason {
     UnsupportedColumnShape,          // real-winding conductors are not modelled around this column shape
     SingleBodySweepFailed,           // a conductor could not be swept into one body
     InconsistentMasData,             // turns, columns or windows of the MAS contradict each other
+    RealWindingOutsideWindow,        // MKF's real-winding layout leaves its winding window: drawn to be seen, never meshed
+    ConductorInsideCore,             // a conductor as drawn shares volume with the core: not a geometry to mesh
 };
 
 namespace detail {
-inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 10> kRefusalReasonNames{{
+inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 12> kRefusalReasonNames{{
     {RefusalReason::ConductorCollision, "ConductorCollision"},
     {RefusalReason::NoTerminalLeadRoute, "NoTerminalLeadRoute"},
     {RefusalReason::FoilRealWindingUnsupported, "FoilRealWindingUnsupported"},
@@ -37,6 +39,8 @@ inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 10> kRef
     {RefusalReason::UnsupportedColumnShape, "UnsupportedColumnShape"},
     {RefusalReason::SingleBodySweepFailed, "SingleBodySweepFailed"},
     {RefusalReason::InconsistentMasData, "InconsistentMasData"},
+    {RefusalReason::RealWindingOutsideWindow, "RealWindingOutsideWindow"},
+    {RefusalReason::ConductorInsideCore, "ConductorInsideCore"},
 }};
 }  // namespace detail
 

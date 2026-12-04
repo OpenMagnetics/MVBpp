@@ -15,6 +15,7 @@
 #include <TopoDS_Face.hxx>
 #include <vector>
 #include <map>
+#include <optional>
 #include <string>
 #include <cmath>
 #include <numbers>
@@ -135,6 +136,15 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const MAS::Magnetic& magnetic
                                                    bool useRealWindingGeometry = false);
 OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneticJson,
                                                    bool useRealWindingGeometry = false);
+
+// WHETHER A REAL-WINDING LAYOUT LEFT ITS WINDOW (ABT #864, #2764). MKF's connection blocking can be applied and the
+// blocked layout still not fit: the layers grow until turns lie outside the winding window, possibly inside the core.
+// Such a coil is legal winding data and is DRAWN, so that the overflow is seen (Alf, 2026-08-24); it is not something
+// to mesh (Alf, 2026-12-03): the mesh export refuses it with RefusalReason::RealWindingOutsideWindow.
+// The verdict is MKF's own (Coil::are_sections_and_layers_fitting and are_turns_inside_winding_window) on a magnetic
+// that magnetic_autocomplete_safe wound with real-winding geometry. Returns nothing when the layout fits, MKF's
+// named reason (which turn, how far) when it does not.
+std::optional<std::string> real_winding_layout_outside_window(const OpenMagnetics::Magnetic& enriched);
 
 // Helpers for cutting bobbin with cores/turns to match Python MVB behavior
 bool is_shape_usable(const TopoDS_Shape& shape);

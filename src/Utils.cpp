@@ -479,19 +479,11 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
     // (that silence is what #864 was about), so it is said out loud here with MKF's own named
     // reason, and the build proceeds.
     if (useRealWindingGeometry) {
-        auto& enrichedCoil = enriched.get_mutable_coil();
-        const bool layoutFits = enrichedCoil.are_sections_and_layers_fitting();
-        const bool copperInside = enrichedCoil.are_turns_inside_winding_window();
-        if (!layoutFits || !copperInside) {
-            std::cerr << "[magnetic_autocomplete_safe] WARNING (ABT #864): the real-winding "
-                         "BLOCKED layout does not fit its winding window ("
-                      << (enrichedCoil._lastFitFailure.empty() ? std::string("unnamed fit failure")
-                                                               : enrichedCoil._lastFitFailure)
-                      << "). Building it anyway so the overflow is visible — the design is "
-                         "legal but cannot hold its turns plus the connection corridors inside "
-                         "the window; expect copper outside the window (possibly outside the "
-                         "core)." << std::endl;
-        }
+        if (const auto outside = real_winding_layout_outside_window(enriched))
+            std::cerr << "[magnetic_autocomplete_safe] FINDING (ABT #864): the real-winding layout does not fit its "
+                         "winding window (" << *outside << "). It is drawn so the overflow is seen: the coil is legal "
+                         "winding data, but it cannot hold its turns and their connection corridors inside the window; "
+                         "expect copper outside the window, possibly inside the core. It cannot be meshed." << std::endl;
     }
 
     // No-fallbacks rule: if the design has windings but MKF produced zero
@@ -522,6 +514,16 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
     }
 
     return enriched;
+}
+
+std::optional<std::string> real_winding_layout_outside_window(const OpenMagnetics::Magnetic& enriched) {
+    OpenMagnetics::Coil coil = enriched.get_coil();   // MKF's two verdicts are not const: asked of a copy
+    const bool layoutFits = coil.are_sections_and_layers_fitting();
+    const bool copperInside = coil.are_turns_inside_winding_window();
+    if (layoutFits && copperInside) return std::nullopt;
+    if (!coil._lastFitFailure.empty()) return coil._lastFitFailure;
+    return std::string(!copperInside ? "turns lie outside the winding window" : "sections or layers exceed the winding window") +
+           " (MKF names no turn)";
 }
 
 OpenMagnetics::Magnetic magnetic_autocomplete_safe(const MAS::Magnetic& magnetic,
