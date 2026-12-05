@@ -1,5 +1,7 @@
 #include "mvb/MagneticBuilder.h"
 #include "mvb/DebugFloor.h"
+#include "mvb/Finding.h"
+#include "mvb/FindingJson.h"
 #include "mvb/StepExporter.h"
 #include <map>
 #include <optional>
@@ -67,6 +69,9 @@ static void printUsage(const char* prog) {
               << "  --lead-corners <round|sharp>  Every terminal-lead corner (the lead's own joints\n"
               << "                        and where it leaves its turn) round fillets or sharp\n"
               << "                        mitres. Default round. Rect/planar wire is always round.\n"
+              << "  --report <file.json>  Write what the run found as values: drawn or refused (with the\n"
+              << "                        refusal reason), the enamel gate's verdict, and every finding with\n"
+              << "                        its kind. Scripts read this, never the words on stderr.\n"
               << "  --litz-deformation    Let MKF flatten litz turns into ovals when the round\n"
               << "                        bundle does not fit (ABT #1531; sets MKF Settings\n"
               << "                        coil_litz_deformation, default off)\n"
@@ -122,10 +127,45 @@ static void paintProjections(const MAS::Magnetic& rawMagnetic, bool useRealWindi
 // --weld: how each real-winding conductor's pieces are welded (unset: the build default).
 static std::optional<mvb::WeldMode> g_weldMode;
 static std::optional<bool> g_roundedLeadCorners;   // --lead-corners round|sharp
+static fs::path g_reportPath;                      // --report <file.json>
+
+// WHAT THIS RUN FOUND, AS VALUES (ABT #2646). The words on stderr are for the person reading them; a script that
+// decides anything from a run (the corpus comparison, a sweep) reads this file: every name in it is a fixed enum name
+// (mvb::FindingKind, mvb::RefusalReason, mvb::EnamelGateVerdict, mvb::RealWindingStage), never message text.
+static bool writeReport(const fs::path& inputPath, bool drawn, bool realWinding, const mvb::FindingLog& log,
+                        const std::optional<mvb::DebugFloor>& floor, const std::optional<std::string>& refusalMessage,
+                        const std::optional<mvb::RefusalReason>& refusalReason) {
+    std::cerr << "[report] findings: " << log.size() << " (" << log.summary() << "); enamel gate: "
+              << mvb::to_string(log.gateVerdict()) << std::endl;
+    if (g_reportPath.empty()) return true;
+    json report;
+    report["input"] = inputPath.string();
+    report["drawn"] = drawn;
+    report["realWinding"] = realWinding;
+    report["debugFloor"] = nullptr;
+    if (floor) {
+        report["debugFloor"] = mvb::refusalToJson(floor->reason, floor->message);
+        report["debugFloor"]["stage"] = std::string(mvb::to_string(floor->stage));
+    }
+    report["refusal"] = nullptr;
+    if (refusalMessage) report["refusal"] = mvb::refusalToJson(refusalReason, *refusalMessage);
+    mvb::addToReport(report, log);
+    std::ofstream out(g_reportPath);
+    out << report.dump(1) << "\n";
+    out.flush();
+    if (!out.good()) {
+        std::cerr << "Error: cannot write the report " << g_reportPath << "\n";
+        return false;
+    }
+    return true;
+}
 
 static bool processFile(const fs::path& inputPath, const fs::path& outputPath, bool useMkf,
                         bool useRealWinding, int segments, int coreSegments, bool coatedFootprint = false,
                         bool femReady = false) {
+    mvb::FindingLog log;                      // every finding and gate verdict of this run
+    std::optional<mvb::DebugFloor> floor;     // set when the debug drawing fell to MKF's ideal layout
+    bool drewRealWinding = useRealWinding;    // false once that happened
     try {
         // Read JSON
         std::ifstream f(inputPath);
@@ -154,7 +194,6 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
         // ABT #1215: the FEM product's terminal-lead lengths, measured with the settings the
         // conductors were drawn with, written next to the STEP once it has its final name.
         std::optional<std::map<std::string, mvb::ConductorBuilder::TerminalLeadLength>> leads;
-        bool drewRealWinding = useRealWinding;   // false once the debug drawing fell to the ideal layout
         if (useRealWinding) {
             // Real winding requires the MKF wind (turn blocking on); no fallback in the product drawing. The debug
             // drawing (--skip-collision-check) always draws: where the real winding cannot be laid out or drawn it
@@ -223,7 +262,8 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
                     mvb::MagneticBuilder::declaredCoreCoatingThickness(enriched.get_core()));
             }
             };
-            drewRealWinding = !mvb::drawRealWindingOrDebugFloor(magneticJson, debugDrawing, drawWith).has_value();
+            floor = mvb::drawRealWindingOrDebugFloor(magneticJson, debugDrawing, drawWith);
+            drewRealWinding = !floor.has_value();
         } else if (useMkf) {
             try {
                 // Use MVB++'s safe MKF wrapper to avoid Coil::wind() crashes on raw MAS files
@@ -254,14 +294,20 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
                 std::cout << "Terminal leads: " << sidecar << "\n";
             }
             paintProjections(magnetic, drewRealWinding, outputPath);
-            return true;
+            return writeReport(inputPath, true, drewRealWinding, log, floor, std::nullopt, std::nullopt);
         } else {
             std::cerr << "Failed to generate STEP for " << inputPath << "\n";
+            writeReport(inputPath, false, drewRealWinding, log, floor, "the drawing came back empty", std::nullopt);
             return false;
         }
-        
+
+    } catch (const mvb::Refusal& refusal) {
+        std::cerr << "Error processing " << inputPath << ": " << refusal.what() << "\n";
+        writeReport(inputPath, false, drewRealWinding, log, floor, refusal.what(), refusal.reason());
+        return false;
     } catch (const std::exception& e) {
         std::cerr << "Error processing " << inputPath << ": " << e.what() << "\n";
+        writeReport(inputPath, false, drewRealWinding, log, floor, e.what(), std::nullopt);
         return false;
     }
 }
@@ -381,6 +427,12 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Error: --lead-corners takes round or sharp, got '" << style << "'\n";
                 return 1;
             }
+        } else if (arg == "--report") {
+            if (++i >= argc) {
+                std::cerr << "Error: --report takes the path of the JSON file to write\n";
+                return 1;
+            }
+            g_reportPath = argv[i];
         } else if (arg == "--litz-deformation") {
             OpenMagnetics::Settings::GetInstance().set_coil_litz_deformation(true);
         } else if (arg == "--segments") {

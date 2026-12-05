@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MAS.hpp"
+#include "mvb/EnamelGateVerdict.h"
 #include "mvb/NamedShape.h"
 #include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
@@ -19,24 +20,6 @@
 namespace OpenMagnetics { class Coil; struct ConnectionReservedSpace; }
 
 namespace mvb {
-
-// What the enamel gate (ConductorBuilder's collision check over the finished paths) proved
-// about one build. Only Certified is a proof: every pair of primitives of DISTINCT conductors
-// was shown at or beyond its coated envelope, so no two conductors share volume. A consumer
-// that relies on that proof (OMFEM skips welding a winding's parallels, which cannot overlap
-// when this holds) must treat every other value as "not proven". NotRun is the value a build
-// starts at, so a verdict nobody set -- a throw, an early return, a path that never reached
-// the gate -- is visible as such and never reads as a pass. Open to extension: a new gate
-// outcome gets its own value, never a reuse of Certified.
-enum class EnamelGateVerdict {
-    NotRun,           // the gate did not complete in this build
-    Certified,        // every distinct-conductor pair proven at/beyond its coated envelope
-    SampledOnly,      // clear except BLEND-involved pairs, which are sampled, not proven
-    ReportedAllowed,  // certified intrusions found and let through by MVB_ALLOW_ENAMEL
-    Skipped,          // collision debug switch on (diagnosticSkipCollisionCheck,
-                      // MVB_SKIP_COLLISION_CHECK: the gates run but REPORT, so nothing is
-                      // certified) or the gate skipped (MVB_LEAD_NO_VALIDATE)
-};
 
 // WHICH JUDGING PASSES A BUILD RUNS (ABT #2695; Alf, 2026-11-30: "any check is only run with tests, never when we generate
 // a 3D for OMFEM or the web"). A judging pass looks at copper that is already built and rules on it: the pin-lead

@@ -1,5 +1,7 @@
 #include "mvb/DebugFloor.h"
 
+#include "mvb/Finding.h"
+
 #include "constructive_models/Magnetic.h"
 #include "mvb/Utils.h"
 
@@ -63,13 +65,14 @@ std::optional<DebugFloor> drawRealWindingOrDebugFloor(
             floor = floorOfCurrentException(RealWindingStage::Drawing);
         }
     }
-    std::cerr << "[debug-floor] FINDING (debug mode: "
-              << (floor->stage == RealWindingStage::MkfLayout ? "MKF could not lay out the real winding"
-                                                               : "the real winding MKF laid out could not be drawn")
-              << "; MKF's ideal layout is drawn instead, every turn a closed loop, no leads -- a picture of where the "
-                 "turns go, not a part; stage " << to_string(floor->stage) << ", reason "
-              << (floor->reason ? std::string(to_string(*floor->reason)) : std::string("untyped")) << "): " << floor->message
-              << std::endl;
+    const std::string note =
+        std::string("debug mode: ") +
+        (floor->stage == RealWindingStage::MkfLayout ? "MKF could not lay out the real winding"
+                                                      : "the real winding MKF laid out could not be drawn") +
+        "; MKF's ideal layout is drawn instead, every turn a closed loop, no leads -- a picture of where the turns go, "
+        "not a part; stage " + std::string(to_string(floor->stage)) + ", reason " +
+        (floor->reason ? std::string(to_string(*floor->reason)) : std::string("untyped"));
+    finding(FindingKind::DebugIdealLayoutDrawn, {}, "debug-floor", note, floor->reason) << floor->message;
     draw(magnetic_autocomplete_safe(magnetic), false);
     return floor;
 }

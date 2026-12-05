@@ -5,6 +5,7 @@
 #include <mvb/TerminalFillet.h>
 #include "mvb/TurnBuilder.h"
 #include "mvb/Refusal.h"
+#include "mvb/Finding.h"
 #include "mvb/Utils.h"
 #include "mvb/StepExporter.h"   // unitParametrised: the weld fuses in the STEP export's millimetre parametrisation (ABT #2262)
 #include <array>
@@ -162,14 +163,18 @@ struct CollisionDiagnosticScope {
     ~CollisionDiagnosticScope() { tlsCollisionDiagnostic = previous; setAbutmentFinding(previous); }
 };
 
-// A copper-collision refusal: thrown, or with the debug switch on, printed as a finding and the
+// What the debug drawing's findings say after the word FINDING, where the product drawing throws.
+static constexpr std::string_view kDebugDrawingNote = "debug build, --skip-collision-check; not a part";
+
+// A copper-collision refusal: thrown, or with the debug switch on, reported as a finding and the
 // build carries on with the copper as drawn.
 static void refuseCollision(const std::string& message) {
     if (tlsDisplayOnly) return;   // a display drawing is not judged
     if (!collisionDiagnostic()) throw Refusal(RefusalReason::ConductorCollision, message);
-    std::cerr << "[ConductorBuilder] FINDING (collision allowed by --skip-collision-check / "
-                 "MVB_SKIP_COLLISION_CHECK; copper left as drawn, not a part): "
-              << message << std::endl;
+    finding(FindingKind::DebugCollisionDrawn, {}, "ConductorBuilder",
+            "collision allowed by --skip-collision-check / MVB_SKIP_COLLISION_CHECK; copper left as drawn, not a part",
+            RefusalReason::ConductorCollision)
+        << message;
 }
 
 bool leadRectIsAxial(double width, double height, const LeadRectReading& reading) {
@@ -552,8 +557,8 @@ inline Verdict provePairClears(const Primitive& A, const Primitive& B, double th
         // Debug (--skip-collision-check): NOT proven clear is reported and answered as not clear, so the caller
         // treats the pair as the collision it may be and the design can still be drawn and looked at.
         if (!collisionDiagnostic()) throw std::runtime_error(m.str());
-        std::cerr << "[ConductorBuilder] FINDING (debug build, --skip-collision-check; not a part): " << m.str()
-                  << "; answered as NOT clear" << std::endl;
+        finding(FindingKind::DebugClearanceNotProven, {}, "ConductorBuilder", kDebugDrawingNote)
+            << m.str() << "; answered as NOT clear";
         v.clears = false;
         v.violationUB = std::numeric_limits<double>::quiet_NaN();   // no distance was achieved: none is quoted
         return v;
@@ -806,8 +811,8 @@ inline Verdict proveCornerClears(const MitreCorner& k, double r, const Primitive
                               "' -- the mitred corner cannot be certified";
         // Debug (--skip-collision-check): reported and answered as NOT clear (see provePairClears).
         if (!collisionDiagnostic()) throw std::runtime_error(m);
-        std::cerr << "[ConductorBuilder] FINDING (debug build, --skip-collision-check; not a part): " << m
-                  << "; answered as NOT clear" << std::endl;
+        finding(FindingKind::DebugClearanceNotProven, {}, "ConductorBuilder", kDebugDrawingNote)
+            << m << "; answered as NOT clear";
         v.clears = false;
         v.violationUB = std::numeric_limits<double>::quiet_NaN();
         return v;
@@ -2740,10 +2745,11 @@ RectLeadElbows planRectLeadElbows(const ConductorPath& path, Accept&& accept) {
         const double R = *path.leadBendRadius;
         const double trim = R * std::tan(ang / 2.0);
         if (trim > segLen(A) - plan.trimStart[i] || trim > segLen(B)) {
-            std::cerr << "[ConductorBuilder] FINDING: rect lead corner '" << A.label << " -> " << B.label << "' of "
-                      << path.name << " cannot hold MKF's bend of " << R << " m: its tangent length " << trim
-                      << " m against legs " << segLen(A) - plan.trimStart[i] << " and " << segLen(B)
-                      << " m left; it is drawn sharp\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, path.name)
+                << "rect lead corner '" << A.label << " -> " << B.label << "' of "
+                << path.name << " cannot hold MKF's bend of " << R << " m: its tangent length " << trim
+                << " m against legs " << segLen(A) - plan.trimStart[i] << " and " << segLen(B)
+                << " m left; it is drawn sharp\n";
             if (std::getenv("MVB_CORNER_LIST")) {
                 const gp_Pnt at = primEndpoints(A).second;
                 std::fprintf(stderr, "[corner-list]\trect-lead\t%s\t%s\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n",
@@ -2928,8 +2934,9 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
         TopoDS_Shape es = rectPrimSolid(elbow, path.wireWidth, path.wireHeight, path.wireCornerRadius, gp_Dir(bendAxis),
                                         gp_Dir(bendAxis), 0.0, 0.0, round, radius);
         if (es.IsNull()) {
-            std::cerr << "[ConductorBuilder] FINDING: rect lead corner '" << elbow.label << "' of " << path.name
-                      << " at MKF's bend of " << R << " m builds no solid; it is drawn sharp\n";
+            finding(FindingKind::SharpCornerBendNotBuildable, path.name)
+                << "rect lead corner '" << elbow.label << "' of " << path.name
+                << " at MKF's bend of " << R << " m builds no solid; it is drawn sharp\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\trect-lead\t%s\t%s\t-\t%.6f\t%.6f\t-\t-\n", path.name.c_str(),
                              elbow.label.c_str(), R * 1e3, trim * 1e3);
@@ -4739,11 +4746,12 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                 if (!collisionDiagnostic() || chains.back().empty()) { joined = false; break; }
                                 const gp_Pnt from = primEndpoints(*ptrs[chains.back().back()]).second;
                                 const gp_Pnt to = primEndpoints(*ptrs[i]).first;
-                                std::cerr << "[ConductorBuilder] FINDING (gap drawn by --skip-collision-check; not a part): "
-                                          << path.name << " is not continuous: '" << ptrs[chains.back().back()]->label
-                                          << "' ends " << from.Distance(to) * 1e3 << " mm from where '" << ptrs[i]->label
-                                          << "' starts (" << from.X() << ", " << from.Y() << ", " << from.Z() << ") -> ("
-                                          << to.X() << ", " << to.Y() << ", " << to.Z() << ") m\n";
+                                finding(FindingKind::DebugConductorNotContinuous, path.name, "ConductorBuilder",
+                                        "gap drawn by --skip-collision-check; not a part")
+                                    << path.name << " is not continuous: '" << ptrs[chains.back().back()]->label
+                                    << "' ends " << from.Distance(to) * 1e3 << " mm from where '" << ptrs[i]->label
+                                    << "' starts (" << from.X() << ", " << from.Y() << ", " << from.Z() << ") -> ("
+                                    << to.X() << ", " << to.Y() << ", " << to.Z() << ") m\n";
                                 chains.emplace_back();
                                 probe = BRepBuilderAPI_MakeWire();
                                 probe.Add(pe);
@@ -5423,10 +5431,11 @@ std::vector<Primitive> roundedLeadChain(const std::vector<gp_Pnt>& pts, double b
         const double roomIn = mid.Distance(segStart);
         const bool fits = bend > 0.0 && cosTurn <= 1.0 - 1e-9 && tangentLen <= roomIn && tangentLen <= lenOut;
         if (!fits && bend > 0.0 && cosTurn <= 1.0 - 1e-9) {
-            std::cerr << "[ConductorBuilder] FINDING: corner " << v << " of '" << label << "' (at " << mid.X() << ", "
-                      << mid.Y() << ", " << mid.Z() << " m) cannot hold MKF's bend of " << bend << " m: its tangent length "
-                      << tangentLen << " m against legs " << roomIn << " and " << lenOut << " m left; it is drawn sharp "
-                      << "(bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, label)
+                << "corner " << v << " of '" << label << "' (at " << mid.X() << ", "
+                << mid.Y() << ", " << mid.Z() << " m) cannot hold MKF's bend of " << bend << " m: its tangent length "
+                << tangentLen << " m against legs " << roomIn << " and " << lenOut << " m left; it is drawn sharp "
+                << "(bisection mitre)\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\tpin-run\t%s\tcorner %zu\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n",
                              label.c_str(), v, mid.X() * 1e3, mid.Y() * 1e3, mid.Z() * 1e3, bend * 1e3, tangentLen * 1e3,
@@ -6903,8 +6912,9 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
     // coated radius, and the copper drawn round it is thinner, so a bend EQUAL to the coated radius is round; only one
     // below it cannot be swept. Round or sharp is the corner setting's choice (Options::roundedLeadCorners), not MKF's.
     if (rounded && *bendRadius < wireRadius * (1.0 - 1e-12)) {
-        std::cerr << "[ConductorBuilder] FINDING: MKF's bend for '" << labelPrefix << "' is " << *bendRadius
-                  << " m, not above the wire radius " << wireRadius << " m (MKF planned it sharp); its corners are drawn sharp\n";
+        finding(FindingKind::SharpCornerBendBelowWireRadius, owner.empty() ? labelPrefix : owner)
+            << "MKF's bend for '" << labelPrefix << "' is " << *bendRadius
+            << " m, not above the wire radius " << wireRadius << " m (MKF planned it sharp); its corners are drawn sharp\n";
         rounded = false;
     }
     const double bTarget = rounded ? *bendRadius : 0.0;
@@ -6960,10 +6970,11 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
             radius[i] = bTarget;
             tanLen[i] = bTarget * halfTan[i];
         } else {
-            std::cerr << "[ConductorBuilder] FINDING: dragback corner " << i << " of '" << labelPrefix << "' (at " << p[i].X()
-                      << ", " << p[i].Y() << ", " << p[i].Z() << " m) needs " << bTarget * halfTan[i] << " m of legs "
-                      << len[i - 1] << " and " << len[i] << " m for MKF's bend of " << bTarget << " m and has " << room
-                      << " m; it is drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, owner.empty() ? labelPrefix : owner)
+                << "dragback corner " << i << " of '" << labelPrefix << "' (at " << p[i].X()
+                << ", " << p[i].Y() << ", " << p[i].Z() << " m) needs " << bTarget * halfTan[i] << " m of legs "
+                << len[i - 1] << " and " << len[i] << " m for MKF's bend of " << bTarget << " m and has " << room
+                << " m; it is drawn sharp (bisection mitre)\n";
         }
     }
     if (!dragback && rounded && !deferLeadCorners) {
@@ -6999,8 +7010,9 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
               << " and " << roomAfter << " m left beside the fillets at their other ends ("
               << (i == 1 ? "terminal fillet " : "corner ") << takenAtStart[i - 1] << " m, "
               << (i + 2 == n ? "terminal fillet " : "corner ") << takenAtEnd[i] << " m)";
-            std::cerr << "[ConductorBuilder] FINDING: " << (owner.empty() ? std::string() : owner + ": ") << m.str()
-                      << "; it is drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, owner.empty() ? labelPrefix : owner)
+                << (owner.empty() ? std::string() : owner + ": ") << m.str()
+                << "; it is drawn sharp (bisection mitre)\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\tlead\t%s\tcorner %zu\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n",
                              (owner.empty() ? labelPrefix : owner + " " + labelPrefix).c_str(), i, p[i].X() * 1e3, p[i].Y() * 1e3, p[i].Z() * 1e3, bTarget * 1e3,
@@ -7214,9 +7226,10 @@ static bool roundRowKink(std::vector<Primitive>& prims, size_t i, double bend, c
     d /= far;
     theta = gp_Vec(t).Angle(gp_Vec(d));
     if (!(far > L + 1e-9)) {
-        std::cerr << "[ConductorBuilder] FINDING: the slope change of " << theta * 180.0 / kPi << " deg where '" << prims[spIdx].label
-                  << "' of " << who << " meets '" << prims[sgIdx].label << "' cannot hold its round bend of " << bend
-                  << " m (tangent " << L << " m against a straight of " << far << " m); it is drawn sharp (bisection mitre)\n";
+        finding(FindingKind::SharpCornerBendDoesNotFit, who)
+            << "the slope change of " << theta * 180.0 / kPi << " deg where '" << prims[spIdx].label
+            << "' of " << who << " meets '" << prims[sgIdx].label << "' cannot hold its round bend of " << bend
+            << " m (tangent " << L << " m against a straight of " << far << " m); it is drawn sharp (bisection mitre)\n";
         return false;
     }
     const gp_XYZ dIn = spFirst ? t : d, dOut = spFirst ? d : t;
@@ -7409,9 +7422,10 @@ size_t filletLeadJunctions(std::vector<Primitive>& prims, std::optional<double> 
             throw std::logic_error("filletLeadJunctions: '" + who + "' has a dragback junction but no MKF dragback bend radius");
         const double bend = dragJunction ? *dragBend : *leadBend;
         if (bend < wireRadius * (1.0 - 1e-12)) {   // below the coated radius: cannot be swept round (equal is round, ABT #2274)
-            std::cerr << "[ConductorBuilder] FINDING: the junction of '" << who << "' between '" << a.label << "' and '"
-                      << b.label << "' has MKF bend " << bend << " m, not above the wire radius " << wireRadius
-                      << " m; it is drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendBelowWireRadius, who)
+                << "the junction of '" << who << "' between '" << a.label << "' and '"
+                << b.label << "' has MKF bend " << bend << " m, not above the wire radius " << wireRadius
+                << " m; it is drawn sharp (bisection mitre)\n";
             continue;
         }
         const gp_XYZ va = a.seg.b.XYZ() - a.seg.a.XYZ();
@@ -7462,15 +7476,17 @@ size_t filletLeadJunctions(std::vector<Primitive>& prims, std::optional<double> 
             const bool keepsMkfRun = mergeable && shift <= cert::kCoordinateGridHalf &&
                                      capAlongAnAxis(gp_Vec(from, to).Normalized().XYZ());
             if (mergeable && !keepsMkfRun)
-                std::cerr << "[ConductorBuilder] FINDING: the lead of '" << who << "' leaves '"
-                          << (leadIsB ? a.label : b.label) << "' on a piece of " << leadLen
-                          << " m, too short for its bend of " << bend << " m; one straight to its end would pass "
-                          << shift << " m off MKF's kink and turn its run off MKF's, so the corner is bent where it is\n";
+                finding(FindingKind::LeadShortPieceKept, who)
+                    << "the lead of '" << who << "' leaves '"
+                    << (leadIsB ? a.label : b.label) << "' on a piece of " << leadLen
+                    << " m, too short for its bend of " << bend << " m; one straight to its end would pass "
+                    << shift << " m off MKF's kink and turn its run off MKF's, so the corner is bent where it is\n";
             if (keepsMkfRun) {
-                std::cerr << "[ConductorBuilder] FINDING: the lead of '" << who << "' leaves '"
-                          << (leadIsB ? a.label : b.label) << "' on a piece of " << leadLen
-                          << " m, too short for its bend of " << bend << " m; it is drawn as one straight to its end ("
-                          << prims[s1].label << "), " << shift << " m off MKF's kink, so the corner is one round bend\n";
+                finding(FindingKind::LeadStraightMerged, who)
+                    << "the lead of '" << who << "' leaves '"
+                    << (leadIsB ? a.label : b.label) << "' on a piece of " << leadLen
+                    << " m, too short for its bend of " << bend << " m; it is drawn as one straight to its end ("
+                    << prims[s1].label << "), " << shift << " m off MKF's kink, so the corner is one round bend\n";
                 Primitive merged = prims[s0];
                 merged.seg.a = from;
                 merged.seg.b = to;
@@ -7534,13 +7550,15 @@ size_t filletLeadJunctions(std::vector<Primitive>& prims, std::optional<double> 
                 // A dragback junction is never slanted here: MKF publishes no such slant (ABT #2274, see slantDragbackSteps).
                 if (allowSlant && !dragJunction) step = slantOneOdStep(prims, s0, leadIsB, away, bend, 1.0, bend);
                 if (step) {
-                    std::cerr << "[ConductorBuilder] FINDING: " << m.str() << "; '" << stepLabel
-                              << "' is drawn as a slanted step at " << stepBend << " m, meeting its next run "
-                              << step->slant << " m on, " << step->departure << " m off MKF's corner\n";
+                    finding(FindingKind::LeadStepSlanted, who)
+                        << m.str() << "; '" << stepLabel
+                        << "' is drawn as a slanted step at " << stepBend << " m, meeting its next run "
+                        << step->slant << " m on, " << step->departure << " m off MKF's corner\n";
                     i -= 1;   // the same junction again, now on the slant
                     continue;
                 }
-                std::cerr << "[ConductorBuilder] FINDING: " << m.str() << "; it is drawn sharp (bisection mitre)\n";
+                finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                    << m.str() << "; it is drawn sharp (bisection mitre)\n";
                 continue;
             }
         }
@@ -7562,7 +7580,8 @@ size_t filletLeadJunctions(std::vector<Primitive>& prims, std::optional<double> 
               << " deg: its bend of " << radius << " m would have an inner side of " << innerSide
               << " m, below what the weld can tell apart (" << 3.0 * Precision::Confusion() << " m), and stands "
               << radius * (1.0 / std::cos(0.5 * std::acos(cosT)) - 1.0) << " m off the corner";
-            std::cerr << "[ConductorBuilder] FINDING: " << m.str() << "; it is drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendNotBuildable, who)
+                << m.str() << "; it is drawn sharp (bisection mitre)\n";
             continue;
         }
         if (std::getenv("MVB_LEAD_DIAG"))
@@ -7666,9 +7685,10 @@ size_t slantDragbackSteps(std::vector<Primitive>& prims, double bend, const std:
         double hi = lenL;
         while (hi > 0.0 && !fits(hi)) hi /= 2.0;   // a feasible slant, if the long leg holds one
         if (!(hi > 0.0) || !fits(hi)) {
-            std::cerr << "[ConductorBuilder] FINDING: the dragback step '" << S.label << "' of " << who << " (" << lenS
-                      << " m, legs " << lenA << " and " << lenB << " m) cannot hold two bends of MKF's " << bend
-                      << " m even slanted along its longer leg; its corners are drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                << "the dragback step '" << S.label << "' of " << who << " (" << lenS
+                << " m, legs " << lenA << " and " << lenB << " m) cannot hold two bends of MKF's " << bend
+                << " m even slanted along its longer leg; its corners are drawn sharp (bisection mitre)\n";
             continue;
         }
         double lo = 0.0;
@@ -7710,12 +7730,13 @@ size_t slantDragbackSteps(std::vector<Primitive>& prims, double bend, const std:
             prims[i + 1].arc.v0 = v1;
             --i;   // keep `i += 2` below landing past the second arc
         }
-        std::cerr << "[ConductorBuilder] FINDING: the dragback step '" << S.label << "' of " << who << " (" << lenS
-                  << " m) cannot hold two bends of MKF's " << bend << " m square; it is slanted " << hi
-                  << " m along its longer leg, so both corners bend at " << bend << " m and the step still reaches "
-                  << "that leg (its excursion unchanged); tangents " << tK << " of " << lenK << " m (K leg) and " << tL
-                  << " of " << (lenL - hi) << " m (L leg), " << (longAfter ? "L after" : "L before") << ", before A '"
-                  << beforeA << "', after B '" << afterB << "'\n";
+        finding(FindingKind::LeadStepSlanted, who)
+            << "the dragback step '" << S.label << "' of " << who << " (" << lenS
+            << " m) cannot hold two bends of MKF's " << bend << " m square; it is slanted " << hi
+            << " m along its longer leg, so both corners bend at " << bend << " m and the step still reaches "
+            << "that leg (its excursion unchanged); tangents " << tK << " of " << lenK << " m (K leg) and " << tL
+            << " of " << (lenL - hi) << " m (L leg), " << (longAfter ? "L after" : "L before") << ", before A '"
+            << beforeA << "', after B '" << afterB << "'\n";
         ++slanted;
         i += 2;
     }
@@ -10703,14 +10724,16 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         if (!std::isnan(plannedWireBendRadius(winding, static_cast<int64_t>(parallel)))) return true;
         const std::string who = winding + " parallel " + std::to_string(parallel);
         if (sharpForMissingBend.insert(who).second)
-            std::cerr << "[ConductorBuilder] FINDING: MKF planned no terminal lead bend radius for " << who
-                      << " (its terminal routes carry no plannedBendRadius), so its lead corners are drawn sharp\n";
+            finding(FindingKind::SharpCornerNoBendPlanned, who)
+                << "MKF planned no terminal lead bend radius for " << who
+                << " (its terminal routes carry no plannedBendRadius), so its lead corners are drawn sharp\n";
         return false;
     };
     // The terminal corner (helix -> lead) at MKF's bend; where no biarc of that radius fits, sharp
-    // (ABT #2274, Alf 2026-11-13: no smaller bend chosen here), reported when `report` (the fan asks this many times while it searches, and does not report).
+    // (ABT #2274, Alf 2026-11-13: no smaller bend chosen here). The fillet reports such a corner itself, except on the
+    // fan's trial leads (who "... (fan"): the fan asks this many times while it searches.
     auto filletTerminalAtPlannedBendUncached = [&](std::vector<Primitive>& chain, const std::string& winding, size_t parallel,
-                                           double wireR, const std::string& who, double rollIn, double rollOut, bool report,
+                                           double wireR, const std::string& who, double rollIn, double rollOut, bool /*report*/,
                                            const FilletClears& clears = {}, size_t* uncleared = nullptr,
                                            std::string* witness = nullptr) -> size_t {
         const std::vector<Primitive> before = chain;
@@ -10719,30 +10742,25 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // helix, not the emitted chain -- 06 P1 entrance: 93.5 deg there against 82.9 deg drawn) is not the corner MKF
         // planned, so MKF's plan is held only to the emitted conductor chains.
         const bool fanModel = who.find(" (fan") != std::string::npos;
-        try {
-            const size_t n = filletTerminalCorners(chain, leadBendFor(winding, parallel, wireR), wireR, who, rollIn,
-                                                   rollOut, clears, uncleared, witness,
-                                                   fanModel ? std::nullopt : plannedClimbOf(winding, parallel, /*entrance=*/true),
-                                                   fanModel ? std::nullopt : plannedClimbOf(winding, parallel, /*entrance=*/false));
-            if (!uncleared || *uncleared == unclearedBefore) return n;
-            // MKF's bend fits but clears no neighbour at any roll (11_pushpull: Secondary 1 p0's exit at
-            // 1.031 mm against Secondary 2): the corner is sharp (ABT #2274, Alf 2026-11-07: "IEC where it
-            // fits, else sharp" -- never a smaller bend chosen here).
-            std::cerr << "[ConductorBuilder] FINDING: " << (witness ? *witness : std::string("a terminal corner of ") + who)
-                      << " At MKF's bend " << leadBendRadius(winding, parallel) << " m no fillet clears; it is drawn "
-                      << "sharp (bisection mitre).\n";
-            chain = before;
-            *uncleared = unclearedBefore;
-            return 0;
-        }
-        catch (const std::runtime_error& e) {
-            if (std::string(e.what()).find("no tangent biarc with radius") == std::string::npos) throw;
-            // MKF's bend does not fit: the corner is sharp -- the crossing vertex, a bisection mitre.
-            chain = before;
-            if (report)
-                std::cerr << "[ConductorBuilder] FINDING: " << e.what() << " It is drawn sharp (bisection mitre).\n";
-            return 0;
-        }
+        // A corner whose legs have no room for MKF's bend is not an exception: filletTerminalCorners leaves it sharp and
+        // reports it (FindingKind::SharpCornerBendDoesNotFit). What it throws is a construction that does not close,
+        // and that is the caller's refusal. (A catch here used to pick the no-room case out of the exception's words,
+        // "no tangent biarc with radius"; nothing has thrown those words since the fillet reports the corner itself.)
+        const size_t n = filletTerminalCorners(chain, leadBendFor(winding, parallel, wireR), wireR, who, rollIn,
+                                               rollOut, clears, uncleared, witness,
+                                               fanModel ? std::nullopt : plannedClimbOf(winding, parallel, /*entrance=*/true),
+                                               fanModel ? std::nullopt : plannedClimbOf(winding, parallel, /*entrance=*/false));
+        if (!uncleared || *uncleared == unclearedBefore) return n;
+        // MKF's bend fits but clears no neighbour at any roll (11_pushpull: Secondary 1 p0's exit at
+        // 1.031 mm against Secondary 2): the corner is sharp (ABT #2274, Alf 2026-11-07: "IEC where it
+        // fits, else sharp" -- never a smaller bend chosen here).
+        finding(FindingKind::SharpCornerBendDoesNotClear, who)
+            << (witness ? *witness : std::string("a terminal corner of ") + who)
+            << " At MKF's bend " << leadBendRadius(winding, parallel) << " m no fillet clears; it is drawn "
+            << "sharp (bisection mitre).\n";
+        chain = before;
+        *uncleared = unclearedBefore;
+        return 0;
     };
     struct PureFillet { std::vector<Primitive> chain; size_t filleted = 0; std::string error; };
     std::map<std::string, PureFillet> pureFilletCache;
@@ -11907,8 +11925,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                         "', a level step MVB++ draws at the crossing with no lane";
                     // Debug (--skip-collision-check): drawn as the level step, reported, so the design can be looked at.
                     if (!collisionDiagnostic()) throw std::runtime_error(disagreement);
-                    std::cerr << "[ConductorBuilder] FINDING (debug build, --skip-collision-check; not a part): "
-                              << disagreement << "; drawn as the level step" << std::endl;
+                    finding(FindingKind::DebugLevelStepWithoutLane, {}, "ConductorBuilder", kDebugDrawingNote)
+                        << disagreement << "; drawn as the level step";
                 }
                 continue;
             }
@@ -14506,10 +14524,15 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                 if (Rc > 0.5 * ew && std::abs(cosA) < 1.0) {
                                     c = std::asin(-cosA);
                                 } else {
-                                    std::fprintf(stderr, "FINDING: the %s lead corner of %s parallel %zu (MKF bend %.6f mm, section radial "
-                                                         "half-extent %.6f mm, attach radius %.6f mm, lane %.6f mm) does not fit: drawn sharp at the lane\n",
-                                                 v.entrance ? "entrance" : "exit", ctv.winding.c_str(), (size_t) ctv.parallel, Rc * 1e3,
-                                                 0.5 * ew * 1e3, v.r * 1e3, laneX[g] * 1e3);
+                                    // not above the section's half-extent: MKF planned it sharp; else the lane is out of the bend's reach
+                                    finding(Rc > 0.5 * ew ? FindingKind::SharpCornerBendDoesNotFit
+                                                          : FindingKind::SharpCornerBendBelowWireRadius,
+                                            ctv.winding + " parallel " + std::to_string(ctv.parallel))
+                                        << std::fixed << std::setprecision(6) << "the " << (v.entrance ? "entrance" : "exit")
+                                        << " lead corner of " << ctv.winding << " parallel " << ctv.parallel << " (MKF bend "
+                                        << Rc * 1e3 << " mm, section radial half-extent " << 0.5 * ew * 1e3
+                                        << " mm, attach radius " << v.r * 1e3 << " mm, lane " << laneX[g] * 1e3
+                                        << " mm) does not fit: drawn sharp at the lane";
                                 }
                             }
                         }
@@ -15494,10 +15517,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // it found a Secondary lead 0.59 / 0.15 mm from its own conductor's dragback along x, where the lead
                 // passes below the dragback's end and the certified gate finds no contact. What it found is reported;
                 // the certified enamel gate on the emitted copper decides whether the part is refused.
-                std::cerr << "[ConductorBuilder] FINDING: the lead fan's clearance model, on slots that are all MKF's ("
-                          << fanViolations.size() << " violation(s); the certified enamel gate decides):";
-                for (const auto& v : fanViolations) std::cerr << "\n  - " << v;
-                std::cerr << "\n";
+                auto report = finding(FindingKind::LeadFanModelClearance);
+                report << "the lead fan's clearance model, on slots that are all MKF's (" << fanViolations.size()
+                       << " violation(s); the certified enamel gate decides):";
+                for (const auto& v : fanViolations) report << "\n  - " << v;
             } else {
                 refuseCollision(m.str());   // the collision debug switch emits them as planned
             }
@@ -16904,11 +16927,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                             continue;
                         }
                         if (!(b > wireRadius) || tangentLen > roomIn || tangentLen > lenOut) {
-                            std::cerr << "[ConductorBuilder] FINDING: toroid lead corner " << v << " of " << path.name << " "
-                                      << who << " (at " << mid.X() << ", " << mid.Y() << ", " << mid.Z() << " m) cannot hold "
-                                      << "MKF's bend of " << b << " m: its tangent length " << tangentLen << " m against legs "
-                                      << roomIn << " and " << lenOut << " m left (wire radius " << wireRadius
-                                      << " m); it is drawn sharp (bisection mitre)\n";
+                            finding(b > wireRadius ? FindingKind::SharpCornerBendDoesNotFit
+                                                   : FindingKind::SharpCornerBendBelowWireRadius,
+                                    path.name)
+                                << "toroid lead corner " << v << " of " << path.name << " "
+                                << who << " (at " << mid.X() << ", " << mid.Y() << ", " << mid.Z() << " m) cannot hold "
+                                << "MKF's bend of " << b << " m: its tangent length " << tangentLen << " m against legs "
+                                << roomIn << " and " << lenOut << " m left (wire radius " << wireRadius
+                                << " m); it is drawn sharp (bisection mitre)\n";
                             if (std::getenv("MVB_CORNER_LIST"))
                                 std::fprintf(stderr, "[corner-list]\ttoroid-lead\t%s %s\tcorner %zu\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n",
                                              path.name.c_str(), who.c_str(), v, mid.X() * 1e3, mid.Y() * 1e3, mid.Z() * 1e3,
@@ -18018,10 +18044,11 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 const double toroBend = opts.effectiveBend(wireBendOf(ct.winding));
                 const bool toroBendSharp = !toroWrapBendFits(path, toroBend);
                 if (toroBendSharp && i == 0)
-                    std::cerr << "[ConductorBuilder] FINDING: MKF's wire bend for " << path.name << " is " << toroBend
-                              << " m, which its section does not clear ("
-                              << (path.isRectangular ? 0.5 * path.wireWidth : wireRadius)
-                              << " m from the centreline in the bend's plane); its toroid wrap corners are drawn sharp (mitre)\n";
+                    finding(FindingKind::SharpCornerBendBelowWireRadius, path.name)
+                        << "MKF's wire bend for " << path.name << " is " << toroBend
+                        << " m, which its section does not clear ("
+                        << (path.isRectangular ? 0.5 * path.wireWidth : wireRadius)
+                        << " m from the centreline in the bend's plane); its toroid wrap corners are drawn sharp (mitre)\n";
                 if (toroBendSharp && i == 0 && std::getenv("MVB_CORNER_LIST"))
                     std::fprintf(stderr, "[corner-list]\ttoroid-wrap\t%s\tall wraps\t-\t%.6f\t-\t%.6f\t-\n",
                                  path.name.c_str(), toroBend * 1e3, wireRadius * 1e3);
@@ -19078,9 +19105,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 (void) tip;
                 const bool roundBend = route.plannedBendRadius > 0.0;
                 if (!roundBend)
-                    std::cerr << "[ConductorBuilder] FINDING: MKF planned no bend radius for the "
-                              << (entrance ? "start" : "finish") << " lead of foil conductor '" << path.name
-                              << "' (plannedBendRadius), so its corner out of the face is drawn sharp (bisection mitre)\n";
+                    finding(FindingKind::SharpCornerNoBendPlanned, path.name)
+                        << "MKF planned no bend radius for the "
+                        << (entrance ? "start" : "finish") << " lead of foil conductor '" << path.name
+                        << "' (plannedBendRadius), so its corner out of the face is drawn sharp (bisection mitre)\n";
                 appendFilletedPolyline(L.prims, pts, L.wireRadius,
                                        entrance ? "entrance lead (axial, out of the face, through the end face and along the sheet)"
                                                 : "exit lead (axial, along the sheet, through the end face and out of the face)",
@@ -20806,8 +20834,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // ABT #2274 (Alf, 2026-11-08: "show me the step of the multicolumn"): the debug build draws the S as MKF
                 // planned it and reports the mismatch; a production build refuses.
                 if (!collisionDiagnostic()) throw std::runtime_error("ConductorBuilder: " + message);
-                std::cerr << "[ConductorBuilder] FINDING (slot ramp drawn by --skip-collision-check; not a part): " << message
-                          << std::endl;
+                finding(FindingKind::DebugSlotRampMismatch, {}, "ConductorBuilder",
+                        "slot ramp drawn by --skip-collision-check; not a part")
+                    << message;
             }
             if (std::getenv("MVB_LEAD_DIAG")) std::cerr << "[slot-ramp] " << numbers.str() << "\n";
             // ABT #2274 (agent 18): MKF's bend ends at along-face x = lane + plannedBendRadius (slot_ramp_point: the S
@@ -20925,8 +20954,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         };
         std::string why;
         if (piecesClear(p, drawnHere, &why)) continue;
-        std::cerr << "[ConductorBuilder] FINDING: a lead junction of " << p.name << " on a straight face reaches copper it "
-                  << "must clear (" << why << "); its junctions are drawn without slanted steps or merged straights.\n";
+        finding(FindingKind::LeadJunctionsSimplified, p.name)
+            << "a lead junction of " << p.name << " on a straight face reaches copper it "
+            << "must clear (" << why << "); its junctions are drawn without slanted steps or merged straights.\n";
         p.prims = preJunctionPrims[pi];
         filletLeadJunctions(p.prims, junctionBendFor(p), p.wireRadius, p.name, dragBendFor(p), /*allowSlant=*/false,
                             /*allowMerge=*/false);
@@ -20947,13 +20977,15 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             p, [&roundKeys](const Primitive& pr) { return !roundKeys.count(primChainKey({pr})); }, &whySharp);
         if (!sharpClears) {
             p.prims = roundPrims;
-            std::cerr << "[ConductorBuilder] FINDING: a round lead junction of " << p.name << " reaches copper it must clear ("
-                      << why << "), and so do the straights a sharp corner would keep (" << whySharp
-                      << "); its junctions stay round.\n";
+            finding(FindingKind::LeadJunctionDoesNotClear, p.name)
+                << "a round lead junction of " << p.name << " reaches copper it must clear ("
+                << why << "), and so do the straights a sharp corner would keep (" << whySharp
+                << "); its junctions stay round.\n";
             continue;
         }
-        std::cerr << "[ConductorBuilder] FINDING: a round lead junction of " << p.name << " still reaches copper it must "
-                  << "clear (" << why << "); its junctions on straight faces are drawn sharp (bisection mitre).\n";
+        finding(FindingKind::SharpCornerBendDoesNotClear, p.name)
+            << "a round lead junction of " << p.name << " still reaches copper it must "
+            << "clear (" << why << "); its junctions on straight faces are drawn sharp (bisection mitre).\n";
     }
     std::vector<std::vector<Primitive>> preFilletPrims(paths.size());
     for (size_t pi = 0; pi < paths.size(); ++pi) preFilletPrims[pi] = paths[pi].prims;
@@ -21014,8 +21046,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         if (planned == tlsDragbackBend.end()) return;
         const double dragBend = planned->second;
         if (dragBend < p.wireRadius * (1.0 - 1e-12)) {   // equal = round (ABT #2274: inner radius = coating, on the copper)
-            std::cerr << "[ConductorBuilder] FINDING: MKF's dragback bend for " << p.name << " is " << dragBend
-                      << " m, not above the wire radius " << p.wireRadius << " m; its dragback ends are drawn sharp\n";
+            finding(FindingKind::SharpCornerBendBelowWireRadius, p.name)
+                << "MKF's dragback bend for " << p.name << " is " << dragBend
+                << " m, not above the wire radius " << p.wireRadius << " m; its dragback ends are drawn sharp\n";
             return;
         }
         // A STRAIGHT THE KERNEL CANNOT HOLD IS NOT A PIECE. A dragback's one-OD step is exactly two quarter bends, and
@@ -21048,8 +21081,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             return;
         }
         // Alf, 2026-10-30: where rounding cannot be used the corner is sharp -- no slant, the end a mitre.
-        std::cerr << "[ConductorBuilder] FINDING: a slanted dragback step of " << p.name << " reaches copper it must clear ("
-                  << slantWhy << "); its dragback ends are drawn without slants, sharp where no round bend fits.\n";
+        finding(FindingKind::LeadJunctionsSimplified, p.name)
+            << "a slanted dragback step of " << p.name << " reaches copper it must clear ("
+            << slantWhy << "); its dragback ends are drawn without slants, sharp where no round bend fits.\n";
         p.prims = before;
         if (uncleared) *uncleared = unclearedBefore;
         filletDragbackEnds(p.prims, dragBend, p.wireRadius, p.name, clears, uncleared, why,
@@ -21070,8 +21104,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             bool hasLink = false;
             for (const auto& pr : p.prims) hasLink = hasLink || (pr.kind == Primitive::SEG && pr.label.find("(layer link)") != std::string::npos);
             if (!hasLink) return;
-            std::cerr << "[ConductorBuilder] FINDING: MKF's wire bend for " << p.name << " is " << bend << " m, not above "
-                      << "its wire radius " << p.wireRadius << " m; its layer links are drawn sharp (straight radial step)\n";
+            finding(FindingKind::SharpCornerBendBelowWireRadius, p.name)
+                << "MKF's wire bend for " << p.name << " is " << bend << " m, not above "
+                << "its wire radius " << p.wireRadius << " m; its layer links are drawn sharp (straight radial step)\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\tlayer-link\t%s\tall links\t-\t%.6f\t-\t%.6f\t-\n", p.name.c_str(),
                              bend * 1e3, p.wireRadius * 1e3);
@@ -21243,16 +21278,18 @@ smoothLinksOf(p, pi);
                 roundDragbackEnds(p, filletClearsFor(pi), &uncleared, &unclearedWhy);
                 if (uncleared > 0) {
                     unclearedFillet[pi] = unclearedWhy;
-                    std::cerr << "[ConductorBuilder] FINDING: " << unclearedWhy << " -- " << uncleared
-                              << " dragback end(s) of " << p.name << " are drawn sharp (bisection mitre): no round "
-                              << "bend clears the other copper in the space they have.\n";
+                    finding(FindingKind::SharpCornerBendDoesNotClear, p.name)
+                        << unclearedWhy << " -- " << uncleared
+                        << " dragback end(s) of " << p.name << " are drawn sharp (bisection mitre): no round "
+                        << "bend clears the other copper in the space they have.\n";
                 }
                 if (!arcsClear(pi)) {
                     refuseCollision("ConductorBuilder: the re-searched dragback ends of " + p.name +
                                     " do not clear the other conductors. Witness: " + arcsWhy);
                     p.prims = drawnPrims;
-                    std::cerr << "[ConductorBuilder] FINDING: '" << p.name << "' keeps its first-drawn "
-                                 "dragback ends; their first collision witness: " << firstWhy << std::endl;
+                    finding(FindingKind::CornersKeptWithCollision, p.name)
+                        << "'" << p.name << "' keeps its first-drawn "
+                           "dragback ends; their first collision witness: " << firstWhy << std::endl;
                 }
                 continue;
             }
@@ -21280,8 +21317,9 @@ smoothLinksOf(p, pi);
             // smallest buildable bend, or where no bend clears, the corner is a bisection mitre).
             if (uncleared > 0) {
                 unclearedFillet[pi] = unclearedWhy;
-                std::cerr << "[ConductorBuilder] FINDING: " << unclearedWhy << " -- " << uncleared
-                          << " corner(s) of " << p.name << " are drawn sharp (bisection mitre).\n";
+                finding(FindingKind::SharpCornerBendDoesNotClear, p.name)
+                    << unclearedWhy << " -- " << uncleared
+                    << " corner(s) of " << p.name << " are drawn sharp (bisection mitre).\n";
             }
             // The pieces the fillets trimmed are proven too (the corner is not only its arcs).
             const bool fixed = arcsClear(pi);
@@ -21296,8 +21334,9 @@ smoothLinksOf(p, pi);
                 // first drawn (the colliding fillet, not a re-searched compromise), so the STEP
                 // shows the collision the first proof found.
                 p.prims = drawnPrims;
-                std::cerr << "[ConductorBuilder] FINDING: '" << p.name << "' keeps its first-drawn "
-                             "terminal corners; their first collision witness: " << firstWhy << std::endl;
+                finding(FindingKind::CornersKeptWithCollision, p.name)
+                    << "'" << p.name << "' keeps its first-drawn "
+                       "terminal corners; their first collision witness: " << firstWhy << std::endl;
             }
         }
     }
@@ -21366,9 +21405,10 @@ smoothLinksOf(p, pi);
             // planned bend not above the wire radius is MKF's SHARP plan.
             const double drawnBend = pl.plannedBend > p.wireRadius ? pl.plannedBend : 0.0;
             if (drawnBend == 0.0)
-                std::cerr << "[ConductorBuilder] FINDING: " << pl.label << "'s run to pin '" << pl.pinName
-                          << "' has MKF bend " << pl.plannedBend << " m, not above the wire radius " << p.wireRadius
-                          << " m; its corners are drawn sharp\n";
+                finding(FindingKind::SharpCornerBendBelowWireRadius, p.name)
+                    << pl.label << "'s run to pin '" << pl.pinName
+                    << "' has MKF bend " << pl.plannedBend << " m, not above the wire radius " << p.wireRadius
+                    << " m; its corners are drawn sharp\n";
             if (drawnBend > pl.plannedBend + 1e-12) {
                 std::ostringstream m;
                 m.precision(9);
@@ -21419,8 +21459,13 @@ smoothLinksOf(p, pi);
                          double(std::clock()) / CLOCKS_PER_SEC);
         // Published only once containment has also passed (it throws otherwise). A diagnostic
         // build's gates certify nothing, whatever they found: its verdict is Skipped.
-        if (opts.enamelGateVerdictOut)
-            *opts.enamelGateVerdictOut = skipChecks ? EnamelGateVerdict::Skipped : verdict;
+        const EnamelGateVerdict published = skipChecks ? EnamelGateVerdict::Skipped : verdict;
+        if (opts.enamelGateVerdictOut) *opts.enamelGateVerdictOut = published;
+        // ... and in every mvb::FindingLog around this build, when the build is a judged one. A display drawing (the
+        // wire at its outer diameter: the bobbin's cutter, a painted picture) is not judged, its gate line says NOT
+        // RUN, and it adds no verdict: one inside a drawing whose conductors were certified (30 of the 38 corpus
+        // designs build the bobbin's cutter that way) would otherwise turn the log's verdict into Skipped.
+        if (!tlsDisplayOnly) recordEnamelGateVerdict(published);
     }
 
     // Centreline capture mode (ABT #1215): the same finished paths, handed back whole.
@@ -22132,11 +22177,13 @@ std::vector<NamedShape> buildAllImpl(const CoilT& coil, const MAS::CoreBobbinPro
         }
         catch (const FanBendRetry& retry) {
             for (const auto& lead : retry.leads) {
-                std::cerr << "[ConductorBuilder] FINDING: " << retry.what() << "; " << lead.first << " parallel "
-                          << lead.second
-                          << (retry.sharp ? " is drawn with sharp lead corners (bisection mitre)"
-                                          : " takes the smallest buildable bend at its lead corners")
-                          << "\n";
+                finding(retry.sharp ? FindingKind::SharpCornerBendDoesNotClear : FindingKind::LeadCornerBendReduced,
+                        lead.first + " parallel " + std::to_string(lead.second))
+                    << retry.what() << "; " << lead.first << " parallel "
+                    << lead.second
+                    << (retry.sharp ? " is drawn with sharp lead corners (bisection mitre)"
+                                    : " takes the smallest buildable bend at its lead corners")
+                    << "\n";
                 (retry.sharp ? tlsLeadsSharp : tlsLeadsAtMinimumBend).insert(lead);
             }
             if (polyOut) polyOut->clear();

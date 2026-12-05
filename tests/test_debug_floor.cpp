@@ -9,6 +9,7 @@
 #include "constructive_models/Magnetic.h"
 #include "mvb/ConductorBuilder.h"
 #include "mvb/DebugFloor.h"
+#include "mvb/Finding.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/NamedShape.h"
 #include "mvb/Refusal.h"
@@ -68,6 +69,7 @@ TEST_CASE("Debug floor: a winding MKF cannot lay out is drawn as its ideal layou
           "[debugfloor][realwinding]") {
     std::vector<bool> asked;
     std::vector<mvb::NamedShape> drawn;
+    mvb::FindingLog log;
     const auto floor = mvb::drawRealWindingOrDebugFloor(unwindable(), /*debugDrawing=*/true,
         [&](const OpenMagnetics::Magnetic& enriched, bool realWinding) {
             asked.push_back(realWinding);
@@ -78,6 +80,14 @@ TEST_CASE("Debug floor: a winding MKF cannot lay out is drawn as its ideal layou
     REQUIRE(floor->reason.has_value());
     CHECK(*floor->reason == mvb::RefusalReason::MkfProducedNoTurns);
     CHECK_FALSE(floor->message.empty());
+    // the same thing as a finding in the log around the drawing: its kind, and the refusal's reason as a value
+    REQUIRE(log.count(mvb::FindingKind::DebugIdealLayoutDrawn) == 1);
+    for (const auto& f : log.findings()) {
+        if (f.kind != mvb::FindingKind::DebugIdealLayoutDrawn) continue;
+        REQUIRE(f.refusal.has_value());
+        CHECK(*f.refusal == mvb::RefusalReason::MkfProducedNoTurns);
+        CHECK(f.message == floor->message);
+    }
     // the real winding was never laid out, so it was never drawn: one call, for the ideal layout
     CHECK(asked == std::vector<bool>{false});
     // the picture holds the core and every one of the 49 turns as a shape of its own

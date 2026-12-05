@@ -1,4 +1,5 @@
 #include <mvb/TerminalFillet.h>
+#include <mvb/Finding.h>
 
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
@@ -475,7 +476,8 @@ size_t smoothLayerLinks(std::vector<Primitive>& prims, double minBend, const std
               << " and " << spanB * 180.0 / kPi << " deg available)";
             // ABT #2274 (Alf, 2026-11-13: "use round corners everywhere! if not let me know!"): the link stays the
             // straight radial step -- sharp -- and is reported, never bent tighter than MKF's radius.
-            std::cerr << "[ConductorBuilder] FINDING: " << m.str() << "; it is drawn sharp (straight radial step)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                << m.str() << "; it is drawn sharp (straight radial step)\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\tlayer-link\t%s\t%s\t-\t%.6f\t-\t%.6f\t%.6f\n", who.c_str(),
                              prims[i + 1].label.c_str(), minBend * 1e3, spanA * 180.0 / kPi, spanB * 180.0 / kPi);
@@ -755,9 +757,10 @@ size_t filletDragbackEnds(std::vector<Primitive>& prims, double minBend, double 
             const std::string cornerLabel = prims[corner].label;
             if (!sharpenSegCorner(prims, corner)) continue;
             if (!wrapBefore) --i;
-            std::cerr << "[TerminalFillet] FINDING: '" << prims[i].label << "' of " << who << " meets its wrap in a mitre "
-                      << "that needs " << mitre * 1e3 << " mm of it, and its round corner '" << cornerLabel << "' left "
-                      << leg * 1e3 << " mm; that corner is drawn sharp (bisection mitre).\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, who, "TerminalFillet")
+                << "'" << prims[i].label << "' of " << who << " meets its wrap in a mitre "
+                << "that needs " << mitre * 1e3 << " mm of it, and its round corner '" << cornerLabel << "' left "
+                << leg * 1e3 << " mm; that corner is drawn sharp (bisection mitre).\n";
         }
     }
     return done;
@@ -916,11 +919,12 @@ size_t filletInteriorCornersOf(std::vector<Primitive>& prims, double bend, doubl
                 continue;
             }
             const gp_Pnt at = prims[i0 + k].seg.a;
-            std::cerr << "[ConductorBuilder] FINDING: " << what << " corner " << k << " of '" << prims[i0 + k].label << "' of "
-                      << who << " (at " << at.X() << ", " << at.Y() << ", " << at.Z() << " m) cannot hold MKF's bend of "
-                      << bend << " m: its tangent length " << need << " m against legs " << roomBefore << " and "
-                      << roomAfter << " m left beside what its neighbours take (" << takenAtStart[k - 1] << " and "
-                      << takenAtEnd[k] << " m); it is drawn sharp (bisection mitre)\n";
+            finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                << what << " corner " << k << " of '" << prims[i0 + k].label << "' of "
+                << who << " (at " << at.X() << ", " << at.Y() << ", " << at.Z() << " m) cannot hold MKF's bend of "
+                << bend << " m: its tangent length " << need << " m against legs " << roomBefore << " and "
+                << roomAfter << " m left beside what its neighbours take (" << takenAtStart[k - 1] << " and "
+                << takenAtEnd[k] << " m); it is drawn sharp (bisection mitre)\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::fprintf(stderr, "[corner-list]\t%s\t%s\t%s\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n", what, who.c_str(),
                              prims[i0 + k].label.c_str(), at.X() * 1e3, at.Y() * 1e3, at.Z() * 1e3, bend * 1e3,
@@ -1456,11 +1460,12 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
             if (who.find(" (fan") != std::string::npos) continue;
             static thread_local std::set<std::string> reportedSharp;
             if (reportedSharp.insert(who + "|" + stubLabel).second)
-                std::cerr << "[TerminalFillet] FINDING: the " << (dragbackEnds ? "dragback end" : "terminal corner")
-                          << " of " << who << " at '" << stubLabel << "' has no room for its "
-                          << R * 1e3 << " mm bend (tangent " << L * 1e3 << " mm; stub "
-                          << span0 * 180.0 / kPi << " deg, lead leg " << segLen * 1e3
-                          << " mm); it is drawn sharp.\n";
+                finding(FindingKind::SharpCornerBendDoesNotFit, who, "TerminalFillet")
+                    << "the " << (dragbackEnds ? "dragback end" : "terminal corner")
+                    << " of " << who << " at '" << stubLabel << "' has no room for its "
+                    << R * 1e3 << " mm bend (tangent " << L * 1e3 << " mm; stub "
+                    << span0 * 180.0 / kPi << " deg, lead leg " << segLen * 1e3
+                    << " mm); it is drawn sharp.\n";
             if (std::getenv("MVB_CORNER_LIST"))
                 std::cerr << "[corner-list]\t" << who << "\t" << stubLabel << "\t"
                           << (dragbackEnds ? "dragback-end" : "terminal") << "\twant=" << R * 1e3

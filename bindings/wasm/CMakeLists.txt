@@ -196,6 +196,7 @@ add_library(mvb++ STATIC
     ${REPO_ROOT}/src/Symmetry.cpp
     ${REPO_ROOT}/src/Utils.cpp
     ${REPO_ROOT}/src/DebugFloor.cpp
+    ${REPO_ROOT}/src/Finding.cpp
     ${REPO_ROOT}/src/TurnBuilder.cpp
     ${REPO_ROOT}/src/ConductorBuilder.cpp
     ${REPO_ROOT}/src/TerminalFillet.cpp

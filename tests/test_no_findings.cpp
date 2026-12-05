@@ -12,19 +12,16 @@
 //    station and dipped by the pitch, 0.43 mm above the row on a slant nobody draws, "0.15 mm from its own return".
 #include <catch2/catch_test_macros.hpp>
 #include "constructive_models/Magnetic.h"
+#include "mvb/Finding.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/TerminalFillet.h"
 #include "mvb/Utils.h"
 #include "mvb/WireAssembler.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
-#include <cstdio>
 #include <fstream>
-#include <iostream>
 #include <numbers>
-#include <sstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 using json = nlohmann::json;
@@ -34,51 +31,6 @@ using json = nlohmann::json;
 #endif
 
 namespace {
-
-// Everything the process writes to stderr while `work` runs (std::cerr, std::clog and fprintf alike). The streams are
-// taken by their buffers as well as by the descriptor: a Catch2 reporter that keeps the test's output (junit) has
-// already moved std::cerr off descriptor 2, and a capture of the descriptor alone would then read an empty log.
-struct StreamCapture {
-    std::ostream& stream;
-    std::ostringstream text;
-    std::streambuf* saved;
-    explicit StreamCapture(std::ostream& s) : stream(s), saved(s.rdbuf(text.rdbuf())) {}
-    ~StreamCapture() { stream.rdbuf(saved); }
-};
-
-template <class Work>
-std::string stderrOf(Work&& work) {
-    std::cerr.flush();
-    std::clog.flush();
-    std::fflush(stderr);
-    char path[] = "/tmp/mvb_findings_XXXXXX";
-    const int file = ::mkstemp(path);
-    REQUIRE(file >= 0);
-    const int saved = ::dup(2);
-    REQUIRE(saved >= 0);
-    REQUIRE(::dup2(file, 2) >= 0);
-    // after the last assertion: Catch2 re-installs its own buffers around each one
-    StreamCapture cerrText(std::cerr), clogText(std::clog);
-    try {
-        work();
-    } catch (...) {
-        std::fflush(stderr);
-        ::dup2(saved, 2);
-        ::close(saved);
-        ::close(file);
-        ::unlink(path);
-        throw;
-    }
-    std::fflush(stderr);
-    ::dup2(saved, 2);
-    ::close(saved);
-    ::close(file);
-    std::ifstream in(path);
-    std::stringstream text;
-    text << in.rdbuf();
-    ::unlink(path);
-    return cerrText.text.str() + clogText.text.str() + text.str();
-}
 
 json loadExample(const std::string& name) {
     std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/" + name);
@@ -97,23 +49,27 @@ TEST_CASE("Three corpus designs that draw clean draw without a finding", "[findi
         INFO(name);
         const json magnetic = loadExample(name);
         size_t conductors = 0;
-        const std::string log = stderrOf([&] {
-            auto enriched = mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/true);
-            mvb::MagneticBuilder builder;
-            const auto all = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
-                                                   mvb::DEFAULT_WIRE_POLYGON_SEGMENTS, mvb::DEFAULT_CORE_POLYGON_SEGMENTS,
-                                                   /*paintCoating=*/false, /*emitCoatingShells=*/false,
-                                                   /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0,
-                                                   /*useRealWindingGeometry=*/true);
-            for (const auto& ns : all) conductors += ns.name.find(" parallel ") != std::string::npos && !ns.shape.IsNull();
-        });
+        // what the drawing reports is read as values (mvb/Finding.h), never off its stderr (ABT #2646)
+        mvb::FindingLog log;
+        mvb::EnamelGateVerdict verdict = mvb::EnamelGateVerdict::NotRun;
+        auto enriched = mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/true);
+        mvb::MagneticBuilder builder;
+        const auto all = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                               mvb::DEFAULT_WIRE_POLYGON_SEGMENTS, mvb::DEFAULT_CORE_POLYGON_SEGMENTS,
+                                               /*paintCoating=*/false, /*emitCoatingShells=*/false,
+                                               /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0,
+                                               /*useRealWindingGeometry=*/true, /*femReady=*/false,
+                                               /*skipGeometryChecks=*/false, &verdict);
+        for (const auto& ns : all) conductors += ns.name.find(" parallel ") != std::string::npos && !ns.shape.IsNull();
         CHECK(conductors > 0);
-        // the gate ran and certified: the log is the judged drawing's, not a display drawing's
-        CHECK(log.find("enamel rule: CERTIFIED") != std::string::npos);
-        size_t findings = 0;
-        for (size_t at = log.find("FINDING"); at != std::string::npos; at = log.find("FINDING", at + 1)) ++findings;
-        INFO(log.substr(log.find("FINDING") == std::string::npos ? 0 : log.find("FINDING"), 600));
-        CHECK(findings == 0);
+        // the gate ran and certified: these are the findings of the judged drawing, not of a display drawing. The
+        // log's verdict is the one the builder hands out.
+        CHECK(verdict == mvb::EnamelGateVerdict::Certified);
+        CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+        CHECK_FALSE(log.gateVerdicts().empty());
+        INFO(log.summary());
+        INFO((log.empty() ? std::string() : log.findings().front().message.substr(0, 600)));
+        CHECK(log.empty());
     }
 }
 

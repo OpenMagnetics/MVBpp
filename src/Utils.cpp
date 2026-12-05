@@ -1,6 +1,7 @@
 #include "mvb/Utils.h"
 #include "mvb/ConductorBuilder.h"   // the bend policy MKF is told about (ABT #1172)
 #include "mvb/WireAssembler.h"
+#include "mvb/Finding.h"
 #include "mvb/Refusal.h"
 #include "constructive_models/MasMigration.h"   // MKF's reader of older MAS files
 #include <algorithm>
@@ -480,10 +481,12 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
     // reason, and the build proceeds.
     if (useRealWindingGeometry) {
         if (const auto outside = real_winding_layout_outside_window(enriched))
-            std::cerr << "[magnetic_autocomplete_safe] FINDING (ABT #864): the real-winding layout does not fit its "
-                         "winding window (" << *outside << "). It is drawn so the overflow is seen: the coil is legal "
-                         "winding data, but it cannot hold its turns and their connection corridors inside the window; "
-                         "expect copper outside the window, possibly inside the core. It cannot be meshed." << std::endl;
+            mvb::finding(FindingKind::RealWindingLayoutOutsideWindow, {}, "magnetic_autocomplete_safe", "ABT #864",
+                         RefusalReason::RealWindingOutsideWindow)
+                << "the real-winding layout does not fit its winding window (" << *outside << "). It is drawn so the "
+                   "overflow is seen: the coil is legal winding data, but it cannot hold its turns and their connection "
+                   "corridors inside the window; expect copper outside the window, possibly inside the core. It cannot "
+                   "be meshed.";
     }
 
     // No-fallbacks rule: if the design has windings but MKF produced zero

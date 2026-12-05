@@ -1,5 +1,6 @@
 #include "mvb/MagneticBuilder.h"
 #include "mvb/DebugFloor.h"
+#include "mvb/Finding.h"
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
@@ -66,8 +67,8 @@ static TopoDS_Shape cutBobbinOrFinding(const TopoDS_Shape& bobbin, const std::ve
         return cut_bobbin(bobbin, piercing);
     } catch (const BobbinCutFailure& failure) {
         if (!debugDrawing && !std::getenv("MVB_SKIP_COLLISION_CHECK")) throw;
-        std::cerr << "[MagneticBuilder] FINDING (debug drawing, not a part): " << failure.what()
-                  << "; the bobbin is drawn uncut" << std::endl;
+        finding(FindingKind::DebugBobbinDrawnUncut, {}, "MagneticBuilder", "debug drawing, not a part")
+            << failure.what() << "; the bobbin is drawn uncut";
         return bobbin;
     }
 }

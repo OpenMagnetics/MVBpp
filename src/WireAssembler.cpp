@@ -1,4 +1,5 @@
 #include "mvb/WireAssembler.h"
+#include "mvb/Finding.h"
 #include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
 #include <array>
@@ -4767,7 +4768,8 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             std::cerr << "[corners] cutting tool of " << conductorName << ": " << msg << "\n  (a tool's pieces are united; not refused)\n";
         } else if (tlsAbutmentFinding) {
             // The collision debug drawing (--skip-collision-check): drawn as built and reported, never a part.
-            std::cerr << "[ConductorBuilder] FINDING (corner drawn as built, not a part): " << msg << "\n";
+            finding(FindingKind::DebugCornerDoesNotAbut, conductorName, "ConductorBuilder", "corner drawn as built, not a part")
+                << msg;
         } else if (std::getenv("MVB_ALLOW_ABUTMENT")) {
             std::cerr << "[corners] " << msg
                       << "\n  (MVB_ALLOW_ABUTMENT set: reported, not refused)\n";
