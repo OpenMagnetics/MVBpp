@@ -7163,7 +7163,7 @@ static bool easeHelixKink(std::vector<Primitive>& prims, size_t i, double bend, 
 // tangent there and the straight, which is re-aimed from its far end to the bend's vertex (a move below a nanometre:
 // the cut point leaves the straight's line by L^2 / 2 rho). False (nothing changed, reported) where the straight is
 // shorter than the bend's tangent.
-static bool roundRowKink(std::vector<Primitive>& prims, size_t i, double bend, const std::string& who) {
+static bool roundRowKink(std::vector<Primitive>& prims, size_t i, double bend, double wireRadius, const std::string& who) {
     if (i + 1 >= prims.size()) return false;
     const bool spFirst = prims[i].kind == Primitive::SPIRAL && prims[i + 1].kind == Primitive::SEG;
     const bool segFirst = prims[i].kind == Primitive::SEG && prims[i + 1].kind == Primitive::SPIRAL;
@@ -7230,6 +7230,23 @@ static bool roundRowKink(std::vector<Primitive>& prims, size_t i, double bend, c
             << "the slope change of " << theta * 180.0 / kPi << " deg where '" << prims[spIdx].label
             << "' of " << who << " meets '" << prims[sgIdx].label << "' cannot hold its round bend of " << bend
             << " m (tangent " << L << " m against a straight of " << far << " m); it is drawn sharp (bisection mitre)\n";
+        return false;
+    }
+    // The floor every other bend has (filletLeadJunctions): a bend so slight that its inner side is shorter than the
+    // distance at which OCCT's boolean engine takes two vertices for one (each vertex's tolerance and the engine's
+    // fuzzy value, Precision::Confusion() apiece) welds into a self-interfering solid. With MKF's level-row judge
+    // corrected (MKF ABT #2910) realwinding_interleaved_full_section_e16's Primary parallel 0 ends on its crossing row:
+    // its last piece rejoins the climb 1.13 deg off, MKF's bend of 0.1555 mm leaves an inner side of 0.23 um, and
+    // BOPAlgo_ArgumentAnalyzer reports SelfIntersect on its two vertices. Such a kink is the mitre it is to within the
+    // bend's own sagitta (7 nm there), and is left to the assembler as one. A display drawing is not welded and keeps
+    // its bend: it butts an unrounded kink flat (ABT #2489).
+    const double innerSide = (bend - wireRadius) * theta;
+    if (!tlsDisplayOnly && innerSide > 0.0 && innerSide < 3.0 * Precision::Confusion()) {
+        finding(FindingKind::SharpCornerBendNotBuildable, who)
+            << "the slope change of " << theta * 180.0 / kPi << " deg where '" << prims[spIdx].label << "' of " << who
+            << " meets '" << prims[sgIdx].label << "': its bend of " << bend << " m would have an inner side of " << innerSide
+            << " m, below what the weld can tell apart (" << 3.0 * Precision::Confusion() << " m), and stands "
+            << bend * (1.0 / std::cos(0.5 * theta) - 1.0) << " m off the corner; it is drawn sharp (bisection mitre)\n";
         return false;
     }
     const gp_XYZ dIn = spFirst ? t : d, dOut = spFirst ? d : t;
@@ -20099,9 +20116,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     // 1.0.6) the kink was butted flat: on e16_contiguous_two_windings' 0.61 degrees the two pieces shared
                     // 0.00039 mm^3.
                     if (!ret && rowEnd && path.prims.size() >= primsBeforeWrap + 2)
-                        roundRowKink(path.prims, path.prims.size() - 2, wireBendOf(path.winding), path.name);
+                        roundRowKink(path.prims, path.prims.size() - 2, wireBendOf(path.winding), wireRadius, path.name);
                     if (!ret && i == 0 && rectRowStartRoute && path.prims.size() >= primsBeforeWrap + 2)
-                        roundRowKink(path.prims, primsBeforeWrap, wireBendOf(path.winding), path.name);
+                        roundRowKink(path.prims, primsBeforeWrap, wireBendOf(path.winding), wireRadius, path.name);
                     if (tangentStartHere)
                         requireAtDeparture(path.prims.at(primsBeforeWrap).seg.a, *tangentIn, "first");
                     if (tangentEndHere)
