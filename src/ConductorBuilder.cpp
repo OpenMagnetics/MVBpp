@@ -21134,10 +21134,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     };
     {
         struct Box { double lo[3], hi[3]; };
-        auto boxOf = [](const Primitive& pr, double wireRadius) {
+        auto boxOf = [](const std::vector<gp_Pnt>& samples, double wireRadius) {
             Box b{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
             const double sag = samplingSag(wireRadius);
-            for (const gp_Pnt& q : samplePrim(pr, wireRadius)) {
+            for (const gp_Pnt& q : samples) {
                 const double c[3] = {q.X(), q.Y(), q.Z()};
                 for (int d = 0; d < 3; ++d) { b.lo[d] = std::min(b.lo[d], c[d] - sag); b.hi[d] = std::max(b.hi[d], c[d] + sag); }
             }
@@ -21170,8 +21170,20 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     floor = std::max(floor, st.second);
                 }
             std::vector<std::vector<Box>> boxes(rounded.size());
-            for (size_t qi = 0; qi < rounded.size(); ++qi)
-                for (const auto& pr : rounded[qi].prims) boxes[qi].push_back(boxOf(pr, rounded[qi].wireRadius));
+            // Where each piece lies along its own wire, [from, to] of the path's length, measured as the gate
+            // measures it (checkCollisionsOfCapsules, ABT #2100): the rule for a wire against itself reads it.
+            std::vector<std::vector<std::pair<double, double>>> along(rounded.size());
+            for (size_t qi = 0; qi < rounded.size(); ++qi) {
+                double at = 0.0;
+                for (const auto& pr : rounded[qi].prims) {
+                    const auto samples = samplePrim(pr, rounded[qi].wireRadius);
+                    boxes[qi].push_back(boxOf(samples, rounded[qi].wireRadius));
+                    double length = 0.0;
+                    for (size_t s = 1; s < samples.size(); ++s) length += samples[s - 1].Distance(samples[s]);
+                    along[qi].push_back({at, at + length});
+                    at += length;
+                }
+            }
             std::map<std::string, int> lowerTo;
             for (size_t pi = 0; pi < rounded.size(); ++pi) {
                 for (size_t k = 0; k < rounded[pi].prims.size(); ++k) {
@@ -21183,10 +21195,33 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     if (st == steps[pi].end()) continue;
                     const Primitive* blocker = nullptr;
                     size_t blockerPath = 0;
+                    // THE WIRE'S OWN TURNS ARE COPPER TOO. The arcs were proven against the other conductors only, so
+                    // the link of a conductor alone on its column was never proven at all and kept its roundest
+                    // transition whatever lay under it. On an EC 70 with 8 turns of 4.9 mm wire the second layer is one
+                    // turn spread over the whole window, falling 31 mm in its revolution: the roundest of 36
+                    // transitions takes 68.5 deg from each wrap, follows that fall while still half way up the layer
+                    // step, and passes 4.30 mm from the turn below against 4.897 mm of copper; the build refused the
+                    // design (ConductorCollision) while tighter transitions at MKF's bend clear it. A link arc is
+                    // therefore proven against its own conductor's pieces as well, under the gate's own rule for a
+                    // wire against itself (checkCollisionsOfCapsules, ABT #2100): pieces that join are one wire, and
+                    // pieces of neighbouring turns with less than half a turn of the tightest bend ((pi / 2) D of
+                    // wire) between them are not judged against each other.
+                    const auto judgedAgainstItsOwnWire = [&](size_t m) {
+                        if (m == k) return false;
+                        const Primitive& other = rounded[pi].prims[m];
+                        const size_t dOrd = arc.turnOrdinal > other.turnOrdinal ? arc.turnOrdinal - other.turnOrdinal
+                                                                                : other.turnOrdinal - arc.turnOrdinal;
+                        if (dOrd <= 1) {
+                            const double between = std::max(along[pi][m].first - along[pi][k].second,
+                                                            along[pi][k].first - along[pi][m].second);
+                            if (between < 0.5 * std::numbers::pi * 2.0 * coatedRadiusOf(paths[pi])) return false;
+                        }
+                        return !shareEndpoint(arc, other);
+                    };
                     for (size_t qi = 0; qi < rounded.size() && !blocker; ++qi) {
-                        if (qi == pi) continue;
                         const double envelope = coatedRadiusOf(paths[pi]) + coatedRadiusOf(paths[qi]);
                         for (size_t m = 0; m < rounded[qi].prims.size(); ++m) {
+                            if (qi == pi && !judgedAgainstItsOwnWire(m)) continue;
                             if (boxGap(boxes[pi][k], boxes[qi][m]) > envelope) continue;
                             if (!cert::provePairClears(arc, rounded[qi].prims[m], envelope - cert::kCoordinateGridHalf).clears) {
                                 blocker = &rounded[qi].prims[m];

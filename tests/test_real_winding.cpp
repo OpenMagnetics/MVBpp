@@ -9,6 +9,7 @@
 #include <optional>
 #include <functional>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include "mvb/Finding.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/Utils.h"
 #include "mvb/StepExporter.h"
@@ -374,6 +375,29 @@ TEST_CASE("Real winding: an interleaved N-filar design builds CERTIFIED CLEAR (c
     // The gate is the assertion: it throws on any bare-copper overlap, so a clean build IS the
     // contract. Nothing is relaxed here -- see ABT #839, the gate is never weakened to pass.
     REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+}
+
+// A LAYER LINK IS PROVEN AGAINST ITS OWN CONDUCTOR TOO (ABT #2645, 2026-12-05). An adviser design MKF winds with real
+// winding on: EC 70 gapped, 8 turns of Round 4.5 AWG heavy build (copper 4.897 mm) in two layers, the second layer one
+// turn spread over the whole window, falling 31 mm in its revolution. The link between the layers is smoothed roundest
+// first, and its transition was proven against the OTHER conductors only: with one conductor on the column nothing was
+// proven, the roundest of 36 transitions was taken (68.5 deg from each wrap), it followed the second layer's fall while
+// half way up the layer step and passed 4.30 mm from the turn below, and the build refused the design
+// (ConductorCollision). Proven against its own turns as well, the link takes 26.4 deg from each wrap at a radius of
+// 7.3 mm (MKF's bend: 2.49 mm) and the design builds with its enamel gate certified. The fixture is the adviser's
+// design, unchanged (approved as a fixture by Alf, 2026-12-06).
+TEST_CASE("Real winding: a lone conductor's layer link clears its own turns (EC 70, two layers of 4.5 AWG)",
+          "[realwinding][layerlink][abt2645]") {
+    auto magneticJson = loadFixture("realwinding_ec70_lone_conductor_link.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.findings().empty());
 }
 
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
