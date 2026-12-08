@@ -4,6 +4,7 @@
 // log with its kind and its conductor.
 #include <catch2/catch_test_macros.hpp>
 
+#include "mvb/DebugFloor.h"
 #include "mvb/EnamelGateVerdict.h"
 #include "mvb/Finding.h"
 #include "mvb/TerminalFillet.h"
@@ -15,8 +16,11 @@
 
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <numbers>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -181,5 +185,52 @@ TEST_CASE("A real-winding layout that leaves its window is reported as RealWindi
         mvb::FindingLog log;
         (void)mvb::magnetic_autocomplete_safe(mas.at("magnetic"), /*useRealWindingGeometry=*/false);
         CHECK(log.count(mvb::FindingKind::RealWindingLayoutOutsideWindow) == 0);
+    }
+}
+
+// ABT #2646 (Alf, 2026-12-08: "One typed refusal"). 20 of the 69 adviser sweep designs leave their winding window when
+// wound for real; each was refused with whatever failed first on copper that has no room (a corner that does not
+// clear, an enamel overlap, a lead MKF's judge rejects, an untyped exception). A layout outside its window is still
+// drawn where it can be (ABT #864); where its drawing fails, the refusal's reason is RealWindingOutsideWindow, whatever
+// stopped the drawing, and a layout that fits keeps the reason its drawing failed with. The drawing here is a function
+// that fails on purpose: the rule is about the reason, not about one design's geometry. Same fixtures as above and as
+// the mesh export's test, unchanged.
+TEST_CASE("A layout outside its window whose drawing fails is refused as RealWindingOutsideWindow", "[findings][refusal][abt2646]") {
+    auto load = [](const char* path) {
+        std::ifstream f(path);
+        REQUIRE(f);
+        return nlohmann::json::parse(f).at("magnetic");
+    };
+    const auto outside = load("tests/realwinding_fixtures/sweep_inductor_rm14lp_round_outside_window.json");
+    const auto fits = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
+    auto reasonOf = [](const nlohmann::json& magnetic, const std::function<void()>& fail) -> std::optional<mvb::RefusalReason> {
+        mvb::FindingLog log;
+        try {
+            mvb::drawRealWindingOrDebugFloor(magnetic, /*debugDrawing=*/false, [&](const OpenMagnetics::Magnetic&, bool) { fail(); });
+        } catch (const mvb::Refusal& refusal) {
+            CHECK_FALSE(std::string(refusal.what()).empty());
+            return refusal.reason();
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+        FAIL("the drawing did not fail");
+        return std::nullopt;
+    };
+    auto typed = [] { throw mvb::Refusal(mvb::RefusalReason::ConductorCollision, "a collision"); };
+    auto untyped = [] { throw std::runtime_error("an untyped failure"); };
+    // outside its window: one reason, whatever stopped the drawing
+    CHECK(reasonOf(outside, typed) == mvb::RefusalReason::RealWindingOutsideWindow);
+    CHECK(reasonOf(outside, untyped) == mvb::RefusalReason::RealWindingOutsideWindow);
+    // inside its window: the drawing's own reason, or none
+    CHECK(reasonOf(fits, typed) == mvb::RefusalReason::ConductorCollision);
+    CHECK_FALSE(reasonOf(fits, untyped).has_value());
+    // and a layout outside its window that CAN be drawn is drawn (ABT #864)
+    {
+        mvb::FindingLog log;
+        bool drawn = false;
+        REQUIRE_NOTHROW(mvb::drawRealWindingOrDebugFloor(outside, /*debugDrawing=*/false,
+                                                         [&](const OpenMagnetics::Magnetic&, bool) { drawn = true; }));
+        CHECK(drawn);
+        CHECK(log.count(mvb::FindingKind::RealWindingLayoutOutsideWindow) == 1);
     }
 }
