@@ -5104,26 +5104,47 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             // The general fuse of two arguments that meet, or a null argument. The ladder's own rungs and bounds: exact
             // first, then the tolerant imprints, in both operand orders; a union is no smaller than its larger input
             // and no larger than their sum (1e-3 of quadrature and imprint noise, measured on 10_emi).
+            // IN THE MILLIMETRE FRAME (ABT #2645). The pieces are built in metres, and at that scale OCCT's analytic
+            // cone/cone intersector does not merely fail on two sub-millimetre bends of a faceted wire, it overruns its
+            // stack: on 06_llc at --segments 12 the fuse of a wrap's bend off its layer with its return's first bend
+            // (two 12-facet revolves of radius 0.27 mm about axes that meet, 24 cones) killed the process with signal 11
+            // in IntAna_Curve::SetConeQuadValues, where no exception can be caught and the ladder below never reaches its
+            // next rung. The same two solids scaled to millimetres fuse to one valid solid of the summed volume at
+            // every rung (replayed standalone from the pieces themselves). So the fuse runs on millimetre copies, as
+            // the mitre cuts and the stadium weld of this conductor build already do for the same tolerance reason,
+            // and its result is scaled back; the fuzzy rungs keep their absolute sizes (0.1 um, 1 um).
             const auto fusedGenerally = [&](const GlueArg& x, const GlueArg& y) {
                 GlueArg out;
+                gp_Trsf toMm, toM;
+                toMm.SetScale(gp_Pnt(0, 0, 0), 1000.0);
+                toM.SetScale(gp_Pnt(0, 0, 0), 1e-3);
+                TopoDS_Shape xMm, yMm;
+                try {
+                    xMm = BRepBuilderAPI_Transform(x.shape, toMm, Standard_True).Shape();
+                    yMm = BRepBuilderAPI_Transform(y.shape, toMm, Standard_True).Shape();
+                } catch (const Standard_Failure&) {
+                }
                 for (bool swapped : {false, true})
                     for (double fuzzy : {0.0, 1e-7, 1e-6}) {
+                        if (xMm.IsNull() || yMm.IsNull()) break;
                         try {
                             BRepAlgoAPI_Fuse fu;
                             TopTools_ListOfShape fargs, ftools;
-                            fargs.Append(swapped ? y.shape : x.shape);
-                            ftools.Append(swapped ? x.shape : y.shape);
+                            fargs.Append(swapped ? yMm : xMm);
+                            ftools.Append(swapped ? xMm : yMm);
                             fu.SetArguments(fargs);
                             fu.SetTools(ftools);
-                            if (fuzzy > 0) fu.SetFuzzyValue(fuzzy);
+                            if (fuzzy > 0) fu.SetFuzzyValue(fuzzy * 1000.0);
                             fu.Build();
                             if (!fu.IsDone() || fu.Shape().IsNull() || !BRepCheck_Analyzer(fu.Shape()).IsValid()) continue;
                             if (solidsIn(fu.Shape()) != 1) continue;
-                            const double v = volumeOf(fu.Shape());
+                            const TopoDS_Shape fused = BRepBuilderAPI_Transform(fu.Shape(), toM, Standard_True).Shape();
+                            if (fused.IsNull() || !BRepCheck_Analyzer(fused).IsValid() || solidsIn(fused) != 1) continue;
+                            const double v = volumeOf(fused);
                             if (v > (x.volume + y.volume) * (1.0 + 1e-3) || v < std::max(x.volume, y.volume) * (1.0 - 1e-3)) continue;
                             out.first = x.first;
                             out.last = y.last;
-                            out.shape = fu.Shape();
+                            out.shape = fused;
                             out.volume = v;
                             out.smallest = std::min(x.smallest, y.smallest);
                             out.firstPiece = x.firstPiece;

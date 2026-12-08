@@ -419,6 +419,32 @@ TEST_CASE("Real winding: an entrance lead clears the first wrap of the layer abo
     CHECK(log.findings().empty());
 }
 
+// ABT #2645. The solids the mesh export builds: one welded body per conductor, the wire a 12-sided section. On 06_llc,
+// once a return's landing wrap starts on its helix (the fix above), the weld of Primary parallel 1 fused a wrap's bend
+// off its layer with its return's first bend -- two revolves of a 12-gon, 24 cones, radius 0.27 mm -- in metres, and
+// OCCT's cone/cone intersector overran its stack there: signal 11, the mesh export killed (found by the mesh pass of
+// the designs the fix moves; main, 1 um away in the landing height, did not hit it). The general fuse of a weld now
+// runs on millimetre copies. Without that this case does not fail an assertion: it kills the test binary.
+TEST_CASE("Real winding: the faceted welded solids of 06_llc build (a weld's general fuse runs in millimetres)",
+          "[realwinding][femfaceted][abt2645]") {
+    std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    auto magneticJson = j.contains("magnetic") ? j.at("magnetic") : j;
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;
+    cfg.femReady = true;            // one welded body per conductor
+    cfg.wirePolygonSegments = 12;   // the mesh export's section
+    cfg.corePolygonSegments = 12;
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.findings().empty());
+}
+
 // ABT #2645 (P5 batch 3, the adviser sweep). An EP 20 transformer whose Secondary ends with one turn alone on its
 // layer: that turn crosses the window in one revolution (8.97 mm on a 7.42 mm radius, 10.9 degrees) and rides over the
 // Primary's returns. Where a wrap steps onto and off a ride its riser is an S of two arcs tangent to the wrap, of
