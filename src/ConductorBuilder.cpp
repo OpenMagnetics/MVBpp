@@ -6166,7 +6166,7 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
         auto pushOne = [&](const Primitive& pr) {
             path.prims.push_back(pr);
         };
-        if (alpha < 1e-6 || L < 1e-12) {
+        auto pushStraight = [&]() {
             Primitive pr;
             pr.kind = Primitive::SEG;
             pr.seg = Seg{P1, P2};
@@ -6174,11 +6174,32 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
             pr.turnOrdinal = ordinal;
             pr.isConnection = isConnection;
             pushOne(pr);
+        };
+        if (alpha < 1e-6 || L < 1e-12) {
+            pushStraight();
             return;
         }
         gp_Vec pDir = t - u * t.Dot(u);   // the tangent's component across the chord
         pDir.Normalize();
         const double R = L / (4.0 * std::sin(alpha));
+        // ABT #2645 (sweep design transformer_EP_ROUND). The biarc's radius falls with the wrap's slope, and a tube of
+        // the wire's radius round an arc that is not wider than itself has no inner side: it folds through itself and
+        // the kernel sweeps nothing. A final landing crosses the window in one revolution (there: 8.97 mm on a 7.42 mm
+        // radius, 10.9 degrees) and its riser over a 0.263 mm ride would bend at 0.348 mm, with a wire radius of
+        // 0.4735 mm. The floor is the one a lead's junction bend has (filletLeadJunctions): an inner side of each arc
+        // the weld can tell apart. Below it the riser is the straight it stands for, parallel to z, and its two
+        // corners onto the wrap are sharp (Alf, 2026-10-30: where no bend can be built the corner is a mitre).
+        if (!((R - wireRadius) * 2.0 * alpha >= 3.0 * Precision::Confusion())) {
+            std::ostringstream m;
+            m.precision(9);
+            m << "the riser of '" << label << "' over a ride of " << L << " m meets its wrap at " << alpha * 180.0 / kPi
+              << " deg: the S bend that would join them has a radius of " << R << " m, against the wire's own "
+              << wireRadius << " m, and makes no solid";
+            finding(FindingKind::SharpCornerBendNotBuildable, path.name)
+                << m.str() << "; the riser is drawn straight with a sharp corner at each end (bisection mitre)\n";
+            pushStraight();
+            return;
+        }
         const gp_Pnt M = P1.Translated(u * (0.5 * L));
         const gp_Pnt C1 = P1.Translated(u * (R * std::sin(alpha)) - pDir * (R * std::cos(alpha)));
         const gp_Pnt C2 = M.Translated(u * (R * std::sin(alpha)) + pDir * (R * std::cos(alpha)));

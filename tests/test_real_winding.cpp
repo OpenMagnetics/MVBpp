@@ -419,6 +419,31 @@ TEST_CASE("Real winding: an entrance lead clears the first wrap of the layer abo
     CHECK(log.findings().empty());
 }
 
+// ABT #2645 (P5 batch 3, the adviser sweep). An EP 20 transformer whose Secondary ends with one turn alone on its
+// layer: that turn crosses the window in one revolution (8.97 mm on a 7.42 mm radius, 10.9 degrees) and rides over the
+// Primary's returns. Where a wrap steps onto and off a ride its riser is an S of two arcs tangent to the wrap, of
+// radius raise / (4 sin(slope)): 5 mm on an ordinary wrap, 0.348 mm here, under the wire's own radius, and the kernel
+// sweeps no tube round it ("the ARC3 piece could not be swept", the drawing refused). Such a riser is now the straight
+// it stands for, parallel to z, with a sharp corner at each end, and says so: four risers on each of the Secondary's
+// two parallels. The fixture is the adviser's design, unchanged (approved as a fixture by Alf, 2026-12-07).
+TEST_CASE("Real winding: a riser whose S bend is narrower than the wire is drawn straight, and reported (EP 20, steep last turn)",
+          "[realwinding][steepriser][abt2645]") {
+    auto magneticJson = loadFixture("sweep_transformer_ep_round_steep_riser.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    size_t risers = 0, others = 0;
+    for (const auto& found : log.findings())
+        (found.kind == mvb::FindingKind::SharpCornerBendNotBuildable ? risers : others) += 1;
+    CHECK(risers == 8);
+    CHECK(others == 0);
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent
