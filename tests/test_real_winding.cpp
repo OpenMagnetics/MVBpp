@@ -400,6 +400,25 @@ TEST_CASE("Real winding: a lone conductor's layer link clears its own turns (EC 
     CHECK(log.findings().empty());
 }
 
+// ABT #2645 (P5 batch 3, the adviser sweep). An ETD transformer, two litz parallels per winding, the Primary in two
+// layers: the first wrap of its second layer started 1.107 um under its helix (see [landinghelix]: its height was read
+// at the return's lane, 0.385 degrees before the point it starts at), and the Primary's entrance lead passes under that
+// wrap on a level row MKF gives 0.3 um of room: 776 nm of enamel overlap, certified, the drawing refused. The fixture
+// is the adviser's design, unchanged (approved as a fixture by Alf, 2026-12-07).
+TEST_CASE("Real winding: an entrance lead clears the first wrap of the layer above it (ETD, two litz parallels)",
+          "[realwinding][landinghelix][abt2645]") {
+    auto magneticJson = loadFixture("sweep_transformer_etd_litz_landing_helix.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.findings().empty());
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent
@@ -2917,6 +2936,73 @@ TEST_CASE("Real winding: the two bends of a one-diameter layer step share the ra
     CHECK(widestMismatch < 1e-11);
     CHECK(least > mkf);
     CHECK(most < 1.02 * least);
+}
+
+// ABT #2645 (sweep design transformer_ETD_LITZ). A return on a round column lands on its turn's circle a fraction of a
+// degree past its lane (the radial step ends where the bend onto the wrap is square), and the landing wrap starts
+// there. Its height was read on the turn's helix at the LANE, so the wrap began that fraction of a degree of climb low
+// and kept the deficit for its whole revolution: 1.107 um on the ETD design, where an entrance lead passes under that
+// wrap with the 0.3 um MKF's level row leaves it (776 nm of enamel overlap, certified, and the drawing refused). The
+// wrap now starts ON its helix: station height at the connection plane plus the layer's advance over the angle to
+// the point it starts at.
+TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -- 06_llc (ABT #2645)",
+          "[realwinding][landinghelix][abt2645]") {
+    std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    auto magneticJson = j.contains("magnetic") ? j.at("magnetic") : j;
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    const auto paths = builder.buildRealWindingPaths(enriched);
+    REQUIRE_FALSE(paths.empty());
+    REQUIRE(enriched.get_coil().get_turns_description());
+    const auto turns = enriched.get_coil().get_turns_description().value();
+    std::map<std::string, size_t> turnByName;
+    for (size_t t = 0; t < turns.size(); ++t) turnByName[turns[t].get_name()] = t;
+    const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    const double pi = std::numbers::pi;
+    size_t landings = 0;
+    double worst = 0.0, widestOffLane = 0.0;
+    std::ostringstream table;
+    table.precision(9);
+    for (const auto& path : paths) {
+        for (size_t k = 0; k + 1 < path.junctions.size(); ++k) {
+            const auto& stepIn = path.junctions[k];         // the return's last piece -> the landing wrap's first
+            const auto& onHelix = path.junctions[k + 1];    // that first piece (the bend) -> the wrap's helix
+            if (!ofDragback(stepIn.fromLabel) || ofDragback(stepIn.toLabel)) continue;
+            if (onHelix.toKind != mvb::Primitive::SPIRAL || ofDragback(onHelix.toLabel)) continue;
+            // "wrap 'A' -> 'B'...": the landing turn A and the turn B its wrap climbs to
+            const std::string& label = onHelix.toLabel;
+            const size_t a0 = label.find('\''), a1 = label.find('\'', a0 + 1);
+            const size_t b0 = label.find('\'', a1 + 1), b1 = label.find('\'', b0 + 1);
+            REQUIRE(b1 != std::string::npos);
+            const auto landingIt = turnByName.find(label.substr(a0 + 1, a1 - a0 - 1));
+            const auto nextIt = turnByName.find(label.substr(b0 + 1, b1 - b0 - 1));
+            REQUIRE(landingIt != turnByName.end());
+            REQUIRE(nextIt != turnByName.end());
+            const auto landing = turns[landingIt->second].get_coordinates();
+            const auto next = turns[nextIt->second].get_coordinates();
+            REQUIRE(std::abs(next.at(0) - landing.at(0)) < 1e-9);   // one layer: the wrap is that layer's helix
+            // The helix starts on the connection face (-Z), at azimuth acos(x / r) about the column axis' direction
+            // (x = r cos(az), the plane at 90 degrees, wraps towards larger azimuth).
+            REQUIRE(onHelix.at[2] < 0.0);
+            REQUIRE(std::abs(onHelix.at[0]) < landing.at(0));
+            const double azimuth = std::acos(onHelix.at[0] / landing.at(0));
+            const double onPlane = landing.at(1) + (next.at(1) - landing.at(1)) * (azimuth - pi / 2) / (2 * pi);
+            ++landings;
+            worst = std::max(worst, std::abs(onHelix.at[1] - onPlane));
+            widestOffLane = std::max(widestOffLane, std::abs(azimuth - pi / 2));
+            table << "\n  " << path.name << " '" << label << "': starts " << (azimuth - pi / 2) * 180 / pi
+                  << " deg past the plane at " << onHelix.at[1] * 1e3 << " mm, helix there " << onPlane * 1e3 << " mm ("
+                  << (onHelix.at[1] - onPlane) * 1e9 << " nm)";
+        }
+    }
+    INFO("landing wraps:" << table.str());
+    // The filter matched: three Primary parallels, five layer changes each (ABT #2474's count), plus the Secondaries'.
+    REQUIRE(landings >= 15);
+    // ... and they do start off the plane, or reading the helix at the lane and at the start would be the same thing.
+    CHECK(widestOffLane > 1e-3);
+    CHECK(worst < 1e-9);
 }
 
 // The manifold gate, on shapes whose defect is certain by construction: a solid holding the same

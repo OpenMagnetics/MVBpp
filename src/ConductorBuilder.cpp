@@ -7883,6 +7883,39 @@ std::vector<PlanePt> absorbLeadWaypoints(const std::vector<PlanePt>& wp, double 
 // vertical-fan pre-scan spreads the window's verticals a few degrees apart around the station
 // plane so sibling parallels' returns -- which used to share the plane and run through each
 // other -- each get their own angle, exactly as a real winder lays them side by side.
+//
+// WHERE THE RETURN LANDS (ABT #2274, Alf, 2026-11-14: "Radial step"; every corner a 90-degree bend). The ride change
+// ends on the landing turn's circle -- centred one ride further out, (0, -destRaise) -- along THAT circle's radius
+// through the descent's foot, not parallel to z. Parallel to z it met the landing wrap at 90 degrees plus the slot's
+// azimuth off the plane (06_llc: 98.5 degrees, a bend needing 0.31 mm of a 0.54 mm step, which left the descent's own
+// corner sharp). Along the radius both corners are square and the step is the ride difference projected on that
+// radius. The landing turn starts where the step lands, a fraction of a degree from the slot.
+//
+// The 90-degree bend onto the landing wrap ENDS on the wrap a bend radius R further on (wraps sweep towards +az),
+// where the wrap has turned delta = R / r more: the step must be radial THERE, or the bend is 90 + delta degrees
+// (06_llc: 91.7, 4 um more than the one-OD step holds). With the foot at distance rho, azimuth phi from the landing
+// circle's centre, the step line through the foot is radial at az + delta when
+//   sin(phi - az - delta) = -(r / rho) sin(delta)   ->   az = phi - delta + asin((r / rho) sin(delta)).
+// Sharp corners (no bend): delta = 0, the step is radial at the landing point itself.
+//
+// One function for the drawn return (appendZDragback) and for the height it lands at (its caller): the landing wrap
+// starts at THIS azimuth, so this is where its helix is read.
+double zDragbackLandingAzimuth(const ConductorPath& path, double landingRadius, double azD, double chainRaise,
+                               double destRaise, const std::string& label) {
+    const gp_Pnt foot = azPointC(0, -chainRaise, landingRadius, 0.0, azD);
+    const double dx = foot.X(), dz = foot.Z() + destRaise;   // foot relative to the landing circle's centre
+    const double rho = std::hypot(dx, dz);
+    if (!(rho > 0.0))
+        throw std::runtime_error("ConductorBuilder: the dragback " + label + " lands on its own circle's centre");
+    const double bend = (g_roundedLeadCorners && !path.isRectangular) ? dragbackBendOf(path.winding, path.parallel) : 0.0;
+    const double delta = bend / landingRadius;
+    const double sinArg = landingRadius / rho * std::sin(delta);
+    if (!(std::abs(sinArg) <= 1.0))
+        throw std::runtime_error("ConductorBuilder: the dragback " + label + " cannot land radially to its bend's end");
+    const double phi = std::atan2(-dz, dx);
+    return azD + std::remainder(phi - delta + std::asin(sinArg) - azD, kTwoPi);   // next to the slot
+}
+
 void appendZDragback(ConductorPath& path, const PlanePt& s, const PlanePt& n, double wireRadius,
                      double azD, const std::string& label, size_t ordinal,
                      const std::vector<WrapBump>& bumpsOut,
@@ -7934,31 +7967,10 @@ void appendZDragback(ConductorPath& path, const PlanePt& s, const PlanePt& n, do
     // dragback is one polyline from the source wrap's end to the destination turn's start, and
     // it stays one polyline.
     //
-    // ABT #2274 (Alf, 2026-11-14: "Radial step"; every corner a 90-degree bend): the ride change ends on the landing
-    // turn's circle -- centred one ride further out, (0, -destRaise) -- along THAT circle's radius through the descent's
-    // foot, not parallel to z. Parallel to z it met the landing wrap at 90 degrees plus the slot's azimuth off the
-    // plane (06_llc: 98.5 degrees, a bend needing 0.31 mm of a 0.54 mm step, which left the descent's own corner
-    // sharp). Along the radius both corners are square and the step is the ride difference projected on that radius.
-    // The landing turn starts where the step lands (*landingAz, its azimuth on that circle), a fraction of a degree
-    // from the slot.
+    // The ride change ends on the landing turn's circle, along that circle's radius through the descent's foot
+    // (zDragbackLandingAzimuth, above).
     const gp_Pnt foot = azPointC(0, -chainRaise, n.x, n.y, azD);
-    const double dx = foot.X(), dz = foot.Z() + destRaise;   // foot relative to the landing circle's centre
-    // The 90-degree bend onto the landing wrap ENDS on the wrap a bend radius R further on (wraps sweep towards +az),
-    // where the wrap has turned delta = R / r more: the step must be radial THERE, or the bend is 90 + delta degrees
-    // (06_llc: 91.7, 4 um more than the one-OD step holds). With the foot at distance rho, azimuth phi from the landing
-    // circle's centre, the step line through the foot is radial at az + delta when
-    //   sin(phi - az - delta) = -(r / rho) sin(delta)   ->   az = phi - delta + asin((r / rho) sin(delta)).
-    // Sharp corners (no bend): delta = 0, the step is radial at the landing point itself.
-    const double rho = std::hypot(dx, dz);
-    if (!(rho > 0.0))
-        throw std::runtime_error("ConductorBuilder: the dragback " + label + " lands on its own circle's centre");
-    const double bend = (g_roundedLeadCorners && !path.isRectangular) ? dragbackBendOf(path.winding, path.parallel) : 0.0;
-    const double delta = bend / n.x;
-    const double sinArg = n.x / rho * std::sin(delta);
-    if (!(std::abs(sinArg) <= 1.0))
-        throw std::runtime_error("ConductorBuilder: the dragback " + label + " cannot land radially to its bend's end");
-    const double phi = std::atan2(-dz, dx);
-    const double landAz = azD + std::remainder(phi - delta + std::asin(sinArg) - azD, kTwoPi);   // next to the slot
+    const double landAz = zDragbackLandingAzimuth(path, n.x, azD, chainRaise, destRaise, label);
     if (landingAz) *landingAz = landAz;
     std::vector<gp_Pnt> direct{
         pS,
@@ -19751,12 +19763,21 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     //
                     // NB: no push_back here -- every return in the window, this one included, is
                     // already in laidDragbacks from the pre-scan.
+                    //
+                    // The landing wrap starts where the return's radial step lands on its circle
+                    // (zDragbackLandingAzimuth), a fraction of a degree past the slot, so that is the azimuth its
+                    // helix is read at. Read at the slot instead, the wrap started that fraction of a degree of
+                    // climb low and stayed there for its whole revolution (sweep design transformer_ETD_LITZ:
+                    // 0.385 degrees, 1.107 um, on a wrap an entrance lead passes under with the 0.3 um MKF's level
+                    // row leaves it: 776 nm of enamel overlap, certified).
                     PlanePt nDest = nxt;
+                    const double landAz = zDragbackLandingAzimuth(path, nxt.x, zit->second,
+                                                                  tallestBumpColumn(bumpsForTurn(s.x)).first,
+                                                                  tallestBumpColumn(bumpsForTurn(nxt.x)).first, label);
                     if (i + 2 < nEmit) {
                         const PlanePt after = station(turns[i + 2]);
                         if (std::abs(after.x - nxt.x) <= wireRadius) {
-                            const double rem =
-                                std::remainder(zit->second - kPlaneAz, kTwoPi);
+                            const double rem = std::remainder(landAz - kPlaneAz, kTwoPi);
                             nDest.y = nxt.y + (after.y - nxt.y) * rem / kTwoPi;
                             landingAttach[i + 1] = nDest.y;
                         }
@@ -19782,9 +19803,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                             sSrc.y = s.y + (s.y - before.y) * rem / kTwoPi;
                         }
                     }
-                    double landAz = zit->second;
+                    double drawnLandAz = zit->second;
                     appendZDragback(path, sSrc, nDest, wireRadius, zit->second, label, i,
-                                    bumpsForTurn(s.x), bumpsForTurn(nxt.x), &landAz);
+                                    bumpsForTurn(s.x), bumpsForTurn(nxt.x), &drawnLandAz);
+                    if (drawnLandAz != landAz)
+                        throw std::runtime_error("ConductorBuilder: the return " + label + " is drawn landing at " +
+                                                 std::to_string(drawnLandAz) + " rad, but its landing height was read at " +
+                                                 std::to_string(landAz) + " rad");
                     // The landing turn starts where the radial step lands (ABT #2274), on its own circle.
                     crossAz[i + 1] = landAz;
                     continue;
@@ -21545,6 +21570,10 @@ smoothLinksOf(p, pi);
                 jn.toKind = p.prims[j].kind;
                 if (jn.fromKind == Primitive::ARC3) jn.fromArcRadius = p.prims[j - 1].arc.v0.Modulus();
                 if (jn.toKind == Primitive::ARC3) jn.toArcRadius = p.prims[j].arc.v0.Modulus();
+                {
+                    const gp_Pnt start = primEndpoints(p.prims[j]).first;
+                    jn.at = {start.X(), start.Y(), start.Z()};
+                }
                 jn.angle = junctionAngle(p.prims[j - 1], p.prims[j], p.wireRadius);
                 jn.verdict = junctionVerdict(jn.angle, jn.fromKind, jn.toKind, p.wireRadius);
                 pl.junctions.push_back(std::move(jn));
