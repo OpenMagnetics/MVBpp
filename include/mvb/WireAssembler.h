@@ -121,6 +121,12 @@ struct Spiral {
     // exactly the levelOut profile, compressed -- and for t in [easeIn, 1] the piece is level at
     // y1. 0 means no easing. Constant radius only, like levelOut.
     double easeIn = 0.0;
+    // ABT #2645: THE SAME FOLDED EASING INTO A RUN THAT GOES ON RISING. The share of (y1 - y0) the piece gains at a
+    // constant slope over its whole length; the rest is gained by the easing above. So the height is
+    // y0 + (y1 - y0) (easeTail t + (1 - easeTail) f(t)) with f the easeIn profile: for t in [0, easeIn] the slope falls
+    // linearly to the tail's slope, and from there the piece is a helix of that slope. 0 is the level run above. Read
+    // only where easeIn is set.
+    double easeTail = 0.0;
 };
 
 // THE SPIRAL'S PROFILE, ONE DEFINITION (ABT #1403). Every consumer that evaluates a SPIRAL reads
@@ -138,20 +144,24 @@ inline double spiralHeightFrac(const Spiral& sp, double t) {
     if (sp.levelOut) { const double a = 2.0 - sp.easeEndRate; return t * (a + (1.0 - a) * t); }
     if (sp.easeIn > 0.0) {
         const double e = sp.easeIn;
-        return t < e ? (2.0 / e) * (t - t * t / (2.0 * e)) : 1.0;
+        const double f = t < e ? (2.0 / e) * (t - t * t / (2.0 * e)) : 1.0;
+        return sp.easeTail == 0.0 ? f : sp.easeTail * t + (1.0 - sp.easeTail) * f;
     }
     return t;
 }
 inline double spiralHeightFracRate(const Spiral& sp, double t) {
     if (sp.blend) return 0.5 * std::numbers::pi * std::sin(std::numbers::pi * t);
     if (sp.levelOut) { const double a = 2.0 - sp.easeEndRate; return a + 2.0 * (1.0 - a) * t; }
-    if (sp.easeIn > 0.0) return t < sp.easeIn ? (2.0 / sp.easeIn) * (1.0 - t / sp.easeIn) : 0.0;
+    if (sp.easeIn > 0.0) {
+        const double f1 = t < sp.easeIn ? (2.0 / sp.easeIn) * (1.0 - t / sp.easeIn) : 0.0;
+        return sp.easeTail == 0.0 ? f1 : sp.easeTail + (1.0 - sp.easeTail) * f1;
+    }
     return 1.0;
 }
 inline double spiralHeightFracCurvature(const Spiral& sp, double t) {
     if (sp.blend) return 0.5 * std::numbers::pi * std::numbers::pi * std::cos(std::numbers::pi * t);
     if (sp.levelOut) return 2.0 * (sp.easeEndRate - 1.0);
-    if (sp.easeIn > 0.0) return t < sp.easeIn ? -2.0 / (sp.easeIn * sp.easeIn) : 0.0;
+    if (sp.easeIn > 0.0) return (1.0 - sp.easeTail) * (t < sp.easeIn ? -2.0 / (sp.easeIn * sp.easeIn) : 0.0);
     return 0.0;
 }
 struct Blend {

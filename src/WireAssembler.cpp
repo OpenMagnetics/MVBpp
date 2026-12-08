@@ -285,6 +285,19 @@ double primLength(const Primitive& p) {
                 if (dr != 0.0)
                     throw std::runtime_error("primLength: '" + p.label + "' is an eased climb on a "
                                              "varying radius, which has no construction");
+                if (sp.easeTail != 0.0) {
+                    // ABT #2645: the tail goes on rising. Per unit t the height's rate runs linearly from
+                    // Y0 = dy (tail + 2 (1 - tail) / e) to Y1 = dy tail over [0, e], then stays Y1; the azimuthal rate is
+                    // C = daz r0 throughout. With F(Y) = Y/2 sqrt(Y^2 + C^2) + C^2/2 asinh(Y / C), the easing is
+                    // e (F(Y0) - F(Y1)) / (Y0 - Y1) long and the tail (1 - e) sqrt(Y1^2 + C^2).
+                    const double C1 = daz * sp.r0;
+                    if (!(C1 > 0.0))
+                        throw std::runtime_error("primLength: '" + p.label + "' is an eased climb of no sweep");
+                    const double Y1 = dy * sp.easeTail, Y0 = Y1 + 2.0 * dy * (1.0 - sp.easeTail) / sp.easeIn;
+                    const auto F = [&](double Y) { return 0.5 * Y * std::sqrt(Y * Y + C1 * C1) + 0.5 * C1 * C1 * std::asinh(Y / C1); };
+                    const double easing = Y0 == Y1 ? sp.easeIn * std::sqrt(Y0 * Y0 + C1 * C1) : sp.easeIn * (F(Y0) - F(Y1)) / (Y0 - Y1);
+                    return easing + (1.0 - sp.easeIn) * std::sqrt(Y1 * Y1 + C1 * C1);
+                }
                 const double B = 2.0 * std::abs(dy), C = sp.easeIn * daz * sp.r0;
                 const double ease = B == 0.0 ? C : C == 0.0 ? 0.5 * B
                                   : 0.5 * std::sqrt(B * B + C * C) + C * C / (2.0 * B) * std::asinh(B / C);
@@ -801,9 +814,14 @@ TopoDS_Edge primEdge(const Primitive& pr, double wireRadius, double overA, doubl
                 const double sgn = (dAz >= 0.0) ? 1.0 : -1.0;
                 const double dvdu = (std::abs(dAz) > 1e-12) ? v1 / dAz : 0.0;
                 // An eased climb leaves at twice the mean slope and arrives level (ABT #1403).
+                // (ABT #2645: a folded easing whose tail goes on rising, Spiral::easeTail, leaves at the tail's slope
+                // plus the easing's and arrives at the tail's.)
                 const double dvduA = sp.levelOut ? (2.0 - sp.easeEndRate) * dvdu
-                                   : sp.easeIn > 0.0 ? 2.0 * dvdu / sp.easeIn : dvdu;
-                const double dvduB = sp.levelOut ? sp.easeEndRate * dvdu : sp.easeIn > 0.0 ? 0.0 : dvdu;
+                                   : sp.easeIn > 0.0 ? (sp.easeTail == 0.0 ? 2.0 * dvdu / sp.easeIn
+                                                                           : (sp.easeTail + 2.0 * (1.0 - sp.easeTail) / sp.easeIn) * dvdu)
+                                   : dvdu;
+                const double dvduB = sp.levelOut ? sp.easeEndRate * dvdu
+                                   : sp.easeIn > 0.0 ? (sp.easeTail == 0.0 ? 0.0 : sp.easeTail * dvdu) : dvdu;
                 const double dsduA = std::sqrt(sp.r0 * sp.r0 + dvduA * dvduA);
                 const double dsduB = std::sqrt(sp.r1 * sp.r1 + dvduB * dvduB);
                 const double az0e =
@@ -820,10 +838,15 @@ TopoDS_Edge primEdge(const Primitive& pr, double wireRadius, double overA, doubl
                         throw std::runtime_error(
                             "primEdge: '" + pr.label + "' is an eased climb on a varying radius, "
                             "which has no construction");
+                    // ABT #2645: with a tail that goes on rising (Spiral::easeTail) the height is that level profile
+                    // times (1 - tail) plus tail * t. Azimuth is linear in the curve's parameter, so the linear part
+                    // adds tail * dy times each pole's own parameter (its Greville abscissa: 0, e/2, e, (1 + e)/2, 1),
+                    // and the curve stays this same degree-2 spline, exact.
                     const double e0 = sp.easeIn;
-                    const gp_Pnt2d q0(sp.az0, v0), q1(sp.az0 + 0.5 * e0 * dAz, v0 + dy),
-                        q2(sp.az0 + e0 * dAz, v0 + dy), q4(sp.az1, v0 + dy);
-                    const gp_Pnt2d q3(0.5 * (q2.X() + q4.X()), v0 + dy);
+                    const double held = sp.easeTail == 0.0 ? dy : (1.0 - sp.easeTail) * dy, lin = sp.easeTail * dy;
+                    const gp_Pnt2d q0(sp.az0, v0), q1(sp.az0 + 0.5 * e0 * dAz, v0 + held + lin * 0.5 * e0),
+                        q2(sp.az0 + e0 * dAz, v0 + held + lin * e0), q4(sp.az1, v0 + dy);
+                    const gp_Pnt2d q3(0.5 * (q2.X() + q4.X()), v0 + held + lin * 0.5 * (1.0 + e0));
                     TColgp_Array1OfPnt2d poles(1, 5);
                     poles.SetValue(1, q0); poles.SetValue(2, q1); poles.SetValue(3, q2);
                     poles.SetValue(4, q3); poles.SetValue(5, q4);
@@ -840,7 +863,7 @@ TopoDS_Edge primEdge(const Primitive& pr, double wireRadius, double overA, doubl
                                                       q0).Value(), 1e-12))
                             return TopoDS_Edge();
                         if (az1e != sp.az1 &&
-                            !cc.Add(GCE2d_MakeSegment(q4, gp_Pnt2d(az1e, v0 + dy)).Value(), 1e-12))
+                            !cc.Add(GCE2d_MakeSegment(q4, gp_Pnt2d(az1e, v0 + dy + (az1e - sp.az1) * dvduB)).Value(), 1e-12))
                             return TopoDS_Edge();
                         pc = cc.BSplineCurve();
                     }
@@ -3209,10 +3232,10 @@ TopoDS_Shape assembleWire(const std::vector<const Primitive*>& ptrs, double wire
     std::vector<size_t> orig;
     for (size_t k = 0; k < ptrs.size(); ++k) {
         const Primitive& L = *ptrs[k];
-        // (An easing between two helices, easeEndRate != 0, has no level run to fold into: it is made one wire
-        // diameter long where it is drawn, ABT #2450.)
-        const bool shortEase = L.kind == Primitive::SPIRAL && L.spiral.levelOut && L.spiral.easeEndRate == 0.0 &&
-                               !L.spiral.blend && primLength(L) < chord;
+        // (An easing between two helices, easeEndRate != 0, is made one wire diameter long where easeHelixKink draws
+        // it, ABT #2450, and is never this short. The one a wrap puts where its wire leaves the plane for its return's
+        // lane, ABT #2645, is as short as the level one and folds into the helix after it the same way.)
+        const bool shortEase = L.kind == Primitive::SPIRAL && L.spiral.levelOut && !L.spiral.blend && primLength(L) < chord;
         if (!shortEase) {
             use.push_back(ptrs[k]);
             orig.push_back(k);
@@ -3225,7 +3248,46 @@ TopoDS_Shape assembleWire(const std::vector<const Primitive*>& ptrs, double wire
             const Primitive& A = *ptrs[k + 1];
             const Spiral& sp = L.spiral;
             const auto le = primEndpoints(L);
-            if (A.kind != Primitive::ARC3) why = "the piece after it is not a level arc";
+            if (sp.easeEndRate != 0.0) {
+                // ABT #2645: the easing arrives at a slope, and the piece after it is the helix of that slope on the same
+                // cylinder: one spiral, the easing then that helix (Spiral::easeIn with easeTail).
+                const Spiral& h = A.spiral;
+                const double spanL = sp.az1 - sp.az0, spanA = h.az1 - h.az0;
+                if (A.kind != Primitive::SPIRAL || h.blend || h.levelOut || h.easeIn > 0.0) why = "the piece after it is not a helix";
+                else if (std::abs(h.cx - sp.cx) > 1e-12 || std::abs(h.cz - sp.cz) > 1e-12 || std::abs(h.r0 - sp.r1) > 1e-12 * sp.r1 ||
+                         std::abs(h.r1 - h.r0) > 1e-12 * sp.r1)
+                    why = "the helix after it is not on the easing's own cylinder";
+                else if (primEndpoints(A).first.Distance(le.second) > 1e-12)
+                    why = "the helix after it does not start where the easing ends";
+                else if (!(spanL * spanA > 0.0))
+                    why = "the helix after it runs backwards over the easing";
+                else {
+                    const double kEnd = sp.easeEndRate * (sp.y1 - sp.y0) / spanL, kTail = (h.y1 - h.y0) / spanA;
+                    const double rise = h.y1 - sp.y0;
+                    if (std::abs(kEnd - kTail) > 1e-9 * std::max(std::abs(kEnd), std::abs(kTail)) + 1e-15)
+                        why = "the helix after it does not go on at the slope the easing arrives with";
+                    else if (rise == 0.0)
+                        why = "the easing and the helix after it cancel";
+                    else {
+                        M = A;
+                        M.spiral = sp;
+                        M.spiral.levelOut = false;
+                        M.spiral.easeEndRate = 0.0;
+                        M.spiral.az1 = h.az1;
+                        M.spiral.y1 = h.y1;
+                        M.spiral.easeIn = spanL / (M.spiral.az1 - sp.az0);
+                        M.spiral.easeTail = kTail * (M.spiral.az1 - sp.az0) / rise;
+                        const double lenIn = primLength(L) + primLength(A);
+                        if (!(M.spiral.easeIn > 0.0 && M.spiral.easeIn < 1.0))
+                            why = "the helix runs backwards over the easing";
+                        else if (primEndpoints(M).second.Distance(primEndpoints(A).second) > 1e-9)
+                            why = "the folded piece would not end where the helix does";
+                        else if (std::abs(primLength(M) - lenIn) > 1e-12 + 1e-9 * lenIn)
+                            why = "the folded piece's length is not the two pieces' sum";
+                    }
+                }
+            }
+            else if (A.kind != Primitive::ARC3) why = "the piece after it is not a level arc";
             else if (std::abs(std::abs(A.arc.axis.Y()) - 1.0) > 1e-12)
                 why = "the arc after it is not about the vertical axis";
             else if (A.arc.c.Distance(gp_Pnt(sp.cx, sp.y1, sp.cz)) > 1e-12 ||

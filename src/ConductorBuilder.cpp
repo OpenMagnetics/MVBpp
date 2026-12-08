@@ -6011,7 +6011,10 @@ double tallestRealStack(const std::vector<StackedReturn>& rs) {
 void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart, double r1,
                        double y1, double azEnd, const std::vector<WrapBump>& bumps,
                        double wireRadius, const std::string& label, size_t ordinal,
-                       bool isConnection, bool levelOut = false) {
+                       bool isConnection, bool levelOut = false,
+                       // ABT #2645: the slope an eased piece ARRIVES with, in units of its mean slope
+                       // (Spiral::easeEndRate); 0 is the climb easing into level. Read only with levelOut.
+                       double easeEndRate = 0.0) {
     // ABT #1403: an EASED climb (Spiral::levelOut) is a short piece at the end of a wrap's travel.
     // It must be emitted as ONE spiral -- the head/level/tail split below would cut its quadratic
     // profile into pieces that no longer start at the climb's slope -- and it only exists where
@@ -6048,6 +6051,7 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
             pr.spiral = {0, cz, ra, ya, a0, rb, yb, a1};
             pr.spiral.blend = blend;
             pr.spiral.levelOut = levelOut;
+            if (levelOut) pr.spiral.easeEndRate = easeEndRate;
         }
         pr.label = label + suffix;
         pr.turnOrdinal = ordinal;
@@ -6396,7 +6400,12 @@ void appendRoundWrap(ConductorPath& path, const PlanePt& s, const PlanePt& n,
                      // ABT #1403: the bend radius MKF planned for THIS wire (its terminal routes'
                      // plannedBendRadius, Coil::lead_bend_radius), which the climb-to-level easing
                      // bends at. NaN: none known -- an easing that is needed then throws.
-                     double wireBendRadius = std::numeric_limits<double>::quiet_NaN()) {
+                     double wireBendRadius = std::numeric_limits<double>::quiet_NaN(),
+                     // ABT #2645 (Alf, 2026-12-08, "Rise only as forced"): the height the wire gains between
+                     // climbEndAz and the end of its sweep, travelling in a straight line (uniform in azimuth):
+                     // MKF's ConnectionRoute::laneClimb of the return this wrap feeds. 0: it travels level, as
+                     // #1366 describes. Read only where climbEndAz is given.
+                     double climbAfter = 0.0) {
     // U (SERPENTINE) LAYER LINK -- Alf, 2026-08-07, 14_dab; descent form Alf, 2026-08-08 (ABT
     // #608 final form). Layers wound in U (this one bottom to top, the next top to bottom)
     // connect DIFFERENTLY from a dragback, and differently from a cone: the wire leaves the
@@ -6563,8 +6572,13 @@ void appendRoundWrap(ConductorPath& path, const PlanePt& s, const PlanePt& n,
     // is the END of the travel, not a point the helix passes through on its way further up.
     // NaN keeps the whole sweep as the climb (the caller has nothing to say about it).
     const double climbSpan = std::isnan(climbEndAz) ? sweepSpan : (climbEndAz - azS);
+    // ABT #2645: past climbEndAz the wire gains `climbAfter` by the end of the sweep, at one slope.
+    if (climbAfter != 0.0 && (std::isnan(climbEndAz) || !(azE + kTwoPi > climbEndAz)))
+        throw std::logic_error("ConductorBuilder: '" + label + "' is given a climb past its station but no azimuth past which to gain it");
+    const double slopeAfter = climbAfter != 0.0 ? climbAfter / (azE + kTwoPi - climbEndAz) : 0.0;
     auto heightAtAz = [&](double az) {
         if (!(climbSpan > 0.0)) return yEnd;
+        if (climbAfter != 0.0 && az > climbEndAz) return yEnd + slopeAfter * (az - climbEndAz);
         // min(1) is the travel being COMPLETE, not a clamp on a height: the ratio is the share
         // of the climb already spent, and a share cannot exceed the whole.
         return s.y + (yEnd - s.y) * std::min(1.0, (az - azS) / climbSpan);
@@ -6726,7 +6740,9 @@ void appendRoundWrap(ConductorPath& path, const PlanePt& s, const PlanePt& n,
     // value of its own. (The buildability floor alone, 1.05 r, left the inner fibre of the bend
     // about a micrometre long -- a near-horn sweep.)
     const double climbSlope = (climbEnd > azS) ? (heightAtAz(climbEnd) - s.y) / (climbEnd - azS) : 0.0;
-    const bool easeClimb = climbEnd > azFrom && climbEnd < azTo && std::abs(climbSlope) > 1e-12;
+    // ABT #2645: ... or into the wire's straight travel to its return's lane (slopeAfter), bent the same way: the slope
+    // turns by |climbSlope - slopeAfter| over the easing. Where the two slopes are one, there is nothing to ease.
+    const bool easeClimb = climbEnd > azFrom && climbEnd < azTo && std::abs(climbSlope - slopeAfter) > 1e-12;
     if (easeClimb) {
         if (std::abs(n.x - s.x) >= 1e-12)
             throw std::runtime_error(
@@ -6739,7 +6755,7 @@ void appendRoundWrap(ConductorPath& path, const PlanePt& s, const PlanePt& n,
                                      "level, and MKF planned no bend radius for this wire (its "
                                      "terminal routes carry no plannedBendRadius)");
         const double bendR = wireBendRadius;
-        const double a = bendR * std::abs(climbSlope) / (2.0 * rCe * rCe);
+        const double a = bendR * std::abs(climbSlope - slopeAfter) / (2.0 * rCe * rCe);
         if (!(climbEnd - a > azFrom) || !(climbEnd + a < azTo)) {
             std::ostringstream m;
             m.precision(9);
@@ -6753,12 +6769,34 @@ void appendRoundWrap(ConductorPath& path, const PlanePt& s, const PlanePt& n,
         appendBumpedSweep(path, radiusAtAz(azFrom), heightAtAz(azFrom), azFrom,
                           radiusAtAz(climbEnd - a), heightAtAz(climbEnd - a), climbEnd - a, bumps,
                           wireRadius, label, ordinal, /*isConnection=*/false);
-        appendBumpedSweep(path, radiusAtAz(climbEnd - a), heightAtAz(climbEnd - a), climbEnd - a,
-                          radiusAtAz(climbEnd + a), yE, climbEnd + a, bumps, wireRadius, label,
-                          ordinal, /*isConnection=*/false, /*levelOut=*/true);
-        appendBumpedSweep(path, radiusAtAz(climbEnd + a), yE, climbEnd + a, radiusAtAz(azTo),
-                          heightAtAz(azTo), azTo, bumps, wireRadius, label, ordinal,
-                          /*isConnection=*/false);
+        if (slopeAfter == 0.0) {
+            appendBumpedSweep(path, radiusAtAz(climbEnd - a), heightAtAz(climbEnd - a), climbEnd - a,
+                              radiusAtAz(climbEnd + a), yE, climbEnd + a, bumps, wireRadius, label,
+                              ordinal, /*isConnection=*/false, /*levelOut=*/true);
+            appendBumpedSweep(path, radiusAtAz(climbEnd + a), yE, climbEnd + a, radiusAtAz(azTo),
+                              heightAtAz(azTo), azTo, bumps, wireRadius, label, ordinal,
+                              /*isConnection=*/false);
+        } else {
+            // ABT #2645: from the climb's slope to the travel's over [climbEnd - a, climbEnd + a]: the piece gains
+            // (climbSlope + slopeAfter) a, exactly what the two straight slopes gain over their halves, so it starts on
+            // the helix and ends on the travel's line, tangent to both. Its arriving slope in units of its mean:
+            // 2 slopeAfter / (climbSlope + slopeAfter) (the two slopes have one sign: MKF's climb is signed like the
+            // layer's advance and never exceeds it).
+            if (!(climbSlope * slopeAfter > 0.0) || !(std::abs(slopeAfter) <= std::abs(climbSlope) * (1.0 + 1e-9))) {
+                std::ostringstream m;
+                m.precision(9);
+                m << "ConductorBuilder: '" << label << "' climbs " << climbSlope * kPi / 180.0 * 1e6 << " um/deg to its station and MKF "
+                  << "has it gain " << slopeAfter * kPi / 180.0 * 1e6 << " um/deg on its way to its return's lane: more than its layer "
+                  << "climbs, or the other way";
+                throw std::runtime_error(m.str());
+            }
+            const double yA = heightAtAz(climbEnd - a), yB = heightAtAz(climbEnd + a);
+            appendBumpedSweep(path, radiusAtAz(climbEnd - a), yA, climbEnd - a, radiusAtAz(climbEnd + a), yB, climbEnd + a,
+                              bumps, wireRadius, label, ordinal, /*isConnection=*/false, /*levelOut=*/true,
+                              /*easeEndRate=*/2.0 * slopeAfter / (climbSlope + slopeAfter));
+            appendBumpedSweep(path, radiusAtAz(climbEnd + a), yB, climbEnd + a, radiusAtAz(azTo), heightAtAz(azTo), azTo,
+                              bumps, wireRadius, label, ordinal, /*isConnection=*/false);
+        }
     } else if (climbEnd > azFrom && climbEnd < azTo) {
         appendBumpedSweep(path, radiusAtAz(azFrom), heightAtAz(azFrom), azFrom,
                           radiusAtAz(climbEnd), heightAtAz(climbEnd), climbEnd, bumps,
@@ -6854,7 +6892,7 @@ static std::string primChainKey(const std::vector<Primitive>& chain) {
         pnt(pr.seg.a); pnt(pr.seg.b);
         pnt(pr.arc.c); xyz(pr.arc.axis); xyz(pr.arc.v0); num(pr.arc.sweep);
         const auto& s = pr.spiral;
-        for (double v : {s.cx, s.cz, s.r0, s.y0, s.az0, s.r1, s.y1, s.az1, s.easeIn, s.easeEndRate}) num(v);
+        for (double v : {s.cx, s.cz, s.r0, s.y0, s.az0, s.r1, s.y1, s.az1, s.easeIn, s.easeEndRate, s.easeTail}) num(v);
         pnt(pr.blendc.a); pnt(pr.blendc.b); xyz(pr.blendc.u);
         k += static_cast<char>(pr.arc.exactRound | s.blend << 1 | s.levelOut << 2 | pr.isLead << 3 |
                                pr.isConnection << 4 | pr.terminalFillet << 5);
@@ -10874,6 +10912,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             case OpenMagnetics::LeadFindingKind::LANES_DO_NOT_FIT: return "a lead does not fit its lane (copper into a lead or out of the window)";
             case OpenMagnetics::LeadFindingKind::LEVEL_ROW_CLASH: return "the level lead row meets other copper";
             case OpenMagnetics::LeadFindingKind::NO_CONSISTENT_RAMP: return "no ramp is consistent with the lead's lane and no standoff moves it";
+            case OpenMagnetics::LeadFindingKind::LANE_TRAVEL_NO_ROOM: return "a return's wire is forced into the end of its section on its way to its lane";
             case OpenMagnetics::LeadFindingKind::ROUTE_NOT_MODELLED: return nullptr;
         }
         throw std::logic_error("ConductorBuilder: MKF reports a lead finding of kind " + std::to_string(static_cast<int>(kind)) +
@@ -10900,6 +10939,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         double step = 0.0;      // the level's ConnectionRideLevel::height [m]
         double rise = 0.0;      // the level's ConnectionRideLevel::rise [m]
         double levelRadius = 0.0;   // the level's ConnectionRideLevel::radius [m]
+        // ABT #2645 (Alf, 2026-12-08, "Rise only as forced"): how the wire reaches the lane from its layer's closing
+        // station (ConnectionRoute::laneApproach) and the height it gains on the way (ConnectionRoute::laneClimb [m]).
+        OpenMagnetics::LaneApproach approach = OpenMagnetics::LaneApproach::LEVEL;
+        double climb = 0.0;
     };
     std::map<std::pair<std::string, std::string>, MkfReturnPlacement> mkfReturnPlacementOf;
     for (const auto& route : connectionLayout.routes) {
@@ -10912,8 +10955,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             throw std::runtime_error("ConductorBuilder: MKF placed the return '" + route.fromTurn + "' -> '" +
                                      route.toTurn + "' but laid no ride level at its lane radius " +
                                      std::to_string(laneRadius) + " m");
+        if (!route.laneApproach || !route.laneClimb)
+            throw std::runtime_error("ConductorBuilder: MKF placed the return '" + route.fromTurn + "' -> '" +
+                                     route.toTurn + "' but does not say how its wire reaches the lane "
+                                     "(ConnectionRoute::laneApproach / laneClimb)");
         mkfReturnPlacementOf[{route.fromTurn, route.toTurn}] = {route.side, *route.laneAzimuth, level->height,
-                                                               level->rise, level->radius};
+                                                               level->rise, level->radius, *route.laneApproach,
+                                                               *route.laneClimb};
     }
     auto mkfReturnPlacement = [&](const std::string& fromTurn,
                                   const std::string& toTurn) -> const MkfReturnPlacement& {
@@ -18763,6 +18811,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // must ride over. The pre-scan mirrors this detection exactly; a transition it did not
         // see is a code drift, not a layout condition, so it throws.
         std::map<size_t, double> zDragbackAzimuth;
+        // ABT #2645 (Alf, 2026-12-08, "Rise only as forced"): by the same key, the height MKF has the wire gain from the
+        // closing station to that lane (ConnectionRoute::laneClimb; 0 where it travels level).
+        std::map<size_t, double> zDragbackClimb;
         std::vector<PlanePt> stationsE;
         for (const MAS::Turn* t : turns) stationsE.push_back(station(t));
         const auto bandsE = computePitchBands(stationsE, wireRadius);
@@ -18787,6 +18838,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                         "drift between the pre-scan and the emission loop)");
                 }
                 zDragbackAzimuth[i] = it->second;
+                const auto& place = mkfReturnPlacement(turns[i]->get_name(), turns[i + 1]->get_name());
+                if ((place.approach == OpenMagnetics::LaneApproach::LEVEL) != (place.climb == 0.0 && place.azimuth > 0.0))
+                    throw std::runtime_error("ConductorBuilder: MKF's lane approach of the return '" + turns[i]->get_name() + "' -> '" +
+                                             turns[i + 1]->get_name() + "' and the height it has the wire gain (" +
+                                             std::to_string(place.climb) + " m) disagree");
+                zDragbackClimb[i] = place.climb;
             }
         }
         // Dragbacks (azimuth + the radius their axial run occupies) come from the WINDOW-WIDE
@@ -19351,8 +19408,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // travel ENDS, the azimuth beyond it is travelled level (see appendRoundWrap's
                 // heightAtAz), and lifting it there is what put 13.3 um of 06_llc's Primary
                 // inside the bobbin flange, which MKF packs with zero margin by construction.
-                endY = nw.y + (nw.y - sw.y) *
-                                  std::min(0.0, crossAz[i + 1] - crossAz[i]) / kTwoPi;
+                //
+                // ABT #2645 (Alf, 2026-12-08: "Rise only as forced"): from its station the wire of a return travels in a
+                // straight line to its lane and gains MKF's ConnectionRoute::laneClimb on the way: only what the copper
+                // wound under it forces (travelling level, a tightly packed layer's next turn met it from below: the
+                // sweep design transformer_EER_LITZ, 4.0 um of enamel overlap). That travel is the wrap's last piece
+                // (appendRoundWrap's climbAfter); the height here stays the station's.
+                endY = nw.y + (nw.y - sw.y) * std::min(0.0, crossAz[i + 1] - crossAz[i]) / kTwoPi;
             }
             return endY;
         };
@@ -19819,9 +19881,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                             // station, and the dragback starts from the station. The two
                             // formulas describe the SAME point -- the feeding wrap's end -- so
                             // they are capped the same way or the chain opens a gap there.
-                            const double rem = std::min(
-                                0.0, std::remainder(crossAz[i] - kPlaneAz, kTwoPi));
-                            sSrc.y = s.y + (s.y - before.y) * rem / kTwoPi;
+                            // ABT #2645: ... and past the plane both gain what MKF has the wire gain on its way to
+                            // the lane (ConnectionRoute::laneClimb; see the wrap's climbAfter).
+                            const double off = std::remainder(crossAz[i] - kPlaneAz, kTwoPi);
+                            sSrc.y = s.y + (s.y - before.y) * std::min(0.0, off) / kTwoPi + (off > 0.0 ? zDragbackClimb.at(i) : 0.0);
                         }
                     }
                     double drawnLandAz = zit->second;
@@ -19914,6 +19977,27 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                         throw std::runtime_error(m.str());
                     }
                 }
+                // ABT #2645: THE WIRE'S TRAVEL FROM ITS STATION TO ITS RETURN'S LANE. MKF states the height it gains on the
+                // way (ConnectionRoute::laneClimb, from the closing station on the connection plane to the lane); it is
+                // drawn where the wrap reaches its station at the plane and its lane lies that many degrees further on,
+                // which is checked, because a number applied to another stretch of wire would be a different drawing.
+                const double climbEndOfWrap = wrapClimbEndAz(i, sWrap.y, endY);
+                double laneClimbOfWrap = 0.0;
+                if (zDragbackAzimuth.count(i + 1) && zDragbackClimb.at(i + 1) != 0.0) {
+                    const auto& place = mkfReturnPlacement(turns[i + 1]->get_name(), turns[i + 2]->get_name());
+                    const double laneSpan = crossAz[i + 1] + kTwoPi - climbEndOfWrap;
+                    if (roundRowEnd || (i == 0 && rowStartRoute) || std::isnan(climbEndOfWrap) || std::abs(endY - nxt.y) > 1e-12 ||
+                        std::abs(laneSpan - place.azimuth) > 1e-9) {
+                        std::ostringstream m;
+                        m.precision(12);
+                        m << "ConductorBuilder: MKF has the wire of '" << turns[i + 1]->get_name() << "' gain " << zDragbackClimb.at(i + 1)
+                          << " m from its closing station to its return's lane, " << place.azimuth * 180.0 / kPi
+                          << " deg past the connection plane, but the wrap arriving there is drawn to " << endY << " m (station "
+                          << nxt.y << " m) with " << laneSpan * 180.0 / kPi << " deg left to its lane";
+                        throw std::runtime_error(m.str());
+                    }
+                    laneClimbOfWrap = zDragbackClimb.at(i + 1);
+                }
                 const size_t primsBeforeRoundWrap = path.prims.size();
                 appendRoundWrap(path, sWrap, nxt, wireRadius, label, i, bumpsForTurn(s.x),
                                 crossAz[i], crossAz[i + 1], bumpsForTurn(nxt.x), ct.parallels,
@@ -19928,10 +20012,11 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                 // ABT #1366: where this wrap's climb ends -- from the height it
                                 // really starts at (sWrap), at MKF's own grid advance.
                                 // ABT #2274 (decision 2): a row end / row start climbs uniformly over the whole sweep.
-                                (roundRowEnd || (i == 0 && rowStartRoute)) ? crossAz[i + 1] + kTwoPi
-                                                                            : wrapClimbEndAz(i, sWrap.y, endY),
+                                (roundRowEnd || (i == 0 && rowStartRoute)) ? crossAz[i + 1] + kTwoPi : climbEndOfWrap,
                                 // ABT #1403: the bend MKF planned for this wire.
-                                plannedWireBendRadius(ct.winding, ct.parallel));
+                                plannedWireBendRadius(ct.winding, ct.parallel),
+                                // ABT #2645: what the wire gains from its station to its return's lane (MKF's laneClimb).
+                                laneClimbOfWrap);
                 // ABT #2450: two consecutive wraps that meet as helices of different pitch on one cylinder are eased
                 // into each other. The wrap MKF re-slopes (a row end's last wrap, the wrap after a row start's first)
                 // must be, and says why if it is not; every other wrap-to-wrap joint is eased where it is such a pair

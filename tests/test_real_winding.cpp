@@ -492,6 +492,28 @@ TEST_CASE("Real winding: MKF's refusal to lay out a winding is a typed refusal, 
     REQUIRE_NOTHROW(mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/false));
 }
 
+// ABT #2645 (P5 batch 3, the adviser sweep). An EER 28/14/11 transformer whose
+// Primary is two litz parallels wound side by side, tightly packed (2.46 um of spread between pairs). At the end of a
+// layer the upper parallel's return lies on the connection plane and the lower one's 3.8 degrees past it. Travelling
+// those degrees level (the rule since ABT #1366), the lower parallel met the upper one's last turn, which climbs
+// 2.61 um per degree right under it: 4.0 um of enamel overlap, certified, the drawing refused. MKF now has the lower
+// wire rise on its way to its lane as far as that turn forces it and MVB++ draws that (see [climbtolane]; Alf,
+// 2026-12-08, "Rise only as forced"). The fixture is the adviser's design, unchanged (approved as a fixture by Alf,
+// 2026-12-07).
+TEST_CASE("Real winding: side-by-side parallels clear each other where they leave a tightly packed layer (EER 28, two litz parallels)",
+          "[realwinding][climbtolane][abt2645]") {
+    auto magneticJson = loadFixture("sweep_transformer_eer_litz_climb_to_lane.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.findings().empty());
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent
@@ -3075,6 +3097,98 @@ TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -
     REQUIRE(landings >= 15);
     // ... and they do start off the plane, or reading the helix at the lane and at the start would be the same thing.
     CHECK(widestOffLane > 1e-3);
+    CHECK(worst < 1e-9);
+}
+
+// ABT #2645 (Alf, 2026-12-08: "Rise only as forced"; sweep design transformer_EER_LITZ, corpus design
+// flyback_transformer_complete). A return's lane may lie a few degrees past the connection plane, where its layer's last
+// wrap reaches its closing station. Travelling those degrees level (ABT #1366), a wire on a tightly packed layer was met
+// from below by the next turn (EER: 4.0 um of enamel overlap); keeping the layer's whole climb it stayed in contact with
+// the bend of the sibling that left above it (the flyback: 1 to 9 nm inside it). MKF states per return the height the
+// wire gains on the way (ConnectionRoute::laneClimb: only what the copper under it forces) and MVB++ draws a straight
+// travel from the station to that height at the lane.
+TEST_CASE("Real winding: a wire travels from its station to its return's lane gaining what MKF states -- 06_llc "
+          "(ABT #2645)",
+          "[realwinding][climbtolane][abt2645]") {
+    std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    auto magneticJson = j.contains("magnetic") ? j.at("magnetic") : j;
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    const auto paths = builder.buildRealWindingPaths(enriched);
+    REQUIRE_FALSE(paths.empty());
+    auto coil = enriched.get_coil();
+    REQUIRE(coil.get_turns_description());
+    const auto turns = coil.get_turns_description().value();
+    std::map<std::string, size_t> turnByName;
+    for (size_t t = 0; t < turns.size(); ++t) turnByName[turns[t].get_name()] = t;
+    const auto layout = coil.get_connection_layout();
+    const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    const double pi = std::numbers::pi;
+    size_t offPlane = 0, climbing = 0, level = 0, pastThePlane = 0;
+    double worst = 0.0;
+    std::ostringstream table;
+    table.precision(9);
+    for (const auto& route : layout.routes) {
+        if (route.kind != OpenMagnetics::ConnectionKind::Z_DRAGBACK || !route.laneAzimuth) continue;
+        REQUIRE(route.laneApproach.has_value());
+        REQUIRE(route.laneClimb.has_value());
+        if (!(route.laneAzimuth.value() > 0)) continue;
+        ++offPlane;
+        const bool climbs = route.laneApproach.value() == OpenMagnetics::LaneApproach::CLIMBING;
+        (climbs ? climbing : level) += 1;
+        // The closing station the return leaves and the turn that station closes.
+        const auto closingIt = turnByName.find(route.fromTurn);
+        REQUIRE(closingIt != turnByName.end());
+        REQUIRE(closingIt->second > 0);
+        const auto& closing = turns[closingIt->second];
+        size_t closed = closingIt->second;
+        do {
+            --closed;
+        } while (closed > 0 && (turns[closed].get_winding() != closing.get_winding() || turns[closed].get_parallel() != closing.get_parallel()));
+        REQUIRE(turns[closed].get_winding() == closing.get_winding());
+        REQUIRE(turns[closed].get_parallel() == closing.get_parallel());
+        REQUIRE(std::abs(turns[closed].get_coordinates().at(0) - closing.get_coordinates().at(0)) < 1e-9);
+        const double radius = closing.get_coordinates().at(0);
+        const double station = closing.get_coordinates().at(1);
+        const double advance = station - turns[closed].get_coordinates().at(1);
+        // Every point where a piece of the layer's last wrap that lies ON the layer (a spiral: the helix, its easing, its
+        // travel to the lane) hands over to the next piece, past the connection plane (before it the wire is on its
+        // layer's helix whatever MKF says): on the straight line from the closing station to that station's height plus
+        // MKF's laneClimb at the lane. The azimuth is read from x alone (a wrap riding over a return is moved along z,
+        // not x).
+        const std::string conductor = route.winding + " parallel " + std::to_string(route.parallel);
+        const std::string wrapLabel = "wrap '" + turns[closed].get_name() + "' -> '" + closing.get_name() + "'";
+        bool found = false;
+        for (const auto& path : paths) {
+            if (path.name != conductor) continue;
+            for (const auto& joint : path.junctions) {
+                if (joint.fromLabel.rfind(wrapLabel, 0) != 0 || ofDragback(joint.fromLabel)) continue;
+                if (joint.fromKind != mvb::Primitive::SPIRAL) continue;   // the wrap's bend off its layer is not on the layer
+                if (!(joint.at[2] < 0.0) || !(std::abs(joint.at[0]) < radius)) continue;   // on the connection face
+                const double past = std::acos(joint.at[0] / radius) - pi / 2;   // of the plane, along the wrap
+                if (!(past > 1e-9)) continue;
+                const double expected = station + route.laneClimb.value() * std::min(1.0, past / route.laneAzimuth.value());
+                found = true;
+                ++pastThePlane;
+                worst = std::max(worst, std::abs(joint.at[1] - expected));
+                table << "\n  " << conductor << " '" << wrapLabel << "' " << (climbs ? "CLIMBING" : "LEVEL") << ", lane "
+                      << route.laneAzimuth.value() * 180 / pi << " deg: '" << joint.fromLabel << "' ends " << past * 180 / pi
+                      << " deg past the plane at " << joint.at[1] * 1e3 << " mm, expected " << expected * 1e3 << " mm ("
+                      << (joint.at[1] - expected) * 1e9 << " nm); MKF's climb to the lane " << route.laneClimb.value() * 1e6 << " um";
+            }
+        }
+        INFO("the return '" << route.fromTurn << "' -> '" << route.toTurn << "' of " << conductor);
+        REQUIRE(found);
+    }
+    INFO("returns off the plane:" << table.str());
+    // The filter matched: returns off the plane exist and pieces of their wraps end past the plane.
+    std::cout << "[abt2645] 06_llc as drawn: returns off the plane " << offPlane << ", rising " << climbing << ", level " << level
+              << ", hand-over points past the plane " << pastThePlane << std::endl;
+    REQUIRE(offPlane > 0);
+    CHECK(climbing + level == offPlane);
+    CHECK(pastThePlane > 0);
     CHECK(worst < 1e-9);
 }
 
