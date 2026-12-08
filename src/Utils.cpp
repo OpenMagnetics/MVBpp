@@ -3,6 +3,7 @@
 #include "mvb/WireAssembler.h"
 #include "mvb/Finding.h"
 #include "mvb/Refusal.h"
+#include "support/Exceptions.h"
 #include "constructive_models/MasMigration.h"   // MKF's reader of older MAS files
 #include <algorithm>
 #include <vector>
@@ -417,7 +418,21 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
         &OpenMagnetics::Settings::get_coil_allow_horizontal_overflow,
         &OpenMagnetics::Settings::set_coil_allow_horizontal_overflow,
         std::getenv("MVB_ALLOW_SQUISH") != nullptr);
-    auto enriched = OpenMagnetics::magnetic_autocomplete(om, json{});
+    // ABT #2646: MKF's own refusal to lay out the real winding (a CoilException with ErrorCode::COIL_WINDING_ERROR: a
+    // layer with no room past its connection corridors, a spacing loop that does not settle, ...) reaches the caller
+    // as a refusal with a reason, like every other one, and not as a bare exception a caller can only read the words
+    // of. The decision is made on MKF's error code; its message is carried for the person.
+    const auto autocompleted = [&]() {
+        try {
+            return OpenMagnetics::magnetic_autocomplete(om, json{});
+        } catch (const OpenMagnetics::CoilException& mkf) {
+            if (useRealWindingGeometry && mkf.code() == OpenMagnetics::ErrorCode::COIL_WINDING_ERROR)
+                throw Refusal(RefusalReason::MkfCouldNotWind,
+                              std::string("magnetic_autocomplete_safe: MKF could not lay out the real winding: ") + mkf.what());
+            throw;
+        }
+    };
+    auto enriched = autocompleted();
     // ABT #685 (Alf, 2026-08-16): a layout whose real-winding blocking was DECLINED (the ABT
     // #650 gate: ideal wind does not fit) has turns sitting inside the connection corridors —
     // building it can only end in a gate collision that reads as a 3D bug. Refuse with the

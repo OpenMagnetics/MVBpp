@@ -25,10 +25,11 @@ enum class RefusalReason {
     InconsistentMasData,             // turns, columns or windows of the MAS contradict each other
     RealWindingOutsideWindow,        // MKF's real-winding layout leaves its winding window: drawn to be seen, never meshed
     ConductorInsideCore,             // a conductor as drawn shares volume with the core: not a geometry to mesh
+    MkfCouldNotWind,                 // MKF could not lay out the real winding (its COIL_WINDING_ERROR): its account is the message
 };
 
 namespace detail {
-inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 12> kRefusalReasonNames{{
+inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 13> kRefusalReasonNames{{
     {RefusalReason::ConductorCollision, "ConductorCollision"},
     {RefusalReason::NoTerminalLeadRoute, "NoTerminalLeadRoute"},
     {RefusalReason::FoilRealWindingUnsupported, "FoilRealWindingUnsupported"},
@@ -41,6 +42,7 @@ inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 12> kRef
     {RefusalReason::InconsistentMasData, "InconsistentMasData"},
     {RefusalReason::RealWindingOutsideWindow, "RealWindingOutsideWindow"},
     {RefusalReason::ConductorInsideCore, "ConductorInsideCore"},
+    {RefusalReason::MkfCouldNotWind, "MkfCouldNotWind"},
 }};
 }  // namespace detail
 

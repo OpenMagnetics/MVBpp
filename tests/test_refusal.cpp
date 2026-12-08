@@ -29,7 +29,7 @@ TEST_CASE("Every refusal reason has one fixed name, and the name gives the reaso
         CHECK(*back == reason);
         ++seen;
     }
-    CHECK(seen == 12);
+    CHECK(seen == 13);
     CHECK_FALSE(mvb::refusalReasonFromString("").has_value());
     CHECK_FALSE(mvb::refusalReasonFromString("planar real winding").has_value());
 }

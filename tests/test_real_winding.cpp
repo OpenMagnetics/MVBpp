@@ -444,6 +444,28 @@ TEST_CASE("Real winding: a riser whose S bend is narrower than the wire is drawn
     CHECK(others == 0);
 }
 
+// ABT #2646 (found in P5 batch 3, the adviser sweep). A PQ 27/15 transformer the adviser laid out with real winding off.
+// With real winding on MKF cannot lay it out: a Secondary layer holds more stations than its room inside the window
+// and has no free edge to grow from, and MKF says so with ErrorCode::COIL_WINDING_ERROR. That used to reach the caller
+// as a bare exception: the report had no refusal reason, so "MKF could not wind it" could not be told from a drawing
+// failure. It is a refusal with a reason now. The reason is asserted, never the words. The fixture is the adviser's
+// design, unchanged (approved as a fixture by Alf, 2026-12-07).
+TEST_CASE("Real winding: MKF's refusal to lay out a winding is a typed refusal, MkfCouldNotWind (PQ 27/15)",
+          "[realwinding][refusal][abt2646]") {
+    auto magneticJson = loadFixture("sweep_transformer_pq_round_mkf_could_not_wind.json");
+    bool refused = false;
+    try {
+        (void)mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    } catch (const mvb::Refusal& refusal) {
+        refused = true;
+        CHECK(refusal.reason() == mvb::RefusalReason::MkfCouldNotWind);
+        CHECK_FALSE(std::string(refusal.what()).empty());
+    }
+    CHECK(refused);
+    // Without real winding the same design is laid out: the refusal is MKF's verdict on the real winding, not on the data.
+    REQUIRE_NOTHROW(mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/false));
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent
