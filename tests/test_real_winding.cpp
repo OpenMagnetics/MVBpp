@@ -514,6 +514,27 @@ TEST_CASE("Real winding: side-by-side parallels clear each other where they leav
     CHECK(log.findings().empty());
 }
 
+// ABT #2904 (Alf, 2026-12-08, "Exits over entrances"). The P 59/36 inductor of the adviser sweep, two litz parallels of
+// 2.116 mm: its four terminal leads, side by side, were 8.46 mm of copper against the 8.0 mm slot in the pot core's
+// wall, and were drawn through the wall (refused: copper inside the core). MKF now plans the lanes against the slot
+// the core states: one exit goes over one entrance, three lanes, 6.35 mm, centred on the slot. The drawing follows
+// MKF's lanes as it always did; what is proven here is that the part is drawn and certified, with every check on
+// (the copper against the core among them). The fixture is the adviser's design, unchanged (approved as a fixture by
+// Alf, 2026-12-09); MKF plans the same file in its own test.
+TEST_CASE("Real winding: a pot core's terminal leads leave through its wall slot (P 59/36, two litz parallels)",
+          "[realwinding][potslot][abt2904]") {
+    auto magneticJson = loadFixture("sweep_inductor_p_litz_wall_slot.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.findings().empty());
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent

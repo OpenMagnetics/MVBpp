@@ -10913,6 +10913,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             case OpenMagnetics::LeadFindingKind::LEVEL_ROW_CLASH: return "the level lead row meets other copper";
             case OpenMagnetics::LeadFindingKind::NO_CONSISTENT_RAMP: return "no ramp is consistent with the lead's lane and no standoff moves it";
             case OpenMagnetics::LeadFindingKind::LANE_TRAVEL_NO_ROOM: return "a return's wire is forced into the end of its section on its way to its lane";
+            case OpenMagnetics::LeadFindingKind::LEADS_WIDER_THAN_CORE_SLOT: return "the terminal leads do not fit the slot in the core's wall";
             case OpenMagnetics::LeadFindingKind::ROUTE_NOT_MODELLED: return nullptr;
         }
         throw std::logic_error("ConductorBuilder: MKF reports a lead finding of kind " + std::to_string(static_cast<int>(kind)) +
