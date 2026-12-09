@@ -406,41 +406,47 @@ PYBIND11_MODULE(mvbpp, m) {
     m.doc() = R"doc(
 MVB++ — magnetics 3-D geometry builder (Python bindings).
 
-The public API consists of seven functions. Each draw* function returns
-either bytes (when outputPath is None) or the file path that was written.
-Inputs are MAS-1.0 JSON strings.
+Each draw* function returns bytes (when outputPath is None) or the path of the
+file it wrote. Inputs are MAS 1.0 JSON strings. Exported files are in millimetres.
 
 3D/2D draw functions
 --------------------
-    mvbpp.drawCore       (core_json,        outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32)
-    mvbpp.drawSpacer     (core_json,        outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32)
-    mvbpp.drawShunt      (magnetic_json,    outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32)
-    mvbpp.drawCorePiece  (core_shape_json,  outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32)
-    mvbpp.drawBobbin     (bobbin_json,      outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32)
-    mvbpp.drawTurns      (turns_json,       outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32, paintCoating=True)
-    mvbpp.drawWinding    (coil_json, windingName, outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32, paintCoating=True)
-    mvbpp.drawMagnetic   (magnetic_json,    outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=32, paintCoating=True, useRealWindingGeometry=False, femReady=False)
+    mvbpp.drawMagnetic   (magnetic_json,    outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=16, symmetry="none", side="+X+Y+Z", paintCoating=False, useRealWindingGeometry=False, femReady=False, skipCollisionCheck=False)
+    mvbpp.drawCore       (core_json,        outputPath=None, *, mode="3D", plane="XY", offset=0.0, format="step", scale=1.0, polygonSegments=16, symmetry="none", side="+X+Y+Z")
+    mvbpp.drawCorePiece  (core_shape_json,  outputPath=None, *, ... the same arguments as drawCore)
+    mvbpp.drawSpacer     (core_json,        outputPath=None, *, ... the same arguments as drawCore)
+    mvbpp.drawShunt      (magnetic_json,    outputPath=None, *, ... the same arguments as drawCore)
+    mvbpp.drawBobbin     (bobbin_json,      outputPath=None, *, ... the same arguments as drawCore)
+    mvbpp.drawTurns      (turns_json,       outputPath=None, *, ... the same arguments as drawCore, paintCoating=True)
+    mvbpp.drawWinding    (coil_json, windingName, outputPath=None, *, ... the same arguments as drawCore, paintCoating=True)
 
-Pictorial-view function
------------------------
+Other functions
+---------------
     mvbpp.drawView       (obj_json,         outputPath=None, *, dimensions=True, plane="XY", offset=0.0, widthPx=800, format="svg")
+    mvbpp.measureTerminalLeadLengths(magnetic_json, outputPath=None, *, polygonSegments=16, paintCoating=False, femReady=True)
 
 Notes
 -----
 * mode="2D" cuts at the requested plane (XY/XZ/YZ) shifted by `offset` (m)
   and exports a STEP compound of planar TopoDS_Faces (suitable for ElmerFEM
   surface meshing).  STL is not allowed in 2D mode.
-* polygonSegments=0 attempts exact NURBS surfaces; some shapes (RM, PQ) are
-  known to fail OCCT booleans in this mode.  When in doubt use the default.
+* scale is an extra multiplier on a file that is already in millimetres: keep 1.0.
+* polygonSegments (default 16) is the facet count of round cores, bobbins and
+  wires; 0 attempts exact surfaces, and some shapes (RM, PQ) are known to fail
+  OCCT booleans in that mode.  When in doubt use the default.
+* symmetry: "none"/"0" full, "half"/"1" cuts along one symmetry plane,
+  "quarter"/"2" along two.  Unknown values raise.
+* side (default "+X+Y+Z", the positive octant a symmetric FEM model wants) keeps
+  the shapes whose centroid lies in the requested half-spaces ("+X", "+X-Y", ...).
+  Pass "", "none" or "auto" to keep everything.
 * drawView with dimensions=True currently supports plane in {"XY","XZ"} and
   offset=0.0; other combinations throw.  dimensions=False renders a plain
   outline at any plane/offset.
-* paintCoating (drawMagnetic/drawTurns/drawWinding): True → turns drawn at the
-  OUTER (insulation) diameter [default, for visualisation]; False → turns drawn
-  at the CONDUCTING (copper) diameter for FEM winding-loss meshing (LITZ → bare
-  bundle treated as one solid conductor via MKF).  False requires full wire
-  data: only drawMagnetic (full Magnetic JSON) supports it; drawTurns/drawWinding
-  operate on bare turns and raise for paintCoating=False.
+* paintCoating: False → turns drawn at the CONDUCTING (copper) diameter, for FEM
+  winding-loss meshing (LITZ → bare bundle treated as one solid conductor via
+  MKF); True → turns drawn at the OUTER (insulation) diameter, for viewing.
+  drawMagnetic defaults to False.  drawTurns/drawWinding default to True and
+  raise for False: they operate on bare turns, which carry no wire data.
 * useRealWindingGeometry (drawMagnetic only): False [default] draws each turn as a
   closed loop; True re-winds through MKF and emits ONE continuous copper body per
   (winding, parallel) — named "<winding> parallel <k>" — for FEM meshing.  Round
@@ -462,6 +468,9 @@ Notes
   is a picture to look at, never a part to build or to mesh.  A winding that cannot be
   laid out (MKF) or drawn at all is shown as MKF's ideal layout instead, every turn a
   closed loop without leads, with a FINDING on stderr naming the stage and the reason.
+* measureTerminalLeadLengths returns the terminal-lead copper length per winding,
+  measured on the real winding; with outputPath (the STEP's path) it also writes
+  <stem>.leads.json next to it.
 )doc";
 
     auto def_draw = [&](const char* name,
