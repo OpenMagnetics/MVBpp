@@ -23,6 +23,8 @@ NO_FILTER = dict(side="")
 TESTS_DIR = Path(__file__).parent
 BASIC = TESTS_DIR / "concentric_basic.json"
 ETD49 = TESTS_DIR / "ETD49_N87_10uH_5T.json"
+# The toroid of the C++ real-winding tests (tests/realwinding_fixtures), read from the checked-out project.
+TOROID = TESTS_DIR.parents[2] / "tests" / "realwinding_fixtures" / "realwinding_toroid.json"
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -365,3 +367,35 @@ class TestSymmetryAndSide:
         b = mvbpp.drawMagnetic(basic_magnetic_raw, side="none")
         c = mvbpp.drawMagnetic(basic_magnetic_raw, side="auto")
         assert len(a) == len(b) == len(c)
+
+
+# ── real winding ─────────────────────────────────────────────────────────────
+
+class TestRealWinding:
+    """A real winding (one continuous conductor per parallel, MKF's blocking layout) is drawn by the wheel on
+    every platform it ships for. Up to 1.0.11 no wheel test drew one, and every toroid crashed the Windows
+    wheel inside MKF's layout (an out-of-range read MSVC executes and GCC does not) without any build noticing."""
+
+    @staticmethod
+    def _draw(magnetic_raw: str) -> bytes:
+        with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as f:
+            path = f.name
+        try:
+            ret = mvbpp.drawMagnetic(magnetic_raw, path, useRealWindingGeometry=True, **NO_FILTER)
+            assert ret == path
+            data = Path(path).read_bytes()
+            assert is_step(data)
+            return data
+        finally:
+            os.unlink(path)
+
+    def test_toroid_draws(self):
+        real = self._draw(_magnetic_str(TOROID))
+        ideal = mvbpp.drawMagnetic(_magnetic_str(TOROID), **NO_FILTER)
+        # The continuous conductor with its leads is a different, larger drawing than the closed ideal turns.
+        assert len(real) > 100_000 and real != ideal
+
+    def test_concentric_draws(self, etd49_magnetic_raw):
+        real = self._draw(etd49_magnetic_raw)
+        ideal = mvbpp.drawMagnetic(etd49_magnetic_raw, **NO_FILTER)
+        assert len(real) > 100_000 and real != ideal
