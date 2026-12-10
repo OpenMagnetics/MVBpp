@@ -1,5 +1,6 @@
 #include "mvb/mesh/SizeField.h"
 #include <array>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -1072,7 +1073,56 @@ double seconds_now() {
 }
 }  // namespace
 
-void require_tet_quality() {
+namespace {
+// distance from p to a polyline (consecutive points joined)
+double distance_to_polyline(const double p[3], const std::vector<std::array<double, 3>>& line) {
+    double best = std::numeric_limits<double>::max();
+    for (std::size_t k = 0; k + 1 < line.size(); ++k) {
+        const auto& a = line[k]; const auto& b = line[k + 1];
+        double ab[3], ap[3], ab2 = 0.0, t = 0.0;
+        for (int m = 0; m < 3; ++m) { ab[m] = b[m] - a[m]; ap[m] = p[m] - a[m]; ab2 += ab[m] * ab[m]; t += ap[m] * ab[m]; }
+        t = (ab2 > 0.0) ? std::clamp(t / ab2, 0.0, 1.0) : 0.0;
+        double d2 = 0.0;
+        for (int m = 0; m < 3; ++m) { const double e = ap[m] - t * ab[m]; d2 += e * e; }
+        best = std::min(best, d2);
+    }
+    if (best == std::numeric_limits<double>::max())
+        throw std::runtime_error("mesher.quality_floor: a touching-turn centreline has fewer than two points");
+    return std::sqrt(best);
+}
+}  // namespace
+
+bool centrelines_touch(const std::vector<std::array<double, 3>>& a, double rA,
+                       const std::vector<std::array<double, 3>>& b, double rB) {
+    if (!(rA > 0.0) || !(rB > 0.0)) throw std::invalid_argument("centrelines_touch: the radii must be > 0");
+    const double reach = rA + rB;
+    double lo[2][3], hi[2][3];
+    const std::vector<std::array<double, 3>>* L[2] = {&a, &b};
+    for (int s = 0; s < 2; ++s) {
+        if (L[s]->size() < 2) throw std::invalid_argument("centrelines_touch: a centreline has fewer than two points");
+        for (int m = 0; m < 3; ++m) { lo[s][m] = std::numeric_limits<double>::max(); hi[s][m] = std::numeric_limits<double>::lowest(); }
+        for (const auto& q : *L[s]) for (int m = 0; m < 3; ++m) { lo[s][m] = std::min(lo[s][m], q[m]); hi[s][m] = std::max(hi[s][m], q[m]); }
+    }
+    for (int m = 0; m < 3; ++m)
+        if (lo[0][m] > hi[1][m] + reach || lo[1][m] > hi[0][m] + reach) return false;
+    // closest approach: the vertices of each against the other's segments (the arcs are chords, hence the 1 %)
+    double dmin = std::numeric_limits<double>::max();
+    for (const auto& v : a) { const double p[3] = {v[0], v[1], v[2]}; dmin = std::min(dmin, distance_to_polyline(p, b)); }
+    for (const auto& v : b) { const double p[3] = {v[0], v[1], v[2]}; dmin = std::min(dmin, distance_to_polyline(p, a)); }
+    return std::fabs(dmin - reach) <= 0.01 * reach;
+}
+
+bool in_touching_turn_cusp(const double p[3], const TouchingTurnContact& t) {
+    const double sa = distance_to_polyline(p, t.centrelineA) - t.radiusA;
+    const double sb = distance_to_polyline(p, t.centrelineB) - t.radiusB;
+    const double r = std::min(t.radiusA, t.radiusB);
+    // Near both surfaces, where the wedge is narrower than about 40 degrees. A tet in air may lie a little inside a
+    // turn's TRUE cylinder: the meshed surface is facets inside it (sagitta h^2 / 8r, 17 um for 0.24 mm on r = 0.43 mm);
+    // the 78 E 42 tets reached -0.054 r on the nearer turn and 0.088 r for the sum.
+    return sa >= -0.1 * r && sb >= -0.1 * r && sa + sb <= 0.12 * r;
+}
+
+void require_tet_quality(const std::function<std::vector<TouchingTurnContact>()>& touchingContacts) {
     double floor = 1e-6;
     if (const char* v = std::getenv("OMFEM_MESH_QMIN")) {
         char* end = nullptr;
@@ -1089,24 +1139,48 @@ void require_tet_quality() {
     if (tets.empty()) return;
     std::vector<double> q;
     gmsh::model::mesh::getElementQualities(tets, q, "gamma");
-    std::size_t below = 0, worst = 0;
-    for (std::size_t i = 0; i < q.size(); ++i) {
-        if (q[i] < floor) ++below;
-        if (q[i] < q[worst]) worst = i;
+    std::vector<std::size_t> belowIdx;
+    for (std::size_t i = 0; i < q.size(); ++i)
+        if (q[i] < floor) belowIdx.push_back(i);
+    if (belowIdx.empty()) return;
+    // a tet's centroid and the name of its region
+    auto locate = [&](std::size_t i, double c[3], std::string& region) {
+        int type = 0, dim = 0, tag = 0; std::vector<std::size_t> nodes;
+        gmsh::model::mesh::getElement(tets[i], type, nodes, dim, tag);
+        c[0] = c[1] = c[2] = 0.0;
+        for (std::size_t n : nodes) {
+            std::vector<double> xyz, uvw; int nd = 0, nt = 0;
+            gmsh::model::mesh::getNode(n, xyz, uvw, nd, nt);
+            for (int k = 0; k < 3; ++k) c[k] += xyz[static_cast<std::size_t>(k)] / static_cast<double>(nodes.size());
+        }
+        region = "volume " + std::to_string(tag);
+        std::vector<int> groups; gmsh::model::getPhysicalGroupsForEntity(3, tag, groups);
+        if (!groups.empty()) gmsh::model::getPhysicalName(3, groups.front(), region);
+    };
+    // TOUCHING-TURN CUSPS (ABT #2738): see the header
+    std::vector<TouchingTurnContact> contacts;
+    if (touchingContacts) contacts = touchingContacts();
+    std::size_t below = 0, worst = 0, exempt = 0;
+    bool haveWorst = false;
+    std::set<std::size_t> cuspContacts;
+    for (std::size_t i : belowIdx) {
+        double c[3]; std::string region;
+        locate(i, c, region);
+        bool inCusp = false;
+        if (region == "air") {
+            for (std::size_t k = 0; k < contacts.size() && !inCusp; ++k)
+                if (in_touching_turn_cusp(c, contacts[k])) { inCusp = true; cuspContacts.insert(k); }
+        }
+        if (inCusp) { ++exempt; continue; }
+        ++below;
+        if (!haveWorst || q[i] < q[worst]) { worst = i; haveWorst = true; }
     }
+    if (exempt > 0)
+        std::fprintf(stderr, "[mesh] quality floor: %zu tet(s) below %g are in air in the cusp of %zu touching turn pair(s) "
+                     "(no tetrahedron there can be well shaped) and are not refused\n", exempt, floor, cuspContacts.size());
     if (below == 0) return;
-    // where the worst one is, and in which region
-    int type = 0, dim = 0, tag = 0; std::vector<std::size_t> nodes;
-    gmsh::model::mesh::getElement(tets[worst], type, nodes, dim, tag);
-    double c[3] = {0.0, 0.0, 0.0};
-    for (std::size_t n : nodes) {
-        std::vector<double> xyz, uvw; int nd = 0, nt = 0;
-        gmsh::model::mesh::getNode(n, xyz, uvw, nd, nt);
-        for (int k = 0; k < 3; ++k) c[k] += xyz[static_cast<std::size_t>(k)] / static_cast<double>(nodes.size());
-    }
-    std::string region = "volume " + std::to_string(tag);
-    std::vector<int> groups; gmsh::model::getPhysicalGroupsForEntity(3, tag, groups);
-    if (!groups.empty()) gmsh::model::getPhysicalName(3, groups.front(), region);
+    double c[3]; std::string region;
+    locate(worst, c, region);
     char buf[512];
     std::snprintf(buf, sizeof buf, "mesh quality: %zu of %zu tetrahedra are below the quality floor %g (mesher.quality_floor); "
                   "the worst has gamma %.3g, in '%s' at (%.4f, %.4f, %.4f) mm", below, q.size(), floor, q[worst],

@@ -790,7 +790,8 @@ class WoundColumnResolver {
 public:
     template<typename CoilT>
     WoundColumnResolver(const CoilT& coil, const MAS::MagneticCore& core,
-                        const MAS::CoreBobbinProcessedDescription& bobbinPd) {
+                        const MAS::CoreBobbinProcessedDescription& bobbinPd)
+        : _core(core), _bobbinWall(bobbinPd.get_column_thickness()) {
         auto corePd = core.get_processed_description();
         if (corePd) {
             _columns = corePd->get_columns();
@@ -922,10 +923,20 @@ public:
         spec.halfWidth = column.get_width() / 2.0 + _wall;
         spec.halfDepth = column.get_depth() / 2.0 + _wall;
         spec.shape = column.get_shape();
+        // ABT #2738: the leg's former is rounded with MKF's moulded corner (as get_wound_column_frame_for_section
+        // gives buildWoundLegBobbins), and a closed turn on that leg bends concentric with it.
+        if (spec.shape == MAS::ColumnShape::RECTANGULAR || spec.shape == MAS::ColumnShape::IRREGULAR) {
+            if (!_coreShape) _coreShape = OpenMagnetics::Core(_core).resolve_shape();
+            spec.formerCornerRadius = OpenMagnetics::Bobbin::get_moulded_outside_corner_radius(
+                OpenMagnetics::Bobbin::get_core_column_corner_radius(column, _coreShape, false), _bobbinWall);
+        }
         return spec;
     }
 
 private:
+    MAS::MagneticCore _core;
+    double _bobbinWall = 0.0;   // the bobbin's column thickness as stated (MKF's frame reads it unsanitised)
+    mutable std::optional<MAS::CoreShape> _coreShape;
     std::vector<MAS::ColumnElement> _columns;
     std::size_t _mainColumnIndex = 0;
     std::size_t _windowCount = 0;

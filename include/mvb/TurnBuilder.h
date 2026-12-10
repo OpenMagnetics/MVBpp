@@ -32,6 +32,10 @@ public:
         double halfWidth = 0.0;    // column width/2 + bobbin columnThickness
         double halfDepth = 0.0;    // column depth/2 + bobbin columnThickness
         MAS::ColumnShape shape = MAS::ColumnShape::RECTANGULAR;
+        // RECTANGULAR / IRREGULAR: the outer corner radius of the leg's former, MKF's moulded corner
+        // (Bobbin::get_moulded_outside_corner_radius of the leg's corner and the column thickness, as
+        // Coil::get_wound_column_frame_for_section). A closed turn bends concentric with it (ABT #2738).
+        double formerCornerRadius = 0.0;
     };
 
     // GLOBAL setting: fuse each turn's sub-solid compound (straight segments + corner pieces) into

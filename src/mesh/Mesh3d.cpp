@@ -62,6 +62,7 @@
 #include <GeomAbs_SurfaceType.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <Bnd_Box.hxx>
@@ -587,6 +588,42 @@ int seat_turns_on_bobbin(std::vector<mvb::NamedShape>& named, double seat) {
     gp_Trsf up; up.SetScale(gp_Pnt(0, 0, 0), S);
     gp_Trsf down; down.SetScale(gp_Pnt(0, 0, 0), 1.0 / S);
     auto boxOf = [](const TopoDS_Shape& sh) { Bnd_Box b; BRepBndLib::Add(sh, b); return b; };
+    // ONE TOOL PER TURN (ABT #2738). A closed turn on an oblong or rectangular column is a compound of
+    // straight cylinders and corner tori that meet on shared end faces. Cut as separate tools, each piece
+    // carves its own stretch of the seat, and where two stretches meet OCCT keeps both pieces' end faces:
+    // EL 25/6.3 came out with two coincident 1 um x 33 um faces inside the former at every
+    // cylinder/torus junction of the 12 seated turns, a zero-thickness crack that left the former and
+    // those 12 turns with no tetrahedra. The pieces are fused into one tool first, so the seat is one
+    // groove. Only the cutting tool is fused; the turn itself is not changed.
+    std::map<std::size_t, TopoDS_Shape> fusedTools;
+    auto seatTool = [&](std::size_t k) -> TopoDS_Shape {
+        auto it = fusedTools.find(k);
+        if (it != fusedTools.end()) return it->second;
+        const TopoDS_Shape scaledTool = BRepBuilderAPI_Transform(named[k].shape, up).Shape();
+        TopTools_ListOfShape pieces;
+        for (TopExp_Explorer px(scaledTool, TopAbs_SOLID); px.More(); px.Next()) pieces.Append(px.Current());
+        TopoDS_Shape tool = scaledTool;
+        if (pieces.Extent() > 1) {
+            TopTools_ListOfShape first, rest;
+            first.Append(pieces.First());
+            for (auto pit = std::next(pieces.begin()); pit != pieces.end(); ++pit) rest.Append(*pit);
+            BRepAlgoAPI_Fuse fuse;
+            fuse.SetArguments(first); fuse.SetTools(rest); fuse.Build();
+            if (!fuse.IsDone() || fuse.Shape().IsNull())
+                throw std::runtime_error("mesh3d contact strip: the " + std::to_string(pieces.Extent()) +
+                                         " pieces of '" + named[k].name + "' cannot be fused into one seat tool");
+            GProp_GProps gp0, gp1;
+            BRepGProp::VolumeProperties(scaledTool, gp0); BRepGProp::VolumeProperties(fuse.Shape(), gp1);
+            // The pieces overlap only where they meet, so the union cannot be larger than their sum, nor
+            // much smaller: a fuse that lost a piece must not carve a seat with a gap in it.
+            if (!(gp1.Mass() > 0.9 * gp0.Mass() && gp1.Mass() <= gp0.Mass() * (1.0 + 1e-9)))
+                throw std::runtime_error("mesh3d contact strip: fusing the pieces of '" + named[k].name + "' went from " +
+                                         std::to_string(gp0.Mass()) + " to " + std::to_string(gp1.Mass()) + " mm3");
+            tool = fuse.Shape();
+        }
+        fusedTools.emplace(k, tool);
+        return tool;
+    };
     for (std::size_t bi : bobbins) {
         TopoDS_Compound out; BRep_Builder bb; bb.MakeCompound(out);
         int nSeats = 0, nSolids = 0;
@@ -604,7 +641,7 @@ int seat_turns_on_bobbin(std::vector<mvb::NamedShape>& named, double seat) {
                     throw std::runtime_error("mesh3d contact strip: no distance between '" + named[bi].name + "' and '" +
                                              named[k].name + "'");
                 if (d.Value() > seat) return;
-                tools.Append(BRepBuilderAPI_Transform(named[k].shape, up).Shape());
+                tools.Append(isSeat ? seatTool(k) : BRepBuilderAPI_Transform(named[k].shape, up).Shape());
                 if (isSeat) ++touching;
             };
             for (std::size_t k : seats) consider(k, true);
@@ -3418,7 +3455,38 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 mvb::mesh::generate_robust(3, skinMapped ? std::vector<int>{1} : mvb::mesh::algorithm_chain_3d());
                 if (!skinMapped) mvb::mesh::optimize_mesh(3);
                 mvb::mesh::validate_regions_nonempty(3);   // throw if any volume region is empty
-                mvb::mesh::require_tet_quality();          // throw if a tet is below mesher.quality_floor (ABT #2475)
+                // throw if a tet is below mesher.quality_floor (ABT #2475), except in the cusp of two touching turns
+                // (ABT #2738): the pairs come from the closed turns' centrelines, at the radius they are drawn with
+                auto touchingContacts = [&]() {
+                    std::vector<mvb::mesh::TouchingTurnContact> out;
+                    if (continuous || enriched.get_core().get_functional_description().get_type() == MAS::CoreType::TOROIDAL)
+                        return out;   // real-winding helices and toroids: no closed-turn centrelines, nothing is exempt
+                    // bound to a local: get_turns_description() returns the optional by value
+                    const auto turnsDescription = enriched.get_coil().get_turns_description();
+                    if (!turnsDescription) throw std::runtime_error("mesh3d quality floor: the coil has no turns description");
+                    const auto& turns = *turnsDescription;
+                    mvb::MagneticBuilder cb;
+                    const auto paths = cb.buildClosedTurnPaths(enriched);
+                    if (paths.size() != turns.size())
+                        throw std::runtime_error("mesh3d quality floor: " + std::to_string(paths.size()) + " closed-turn centreline(s) for " +
+                                                 std::to_string(turns.size()) + " turn(s)");
+                    struct Loop { std::string name; double r; std::vector<std::array<double, 3>> pts; };
+                    std::vector<Loop> loops;
+                    for (std::size_t i = 0; i < paths.size(); ++i) {
+                        if (paths[i].isRectangular || paths[i].prims.size() != 1) continue;
+                        const auto& dims = turns[i].get_dimensions();
+                        if (!dims || dims->empty())
+                            throw std::runtime_error("mesh3d quality floor: turn '" + turns[i].get_name() + "' has no dimensions");
+                        loops.push_back({turns[i].get_name(), opt.paint_coating ? dims->at(0) / 2.0 : paths[i].wireRadius,
+                                         paths[i].prims.front()});
+                    }
+                    for (std::size_t a = 0; a < loops.size(); ++a)
+                        for (std::size_t b = a + 1; b < loops.size(); ++b)
+                            if (mvb::mesh::centrelines_touch(loops[a].pts, loops[a].r, loops[b].pts, loops[b].r))
+                                out.push_back({loops[a].name, loops[b].name, loops[a].r, loops[b].r, loops[a].pts, loops[b].pts});
+                    return out;
+                };
+                mvb::mesh::require_tet_quality(touchingContacts);
                 // MANIFOLD CHECK (ABT #1154). gmsh can return a mesh it considers finished whose
                 // topology is invalid: common_mode_choke_complete produced 1060597 tets with a
                 // triangular face shared by THREE tetrahedra, and nothing upstream noticed. The CAD

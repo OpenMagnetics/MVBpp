@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <functional>
 
 #include <map>
 #include <optional>
@@ -329,6 +330,26 @@ void optimize_mesh(int topdim);
 // inscribed / circumscribed radius, 1 = regular) is below the floor, naming how many, the worst and where it is.
 // A flat tet makes the solver's element matrices singular to rounding; the floor is where a mesh stops being one to
 // solve on. 0 accepts every mesh. Reads the floor from the recipe's environment (default 1e-6).
-void require_tet_quality();
+//
+// TOUCHING-TURN CUSPS (ABT #2738, Alf 2026-12-10). MKF places the coated round turns of a layer one coated diameter
+// apart, so drawn at that diameter two neighbours touch along a line, and the air between them narrows to a wedge of
+// zero angle there: no tetrahedron touching that line can be well shaped, however fine the mesh. Such a tet is not
+// refused when it is in 'air' and lies in the cusp of a touching pair: the sum of its centroid's distances to the two
+// turn surfaces is at most 0.12 of the smaller radius (where the wedge is narrower than about 40 degrees). E 42/21/20
+// with its bobbin had 78 of them; OMFEM 3D thermal solved that mesh with an exact energy balance, and its turn
+// temperatures were within 0.7 C of a mesh whose cusps had been filled. Every other tet below the floor is still
+// refused. `touchingContacts` is asked for the pairs only when some tet is below the floor.
+struct TouchingTurnContact {
+    std::string nameA, nameB;
+    double radiusA = 0.0, radiusB = 0.0;                  // the drawn (coated) radii, metres
+    std::vector<std::array<double, 3>> centrelineA, centrelineB;   // closed polylines, metres
+};
+void require_tet_quality(const std::function<std::vector<TouchingTurnContact>()>& touchingContacts = {});
+// true when two closed centrelines, drawn with radii rA and rB, touch: their closest approach is rA + rB to 1 %
+bool centrelines_touch(const std::vector<std::array<double, 3>>& a, double rA,
+                       const std::vector<std::array<double, 3>>& b, double rB);
+// true when point p (metres) is in the air cusp of the touching pair: its distances to the two turn surfaces sum to at
+// most 0.12 of the smaller radius, neither more than 0.1 of it inside a turn (the meshed surface is facets)
+bool in_touching_turn_cusp(const double p[3], const TouchingTurnContact& contact);
 
 }  // namespace mvb::mesh

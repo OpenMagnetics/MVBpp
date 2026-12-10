@@ -1011,6 +1011,37 @@ TEST_CASE("A faceted round-column ring is one closed solid with no end caps and 
     CHECK(0.5 * (y0 + y1) == Catch::Approx(y).margin(1e-6));
 }
 
+// ABT #2738 (Alf 2026-12-10): where two coated turns touch, the air narrows to a zero-angle wedge and no tet there can be
+// well shaped; the quality floor lets such a tet through, and only such a tet. E 42/21/20's geometry: r = 0.4275 mm,
+// turns one coated diameter apart along y, their -Z straight runs along x at z = -11.2275 mm.
+TEST_CASE("The quality floor spares only the air cusp of two touching turns", "[mesh-io][contact-seat][abt2738]") {
+    const double r = 0.4275e-3, z = -11.2275e-3, y1 = -8.9775e-3, y2 = -8.1225e-3;
+    auto line = [&](double y) { return std::vector<std::array<double, 3>>{{-5.975e-3, y, z}, {5.975e-3, y, z}}; };
+    const auto A = line(y1), B = line(y2);
+    // touching: one coated diameter apart; 5 % apart or overlapping is not
+    CHECK(mvb::mesh::centrelines_touch(A, r, B, r));
+    CHECK_FALSE(mvb::mesh::centrelines_touch(A, r, line(y1 + 2.0 * r * 1.05), r));
+    CHECK_FALSE(mvb::mesh::centrelines_touch(A, r, line(y1 + 2.0 * r * 0.95), r));
+    CHECK_FALSE(mvb::mesh::centrelines_touch(A, r, line(y1 + 20.0 * r), r));
+    const mvb::mesh::TouchingTurnContact contact{"turn 1", "turn 2", r, r, A, B};
+    // the worst of E 42's 78 tets (gamma 2.2e-7, in air, 10.6 um inside turn 1's true cylinder: the mesh is facets)
+    const double worst[3] = {-0.3138e-3, -8.5650e-3, -11.1674e-3};
+    CHECK(mvb::mesh::in_touching_turn_cusp(worst, contact));
+    // on the contact line, and 0.1 mm across the wedge from it (gap 23 um, 0.055 r)
+    const double onLine[3] = {0.0, 0.5 * (y1 + y2), z};
+    const double across[3] = {0.0, 0.5 * (y1 + y2), z + 0.1e-3};
+    CHECK(mvb::mesh::in_touching_turn_cusp(onLine, contact));
+    CHECK(mvb::mesh::in_touching_turn_cusp(across, contact));
+    // 0.25 mm across the wedge is open air (gap 0.32 r): refused as before
+    const double open[3] = {0.0, 0.5 * (y1 + y2), z + 0.25e-3};
+    CHECK_FALSE(mvb::mesh::in_touching_turn_cusp(open, contact));
+    // inside a turn, or on the far side of one, is no cusp
+    const double inside[3] = {0.0, y1 + 0.2 * r, z};
+    const double farSide[3] = {0.0, y1 - 1.05 * r, z};
+    CHECK_FALSE(mvb::mesh::in_touching_turn_cusp(inside, contact));
+    CHECK_FALSE(mvb::mesh::in_touching_turn_cusp(farSide, contact));
+}
+
 TEST_CASE("A turn resting on the bobbin sits in a 1 um seat; a turn near it is not touched", "[mesh-io][contact-seat]") {
     const double r = 0.531e-3, len = 6e-3, seat = 1e-6;
     // Bobbin: a plate whose top face is y = 0. Turn A lies on it (axis at y = r), turn B 0.1 mm above it.
