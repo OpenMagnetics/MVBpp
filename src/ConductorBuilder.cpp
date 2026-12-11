@@ -10534,6 +10534,10 @@ void applyMkfLevelRow(std::vector<PlanePt>& wp, const OpenMagnetics::ConnectionL
     }
     if (!level || wp.size() < 2)
         return;
+    // ABT #2904: a lead MKF brings up into the core's opening is drawn from MKF's waypoints (drawMkfOpeningRiser), which
+    // hold its lane row already; its border row is the opening's, not the section's.
+    if (level->openingRiserX)
+        return;
     if (level->waypoints.empty())
         throw std::runtime_error("ConductorBuilder: MKF's level-row route for " + who + " has no waypoints");
     const double shift = *level->levelRowShift;
@@ -10693,6 +10697,50 @@ static void drawMkfRowRoute(std::vector<PlanePt>& wp, const OpenMagnetics::Conne
         std::cerr << " mm\n";
     }
     mkf.front() = wp.front();
+    wp = std::move(mkf);
+}
+
+// ABT #2904 (Alf, 2026-12-09: "Route it up into the window"): MKF's route of a terminal lead it brings up into the
+// core's opening before it leaves (ConnectionRoute::openingRiserX: along its row to a riser column, up that column to
+// the opening's nearest row, out on that row). Null when the lead has none.
+static const OpenMagnetics::ConnectionRoute* mkfOpeningRiserRoute(const OpenMagnetics::ConnectionLayout& layout,
+                                                                  const std::string& winding, size_t parallel, bool entrance) {
+    const auto kind = entrance ? OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE : OpenMagnetics::ConnectionKind::TERMINAL_EXIT;
+    for (const auto& r : layout.routes)
+        if (r.winding == winding && static_cast<size_t>(r.parallel) == parallel && r.kind == kind && r.openingRiserX) {
+            if (r.waypoints.size() < 3)
+                throw std::runtime_error("ConductorBuilder: MKF's riser route of " + winding + " has fewer than three waypoints");
+            return &r;
+        }
+    return nullptr;
+}
+
+// The lead of such a route is MKF's waypoints, not the 2-D section (which keeps the row the blocking reserved). `wp` is
+// the lead read from the section, station first; it is replaced by MKF's waypoints in that order. The attach point stays
+// the one drawn from the turn's own copper, and a waypoint in the turn's own column (a stub's end, a riser that climbs in
+// its own turn's column) stands at that drawn radius.
+static void drawMkfOpeningRiser(std::vector<PlanePt>& wp, const OpenMagnetics::ConnectionRoute* route, bool entrance,
+                                const std::string& who) {
+    if (!route || wp.empty())
+        return;
+    std::vector<PlanePt> mkf;
+    for (const auto& q : route->waypoints) {
+        if (q.size() < 2)
+            throw std::runtime_error("ConductorBuilder: MKF's riser route of " + who + " has a waypoint without two coordinates");
+        mkf.push_back({q[0], q[1]});
+    }
+    if (entrance)
+        std::reverse(mkf.begin(), mkf.end());
+    const double mkfAttachX = mkf.front().x;
+    for (auto& q : mkf)
+        if (std::abs(q.x - mkfAttachX) < 1e-12)
+            q.x = wp.front().x;
+    mkf.front() = wp.front();
+    if (std::getenv("MVB_LEAD_DIAG")) {
+        std::cerr << "[opening-riser] " << who << ": riser at " << *route->openingRiserX * 1e3 << " mm, lead";
+        for (const auto& q : mkf) std::cerr << " (" << q.x * 1e3 << "," << q.y * 1e3 << ")";
+        std::cerr << " mm\n";
+    }
     wp = std::move(mkf);
 }
 
@@ -10914,6 +10962,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             case OpenMagnetics::LeadFindingKind::NO_CONSISTENT_RAMP: return "no ramp is consistent with the lead's lane and no standoff moves it";
             case OpenMagnetics::LeadFindingKind::LANE_TRAVEL_NO_ROOM: return "a return's wire is forced into the end of its section on its way to its lane";
             case OpenMagnetics::LeadFindingKind::LEADS_WIDER_THAN_CORE_SLOT: return "the terminal leads do not fit the slot in the core's wall";
+            case OpenMagnetics::LeadFindingKind::LEAD_OUTSIDE_CORE_OPENING: return "it leaves the window where the core has no opening";
             case OpenMagnetics::LeadFindingKind::ROUTE_NOT_MODELLED: return nullptr;
         }
         throw std::logic_error("ConductorBuilder: MKF reports a lead finding of kind " + std::to_string(static_cast<int>(kind)) +
@@ -12745,6 +12794,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 const auto* rowRoute = entrance ? mkfRowStartRoute(connectionLayout, ct.winding, ct.parallel)
                                                 : mkfRowEndRoute(connectionLayout, ct.winding, ct.parallel);
                 drawMkfRowRoute(wpv, rowRoute, entrance, who);
+                drawMkfOpeningRiser(wpv, mkfOpeningRiserRoute(connectionLayout, ct.winding, ct.parallel, entrance), entrance, who);
                 // A ROW START / ROW END lead attaches ON that row too: MKF starts (ends) the turn there, at the lane,
                 // and the emitter attaches the lead there (entranceAttachY / exitAttachY = rowEndHeight). The fan kept
                 // the attach at the crossing's station and then dipped it by the pitch at its slot, so its trial lead
@@ -19764,6 +19814,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 applyMkfLevelRow(wp, connectionLayout, path.winding, path.parallel, /*entrance=*/true, path.name + " entrance");
                 drawMkfRowRoute(wp, mkfRowStartRoute(connectionLayout, path.winding, path.parallel), /*entrance=*/true,
                                 path.name + " entrance");
+                drawMkfOpeningRiser(wp, mkfOpeningRiserRoute(connectionLayout, path.winding, path.parallel, /*entrance=*/true),
+                                    /*entrance=*/true, path.name + " entrance");
             }
             if (!wp.empty()) {
                 extendBorder(wp);
@@ -20441,6 +20493,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 applyMkfLevelRow(wp, connectionLayout, path.winding, path.parallel, /*entrance=*/false, path.name + " exit");
                 drawMkfRowRoute(wp, mkfRowEndRoute(connectionLayout, path.winding, path.parallel), /*entrance=*/false,
                                 path.name + " exit");
+                drawMkfOpeningRiser(wp, mkfOpeningRiserRoute(connectionLayout, path.winding, path.parallel, /*entrance=*/false),
+                                    /*entrance=*/false, path.name + " exit");
             } else {
                 // MKF drew only one lead (see splitTerminalGroups): synthesized minimal
                 // straight-out exit at the last turn's own row.
@@ -20607,7 +20661,23 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 const double rTip =
                     std::max({maxTurnR + 4.0 * (2.0 * wireRadius), rLead, rCore});
                 const double r0 = maxTurnR + wireRadius;
-                const double yProbe[3] = {0.0, 0.6 * maxAbsY, -0.6 * maxAbsY};
+                std::vector<double> yProbe = {0.0, 0.6 * maxAbsY, -0.6 * maxAbsY};
+                if (connectionLayout.coreLeadOpening) {
+                    // ABT #2904: a core whose opening for the leads covers part of the window's height only (an RS
+                    // set's slab half over its closed round half) is closed at every azimuth elsewhere. MKF lays every
+                    // terminal lead out on a row inside the opening, so the rows to probe are the rows the leads leave on.
+                    yProbe.clear();
+                    for (const auto& r : connectionLayout.routes) {
+                        const bool in = r.kind == OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE;
+                        if ((!in && r.kind != OpenMagnetics::ConnectionKind::TERMINAL_EXIT) || r.waypoints.size() < 2 ||
+                            r.axialLead || r.tangentDeparture)
+                            continue;
+                        yProbe.push_back((in ? r.waypoints.front() : r.waypoints.back()).at(1));
+                    }
+                    if (yProbe.empty())
+                        throw std::runtime_error("ConductorBuilder: the core's opening for the leads covers part of the window's "
+                                                 "height, and MKF's layout has no terminal lead row to aim " + path.name + " at");
+                }
                 const int N = 360, NR = 16;   // fine enough radially to never step over a core plate
                 std::vector<char> free_(N, 1);
                 for (const auto& obst : opts.coreObstacles) {

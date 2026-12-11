@@ -535,6 +535,62 @@ TEST_CASE("Real winding: a pot core's terminal leads leave through its wall slot
     CHECK(log.findings().empty());
 }
 
+// ABT #2904 (Alf, 2026-12-09: "Route it up into the window"; 2026-12-10: "Finish the riser"). An RS set is a slab on a
+// closed pot round: its only opening for the terminal leads is where the slab's flats cut the wall, above the mating
+// plane. The drawing aimed the leads by probing the core at fixed heights, found the cup closed at every azimuth and
+// could not draw any RS winding whose leads start in the lower half. MKF now brings such a lead up into the opening
+// (ConnectionRoute::openingRiserX: along its row to a riser column that is free at its lane, up it to the opening's
+// first row, out on that row); the drawing takes that lead from MKF's waypoints and aims at the opening on the rows
+// the leads really leave on. Proven here on the two designs Alf approved as fixtures on 2026-12-10 (one layer of two
+// parallels; a Primary under a Secondary, no return): each is drawn and certified with no finding, and no conductor
+// shares volume with either core half. MKF plans the same two files in its own test.
+TEST_CASE("Real winding: an RS set's low terminal leads rise beside the winding and leave through the slab's opening (RS 30/19)",
+          "[realwinding][rsriser][abt2904]") {
+    for (const std::string file : {"realwinding_rs3019_round_2p_riser.json", "realwinding_rs3019_round_2w_riser.json"}) {
+        CAPTURE(file);
+        auto magneticJson = loadFixture(file);
+        auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+        mvb::MagneticBuilder builder;
+        mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+        cfg.useRealWindingGeometry = true;
+        cfg.paintCoating = false;   // copper: the drawing the gate judges
+        mvb::FindingLog log;
+        REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+        CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+        CHECK(log.findings().empty());
+        // The copper against the core, measured: the drawing itself never refuses on it.
+        const auto named = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                                 mvb::DEFAULT_WIRE_POLYGON_SEGMENTS, mvb::DEFAULT_CORE_POLYGON_SEGMENTS,
+                                                 /*paintCoating=*/false, /*emitCoatingShells=*/false,
+                                                 /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0,
+                                                 /*useRealWindingGeometry=*/true, /*femReady=*/false);
+        gp_Trsf toMm;
+        toMm.SetScale(gp_Pnt(0, 0, 0), 1000.0);
+        std::vector<std::pair<std::string, TopoDS_Shape>> corePieces, conductors;
+        for (const auto& ns : named) {
+            if (ns.role == mvb::Role::Core)
+                corePieces.emplace_back(ns.name, BRepBuilderAPI_Transform(ns.shape, toMm).Shape());
+            else if (ns.role == mvb::Role::Turn)
+                conductors.emplace_back(ns.name, BRepBuilderAPI_Transform(ns.shape, toMm).Shape());
+        }
+        CHECK(corePieces.size() == 2);    // the slab and the round half
+        CHECK(conductors.size() == 2);    // two parallels, or a Primary and a Secondary
+        for (const auto& [conductorName, conductor] : conductors)
+            for (const auto& [coreName, corePiece] : corePieces) {
+                INFO("'" << conductorName << "' against '" << coreName << "'");
+                double shared = 0.0;
+                for (TopExp_Explorer ex(conductor, TopAbs_SOLID); ex.More(); ex.Next()) {
+                    Bnd_Box pieceBox, coreBox;
+                    BRepBndLib::Add(ex.Current(), pieceBox);
+                    BRepBndLib::Add(corePiece, coreBox);
+                    if (pieceBox.IsOut(coreBox)) continue;
+                    shared += commonVolume(ex.Current(), corePiece);
+                }
+                CHECK(shared <= 1e-6);   // mm^3, the measure the assembler applies to copper
+            }
+    }
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent
