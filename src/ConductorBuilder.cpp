@@ -10872,7 +10872,6 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                            double wireR, const std::string& who, double rollIn, double rollOut, bool /*report*/,
                                            const FilletClears& clears = {}, size_t* uncleared = nullptr,
                                            std::string* witness = nullptr) -> size_t {
-        const std::vector<Primitive> before = chain;
         const size_t unclearedBefore = uncleared ? *uncleared : 0;
         // ABT #2274 item E (agent 48): the fan's own lead model (who "... (fan...)": an idealised stub on a whole-turn
         // helix, not the emitted chain -- 06 P1 entrance: 93.5 deg there against 82.9 deg drawn) is not the corner MKF
@@ -10894,9 +10893,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             << (witness ? *witness : std::string("a terminal corner of ") + who)
             << " At MKF's bend " << leadBendRadius(winding, parallel) << " m no fillet clears; it is drawn "
             << "sharp (bisection mitre).\n";
-        chain = before;
+        // Only the corner that does not clear is sharp: filletTerminalCorners left it as it was and bent the others.
         *uncleared = unclearedBefore;
-        return 0;
+        return n;
     };
     struct PureFillet { std::vector<Primitive> chain; size_t filleted = 0; std::string error; };
     std::map<std::string, PureFillet> pureFilletCache;

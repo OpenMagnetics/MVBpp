@@ -591,6 +591,33 @@ TEST_CASE("Real winding: an RS set's low terminal leads rise beside the winding 
     }
 }
 
+// A bend whose drawn arc does not clear the other copper is left sharp, and only that bend (Alf: "only round corner if
+// you can do it in the alloted space, NEVER more!"). On the adviser sweep's DS 42/29 litz inductor (two parallels wound
+// together) the second parallel's wrap over a return meets its return stub at a bend whose arc, at MKF's radius, comes
+// into the first parallel's wrap beside it. The re-search that proves each bend used to give up on the whole conductor
+// there and the drawing was refused; now that corner alone stays the sharp corner MKF judged, the other bends are
+// drawn, and the corner is reported as SharpCornerBendDoesNotClear. The design does not fit its window (1.1 mm past its
+// outer side), which is reported as before and is not what this test is about. The fixture is the sweep's
+// inductor_DS_LITZ.json, unchanged (approved by Alf as this test's design on 2026-12-11).
+TEST_CASE("Real winding: a bend whose arc does not clear the copper beside it stays sharp and is reported, the rest is drawn (DS 42/29 litz)",
+          "[realwinding][sharpcorner]") {
+    auto magneticJson = loadFixture("sweep_inductor_ds_litz_sharp_corner.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.count(mvb::FindingKind::SharpCornerBendDoesNotClear) > 0);
+    for (const auto& found : log.findings()) {
+        INFO(found.message);
+        CHECK((found.kind == mvb::FindingKind::SharpCornerBendDoesNotClear ||
+               found.kind == mvb::FindingKind::RealWindingLayoutOutsideWindow));
+    }
+}
+
 // ABT #2489 (the web's 3D viewer, which draws the wire at its outer diameter): on this E 16/12/5 design the Primary's
 // first turn rejoins its climb through a slope change of 0.61 degrees, rounded at MKF's wire bend radius. A wire drawn at
 // its outer diameter cannot be swept round that bend, so the display drawing draws it as the corner of its tangent

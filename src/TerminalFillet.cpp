@@ -1011,11 +1011,19 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
     // ABT #2274 (Alf, 2026-11-13): every corner here is ONE planar 90-degree bend at MKF's radius, or sharp and
     // reported -- never a rolled biarc, so the fan's rolls, the slanted step and the per-candidate clearance search
     // have nothing left to choose. The bend is judged with the rest of the copper by the enamel gate.
-    (void)entranceRoll; (void)exitRoll; (void)clears; (void)uncleared; (void)witness; (void)allowSlant;
+    // The one bend is still proven where the caller hands a proof (`clears`, the re-search of a corner whose drawn bend
+    // reached other copper): a bend that does not clear in the space it has is not drawn, the corner stays sharp and is
+    // counted in `uncleared` with its witness (Alf: "only round corner if you can do it in the alloted space, NEVER
+    // more!"). transformer_P_LITZ: the Secondary's entrance bend 21.5 nm into its sibling's first wrap, which rides
+    // over a return there; the sharp corner MKF judged clears it.
+    (void)entranceRoll; (void)exitRoll; (void)allowSlant;
     for (size_t i = 0; i + 1 < prims.size(); ++i) {
         const bool exitCorner = cornerOf(prims[i], prims[i + 1]);
         const bool entranceCorner = cornerOf(prims[i + 1], prims[i]);
         if (!exitCorner && !entranceCorner) continue;
+        const size_t cornerAt = i;
+        std::vector<Primitive> beforeBend;
+        if (clears) beforeBend = prims;
         const size_t stubIdx = exitCorner ? i : i + 1;
         size_t leadIdx = exitCorner ? i + 1 : i;
         const std::string stubLabel = prims[stubIdx].label;
@@ -1452,6 +1460,16 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
                                  stubLabel.c_str(), exitCorner ? "EXIT" : "ENTRANCE", R * 1e3, L * 1e3,
                                  a.radius * 1e3, intoNb ? " (into the neighbouring piece)" : "", Pc.X(), Pc.Y(), Pc.Z(),
                                  Q.X(), Q.Y(), Q.Z(), farEnd.X(), farEnd.Y(), farEnd.Z());
+                if (clears) {
+                    std::string why;
+                    if (!clears({prims[insertAt]}, &why)) {
+                        prims = beforeBend;   // the corner as it was: sharp
+                        i = cornerAt;
+                        --done;
+                        if (uncleared) ++*uncleared;
+                        if (witness) *witness = why;
+                    }
+                }
                 continue;
             }
             // The lead-slot planner's trial lead (who "... (fan)") is not the emitted chain: a corner it cannot bend is
