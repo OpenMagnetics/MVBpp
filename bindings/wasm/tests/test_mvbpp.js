@@ -3,6 +3,11 @@
  *
  * Run with:  node bindings/wasm/tests/test_mvbpp.js
  * Requires:  bindings/wasm/dist/mvbpp.js  (built via `npm run build`)
+ *
+ * ABT #631: dist/ is the SHIPPED module, not necessarily the one you just built —
+ * a green run here says nothing about build-wasm/ until it has been copied over.
+ * Point the suite at a fresh build before copying:
+ *     MVBPP_WASM_JS=build-wasm/mvbpp.js node tests/test_mvbpp.js
  */
 
 'use strict';
@@ -10,7 +15,9 @@
 const fs   = require('fs');
 const path = require('path');
 
-const DIST_JS   = path.resolve(__dirname, '../dist/mvbpp.js');
+const DIST_JS   = process.env.MVBPP_WASM_JS
+    ? path.resolve(process.env.MVBPP_WASM_JS)
+    : path.resolve(__dirname, '../dist/mvbpp.js');
 const TESTS_DIR = __dirname;
 
 // ── tiny test harness ─────────────────────────────────────────────────────────
@@ -78,28 +85,36 @@ async function main() {
     // below keep exercising that default. rawDraw* keep the unwrapped handles
     // for the explicit copper-vs-coating test.
     const rawDrawMagnetic = mvbpp.drawMagnetic.bind(mvbpp);
+    // Bind BEFORE the wrappers below, or "raw" would still carry the appended paintCoating.
+    const rawDrawTurns = mvbpp.drawTurns.bind(mvbpp);
     for (const fn of ['drawMagnetic', 'drawMagneticToPath',
                       'drawTurns', 'drawTurnsToPath',
                       'drawWinding', 'drawWindingToPath']) {
         const orig = mvbpp[fn].bind(mvbpp);
         mvbpp[fn] = (...a) => orig(...a, /*paintCoating=*/true);
     }
-    // drawMagnetic / drawMagneticToPath ALSO gained two trailing real-winding arguments
+    // drawMagnetic / drawTurns (+ *ToPath) ALSO take two trailing real-winding arguments
     // (useRealWindingGeometry, femReady). They are documented as optional, but embind enforces
     // exact arity, so they must be PASSED -- undefined selects the documented default (per-turn
-    // closed loops, fast drawing compound). Without this every drawMagnetic test fails with
+    // closed loops, fast drawing compound). Without this every such test fails with
     // "called with 10 arguments, expected 12", which looks like a broken binding rather than a
-    // stale test.
-    for (const fn of ['drawMagnetic', 'drawMagneticToPath']) {
+    // stale test. rawDrawTurns (bound above) keeps the unwrapped handle for the
+    // real-winding test.
+    for (const fn of ['drawMagnetic', 'drawMagneticToPath',
+                      'drawTurns', 'drawTurnsToPath']) {
         const orig = mvbpp[fn].bind(mvbpp);
         mvbpp[fn] = (...a) => orig(...a, /*useRealWindingGeometry=*/undefined,
                                         /*femReady=*/undefined);
     }
 
-    // Use concentric_rectangular_column_one_turn.json — concentric_basic.json
-    // triggers a MKF bug (CORE_SHAPE_NOT_FOUND: EI 101/50) in the WASM build.
-    const basicJson = loadMagneticJson('concentric_rectangular_column_one_turn.json');
-    const etdJson   = loadMagneticJson('ETD49_N87_10uH_5T.json');
+    // concentric_basic.json is the BY-NAME fixture (bobbin "basic", shape "E 19/8/5"),
+    // the shape of design the frontend actually sends. It used to die in the WASM build
+    // with CORE_SHAPE_NOT_FOUND: EI 101/50 (ABT #631) and was swapped out for the
+    // fully-inline fixture, which hid the whole by-name path from these tests. Keep BOTH:
+    // the by-name one is the regression guard.
+    const basicJson    = loadMagneticJson('concentric_rectangular_column_one_turn.json');
+    const byNameJson   = loadMagneticJson('concentric_basic.json');
+    const etdJson      = loadMagneticJson('ETD49_N87_10uH_5T.json');
 
     // ── drawMagnetic ─────────────────────────────────────────────────────────
 
@@ -129,6 +144,15 @@ async function main() {
         );
     });
 
+    // ABT #631: a design whose bobbin AND core shape are given BY NAME must build.
+    // This is what the frontend sends, and what the whole browser build died on.
+    test('drawMagnetic builds a by-name design (bobbin "basic", shape by name) — ABT #631', () => {
+        const result = mvbpp.drawMagnetic(byNameJson, ...NO_SIDE);
+        assert(result instanceof Uint8Array, 'Expected Uint8Array');
+        assert(result.length > 1000, `Too small: ${result.length} bytes`);
+        assert(isStepBytes(result), 'Does not start with ISO-10303-21');
+    });
+
     test('ETD49 produces valid STEP', () => {
         const result = mvbpp.drawMagnetic(etdJson, ...NO_SIDE);
         assert(isStepBytes(result), 'ETD49 STEP header invalid');
@@ -156,8 +180,28 @@ async function main() {
         const coating = rawDrawMagnetic(etdJson, ...STL_3D, true,  undefined, undefined);
         const copper  = rawDrawMagnetic(etdJson, ...STL_3D, false, undefined, undefined);
         assert(coating.length > 0 && copper.length > 0, 'both outputs non-empty');
-        assert(coating.length !== copper.length,
-            `copper geometry (${copper.length}) must differ from coating (${coating.length})`);
+        // The drawn solid is measured, not the size of the file: the same turns at two diameters
+        // triangulate into the same number of facets, so the byte counts are equal (they differed
+        // only while the turns imprinted the bobbin, ABT #2489).
+        const stlVolume = (u8) => {
+            const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            const triangles = view.getUint32(80, true);
+            assert(u8.length === 84 + 50 * triangles, 'binary STL');
+            let sixVolumes = 0.0;
+            for (let t = 0; t < triangles; ++t) {
+                const p = [];
+                for (let k = 0; k < 9; ++k) p.push(view.getFloat32(84 + 50 * t + 12 + 4 * k, true));
+                sixVolumes += p[0] * (p[4] * p[8] - p[5] * p[7])
+                            - p[1] * (p[3] * p[8] - p[5] * p[6])
+                            + p[2] * (p[3] * p[7] - p[4] * p[6]);
+            }
+            return sixVolumes / 6.0;
+        };
+        const coatingVolume = stlVolume(coating);
+        const copperVolume  = stlVolume(copper);
+        assert(coatingVolume > 0.0 && copperVolume > 0.0, 'both drawings enclose a volume');
+        assert(copperVolume < coatingVolume * (1.0 - 1e-4),
+            `the copper drawing (${copperVolume}) must be smaller than the coating one (${coatingVolume})`);
     });
 
     test('paintCoating=undefined defaults to coating (frontend default)', () => {
@@ -296,6 +340,82 @@ async function main() {
         assert(isStepBytes(result), 'drawTurns STEP header invalid');
     });
 
+    // drawTurns gained the real-winding form so a viewer that draws core, bobbin and
+    // turns as SEPARATE meshes can show the real copper — the single-call drawMagnetic
+    // assembly is not an option there, since each component needs its own colour and
+    // visibility toggle.
+    test('drawTurns builds real-winding conductors, and they differ from the loops', () => {
+        const ideal = rawDrawTurns(etdJson, ...NO_SIDE, true, false, false);
+        const real  = rawDrawTurns(etdJson, ...NO_SIDE, true, true,  false);
+        assert(isStepBytes(ideal), 'ideal drawTurns STEP header invalid');
+        assert(isStepBytes(real), 'real-winding drawTurns STEP header invalid');
+        assert(real.length > 1000, `real-winding turns too small: ${real.length}`);
+        // One continuous body per (winding, parallel) vs one closed loop per turn is a
+        // different topology; identical bytes would mean the flag did nothing.
+        assert(real.length !== ideal.length,
+               'real-winding turns are byte-identical to the idealised ones');
+    });
+
+    // ABT #2489: a whole 3D STL at the outer diameter is only looked at, so its real winding is triangulated
+    // straight from the wire's path: one closed skin per conductor. The same drawing at another scale works on the
+    // CAD solids, one closed skin per piece of wire. Both are drawings of one wire and enclose the same copper.
+    test('a real-winding 3D STL is one closed skin drawn from the path, with the copper of the solids', () => {
+        const skinOf = (u8, scale) => {
+            const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            const triangles = view.getUint32(80, true);
+            const ids = new Map(), uses = new Map(), firstOn = new Map(), skin = [];
+            const skinOfTriangle = t => { while (skin[t] !== t) { skin[t] = skin[skin[t]]; t = skin[t]; } return t; };
+            let sixVolumes = 0.0;
+            for (let t = 0; t < triangles; ++t) {
+                const p = [], id = [];
+                for (let k = 0; k < 9; ++k) p.push(view.getFloat32(84 + 50 * t + 12 + 4 * k, true) / scale);
+                for (let v = 0; v < 3; ++v) {
+                    const key = [0, 1, 2].map(a => Math.round(p[3 * v + a] * 1e4)).join(',');   // welded at 0.1 um
+                    if (!ids.has(key)) ids.set(key, ids.size);
+                    id.push(ids.get(key));
+                }
+                sixVolumes += p[0] * (p[4] * p[8] - p[5] * p[7]) - p[1] * (p[3] * p[8] - p[5] * p[6])
+                            + p[2] * (p[3] * p[7] - p[4] * p[6]);
+                skin.push(-1);
+                if (id[0] === id[1] || id[1] === id[2] || id[0] === id[2]) continue;
+                skin[t] = t;
+                for (let v = 0; v < 3; ++v) {
+                    const a = id[v], b = id[(v + 1) % 3], edge = a < b ? a + ':' + b : b + ':' + a;
+                    uses.set(edge, (uses.get(edge) || 0) + 1);
+                    // Triangles that share an edge belong to one skin.
+                    if (firstOn.has(edge)) skin[skinOfTriangle(t)] = skinOfTriangle(firstOn.get(edge));
+                    else firstOn.set(edge, t);
+                }
+            }
+            let open = 0, crowded = 0, skins = 0;
+            for (const n of uses.values()) { if (n === 1) ++open; if (n > 2) ++crowded; }
+            for (let t = 0; t < triangles; ++t) if (skin[t] === t) ++skins;
+            return { triangles, volume: sixVolumes / 6.0, open, crowded, skins };
+        };
+        const picture = skinOf(rawDrawTurns(etdJson, '3D', 'XY', 0.0, 'stl', 1.0, 0, 'none', '', true, true, undefined), 1.0);   // exactly the 3D view's call
+        const solids  = skinOf(rawDrawTurns(etdJson, '3D', 'XY', 0.0, 'stl', 2.0, 0, 'none', '', true, true, undefined), 2.0);
+        assert(picture.triangles > 1000, `the picture has ${picture.triangles} triangles`);
+        assert(picture.open === 0 && picture.crowded === 0,
+            `the picture is not one closed skin: ${picture.open} open edges, ${picture.crowded} shared by more than two triangles`);
+        const conductors = JSON.parse(etdJson).coil.functionalDescription.reduce((n, w) => n + w.numberParallels, 0);
+        assert(picture.skins === conductors, `the picture has ${picture.skins} skins for ${conductors} conductors`);
+        assert(solids.open === 0 && solids.skins > picture.skins,
+            `the scaled drawing was expected to be the CAD solids, one closed skin per piece: ${solids.skins} skins, ${solids.open} open edges`);
+        assert(Math.abs(picture.volume - solids.volume) < 0.05 * solids.volume,
+            `the picture encloses ${picture.volume} mm3, the solids ${solids.volume} mm3`);
+    });
+
+    test('drawTurns real winding refuses a bare turns array instead of silently idealising', () => {
+        const enriched = mvbpp._enrichMagnetic(basicJson);
+        const turnsJson = JSON.stringify(JSON.parse(enriched).coil.turnsDescription);
+        let threw = null;
+        try { rawDrawTurns(turnsJson, ...NO_SIDE, true, true, false); }
+        catch (e) { threw = String(e.message || e); }
+        assert(threw !== null, 'expected a refusal for a bare turnsDescription array');
+        assert(/useRealWindingGeometry/.test(threw),
+               `error should name the flag, got: ${threw}`);
+    });
+
     // ── drawWinding ──────────────────────────────────────────────────────────
 
     console.log('\nmvbpp WASM — drawWinding');
@@ -392,6 +512,67 @@ async function main() {
             threw = true;
         }
         assert(threw, 'Expected exception for invalid side');
+    });
+
+    // ── mesher ────────────────────────────────────────────────────────────────
+
+    console.log('\nmvbpp WASM — mesher');
+    console.log('─'.repeat(50));
+
+    test('meshBuildRevision reports the linked gmsh fork and MMG', () => {
+        const rev = JSON.parse(mvbpp.meshBuildRevision());
+        // gmsh answers this itself at run time: the fork's om-4.15.2 build, not a checkout.
+        // The commit is abbreviated as git chooses (7 in a fresh clone, more in a big repo).
+        assert(/^4\.15\.2-git-[0-9a-f]{7,40}$/.test(rev.gmsh), `gmsh version: ${rev.gmsh}`);
+        assert(!/\bMetis\b/.test(rev.gmshBuildOptions), `gmsh built with Metis: ${rev.gmshBuildOptions}`);
+        assert(rev.mmg === '5.8.0', `mmg version: ${rev.mmg}`);
+        for (const k of ['mvbpp', 'mkf', 'mas'])
+            assert(/^[0-9a-f]{40}(-dirty)?$/.test(rev[k]), `${k} revision: ${rev[k]}`);
+    });
+
+    // A REAL 3D mesh in the module. Without it the suite meshed nothing, and the refinement-rate
+    // monitor's reader thread made every 3D mesh in the browser fail ("thread constructor failed:
+    // Resource temporarily unavailable" -- the module is single-threaded) while all tests passed.
+    // ETD49 with 5 turns is the smallest fixture here that real winding accepts: ~40 s, ~14 k nodes.
+    test('meshMagnetic meshes a magnetic in 3D: core, winding and air tets, ports, sidecars', () => {
+        const recipe = { air: { target_m: 0.01 }, core: { target_m: 0.003 },
+                         geometry: { no_bobbin: true, weld_all: true }, mesher: { algo3d_chain: '1,10' } };
+        const r = JSON.parse(mvbpp.meshMagnetic(loadMagneticJson('ETD49_N87_10uH_5T.json'),
+                                                JSON.stringify(recipe), 'msh2', 'm', '{}'));
+        const names = {};
+        const pn = /\$PhysicalNames\n\d+\n([\s\S]*?)\$EndPhysicalNames/.exec(r.mesh);
+        assert(pn, 'the mesh has no $PhysicalNames section');
+        for (const l of pn[1].trim().split('\n')) {
+            const m = /^(\d+) (\d+) "(.*)"$/.exec(l);
+            assert(m, `physical name line: ${l}`);
+            names[m[3]] = { dim: +m[1], tag: +m[2] };
+        }
+        for (const region of ['air', 'core', 'winding_Primary'])
+            assert(names[region] && names[region].dim === 3, `no 3D region '${region}' in ${Object.keys(names)}`);
+        for (const surface of ['outer', 'term0', 'term1'])
+            assert(names[surface] && names[surface].dim === 2, `no surface '${surface}' in ${Object.keys(names)}`);
+        const nodes = +/\$Nodes\n(\d+)/.exec(r.mesh)[1];
+        assert(nodes > 1000, `only ${nodes} nodes`);
+        const tets = {};
+        const el = /\$Elements\n\d+\n([\s\S]*?)\$EndElements/.exec(r.mesh)[1];
+        for (const l of el.split('\n')) {
+            const f = l.split(' ');
+            if (f[1] === '4') tets[f[3]] = (tets[f[3]] || 0) + 1;
+        }
+        for (const region of ['air', 'core', 'winding_Primary'])
+            assert(tets[names[region].tag] > 100, `region '${region}' has ${tets[names[region].tag] || 0} tets`);
+        for (const suffix of ['.path', '.leads.json', '.recipe.json'])
+            assert(typeof r.sidecars[suffix] === 'string' && r.sidecars[suffix].length > 0, `no sidecar ${suffix}`);
+        // The module can be asked again. The mesher used to leave MVB_FAN_TERMINALS_ON_PLANE in the module's
+        // environment, and every later call was refused before it read its recipe ("the process environment already
+        // sets ..."). A recipe with an unknown key is refused for THAT reason when the call gets as far as reading it.
+        let second = '';
+        try {
+            mvbpp.meshMagnetic(loadMagneticJson('ETD49_N87_10uH_5T.json'), JSON.stringify({ no_such_section: { x: 1 } }), 'msh2', 'm', '{}');
+        } catch (e) {
+            second = String(e.message || e);
+        }
+        assert(/unknown key/.test(second) && !/environment already sets/.test(second), `second call: ${second}`);
     });
 
     // ── error handling ────────────────────────────────────────────────────────

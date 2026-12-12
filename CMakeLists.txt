@@ -16,11 +16,59 @@ include(ExternalProject)
 # ============================================================================
 # OpenCASCADE 7.9.3 — build from source, minimal configuration
 # ============================================================================
-set(OCCT_PREFIX "${CMAKE_BINARY_DIR}/occt-install")
+# OCCT install location. Deliberately OUTSIDE the build tree by default: OCCT takes ~20 minutes
+# to compile, and putting it under build/ meant (a) any build-tree wipe destroyed it, and (b) every
+# clean build produced a FRESH OCCT binary -- so the geometry kernel underneath the whole pipeline
+# was not reproducible from one build to the next. A shared, built-once install makes OCCT a fixed
+# input rather than a per-build variable. Override with -DOCCT_PREFIX=... to isolate a build.
+set(OCCT_PREFIX "$ENV{HOME}/OpenMagnetics/occt-7.9.3-install"
+    CACHE PATH "OCCT 7.9.3 install prefix (shared across build trees; built once)")
 
+# The toolkits MVB++ links. This list is the SINGLE SOURCE OF TRUTH: the ExternalProject's
+# BUILD_BYPRODUCTS below is derived from it, so the two can never drift apart. They HAD drifted --
+# BUILD_BYPRODUCTS named 27 toolkits while this list links 46 -- which made a FROM-SCRATCH Ninja
+# build impossible: ninja refuses a link input that neither exists nor has a rule ("libTKV3d.a,
+# needed by libmvb++.so, missing and no known rule to make it"). It only ever worked because a
+# previously-built occt-install was already on disk; wiping the build tree exposed it.
+set(OCCT_ESSENTIAL_LIBS
+    TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep
+    TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKMesh TKShHealing
+    TKCDF TKLCAF TKXSBase TKXCAF TKCAF TKVCAF TKBin TKXml TKStd
+    TKOffset TKRWMesh TKDESTEP TKDEIGES TKDESTL
+    TKV3d TKService TKHLR TKFillet TKFeat
+    TKBinL TKStdL TKXmlL TKBinXCAF TKXmlXCAF
+    TKDE TKDECascade
+    TKTObj TKBinTObj TKXmlTObj
+    TKDEGLTF TKDEOBJ TKDEPLY TKDEVRML
+)
+# Full paths of the static toolkit archives: libTKernel.a on Linux/macOS, TKernel.lib on MSVC.
+set(OCCT_STATIC_LIB_FILES "")
+foreach(_l ${OCCT_ESSENTIAL_LIBS})
+    list(APPEND OCCT_STATIC_LIB_FILES
+        "${OCCT_PREFIX}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}${_l}${CMAKE_STATIC_LIBRARY_SUFFIX}")
+endforeach()
+set(OCCT_BYPRODUCTS ${OCCT_STATIC_LIB_FILES})
+
+# A prefix that already holds every toolkit is reused, never rebuilt: re-running the
+# ExternalProject from a fresh build tree reinstalls OCCT over a prefix other builds are linking.
+# (The wheel CI relies on this too: one OCCT build per job serves every Python version.)
+set(_occt_installed TRUE)
+foreach(_b ${OCCT_BYPRODUCTS})
+    if(NOT EXISTS "${_b}")
+        set(_occt_installed FALSE)
+    endif()
+endforeach()
+if(_occt_installed)
+    message(STATUS "OCCT: reusing the install at ${OCCT_PREFIX}")
+    add_custom_target(occt_external)
+else()
 ExternalProject_Add(
     occt_external
     URL https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V7_9_3.tar.gz
+    # Explicit Release config: under a multi-config generator (Visual Studio, used for the
+    # Windows wheel) a bare `cmake --build` builds Debug, whose archives the Release link rejects.
+    BUILD_COMMAND   ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release
+    INSTALL_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --target install
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
@@ -41,68 +89,49 @@ ExternalProject_Add(
         -DCMAKE_INSTALL_PREFIX=${OCCT_PREFIX}
         -DINSTALL_DIR_LIB=lib
         -DINSTALL_DIR_INCLUDE=include/opencascade
-    BUILD_BYPRODUCTS
-        ${OCCT_PREFIX}/lib/libTKernel.a
-        ${OCCT_PREFIX}/lib/libTKMath.a
-        ${OCCT_PREFIX}/lib/libTKG2d.a
-        ${OCCT_PREFIX}/lib/libTKG3d.a
-        ${OCCT_PREFIX}/lib/libTKGeomBase.a
-        ${OCCT_PREFIX}/lib/libTKBRep.a
-        ${OCCT_PREFIX}/lib/libTKGeomAlgo.a
-        ${OCCT_PREFIX}/lib/libTKTopAlgo.a
-        ${OCCT_PREFIX}/lib/libTKPrim.a
-        ${OCCT_PREFIX}/lib/libTKBO.a
-        ${OCCT_PREFIX}/lib/libTKBool.a
-        ${OCCT_PREFIX}/lib/libTKMesh.a
-        ${OCCT_PREFIX}/lib/libTKShHealing.a
-        ${OCCT_PREFIX}/lib/libTKCDF.a
-        ${OCCT_PREFIX}/lib/libTKLCAF.a
-        ${OCCT_PREFIX}/lib/libTKXSBase.a
-        ${OCCT_PREFIX}/lib/libTKXCAF.a
-        ${OCCT_PREFIX}/lib/libTKCAF.a
-        ${OCCT_PREFIX}/lib/libTKVCAF.a
-        ${OCCT_PREFIX}/lib/libTKBin.a
-        ${OCCT_PREFIX}/lib/libTKXml.a
-        ${OCCT_PREFIX}/lib/libTKStd.a
-        ${OCCT_PREFIX}/lib/libTKOffset.a
-        ${OCCT_PREFIX}/lib/libTKRWMesh.a
-        ${OCCT_PREFIX}/lib/libTKDESTEP.a
-        ${OCCT_PREFIX}/lib/libTKDEIGES.a
-        ${OCCT_PREFIX}/lib/libTKDESTL.a
+    BUILD_BYPRODUCTS ${OCCT_BYPRODUCTS}
     USES_TERMINAL_BUILD TRUE
 )
+endif()
 
 add_library(occt INTERFACE)
 add_dependencies(occt occt_external)
 target_include_directories(occt INTERFACE ${OCCT_PREFIX}/include/opencascade)
 target_link_directories(occt INTERFACE ${OCCT_PREFIX}/lib)
 
-set(OCCT_ESSENTIAL_LIBS
-    TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep
-    TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKMesh TKShHealing
-    TKCDF TKLCAF TKXSBase TKXCAF TKCAF TKVCAF TKBin TKXml TKStd
-    TKOffset TKRWMesh TKDESTEP TKDEIGES TKDESTL
-    TKV3d TKService TKHLR TKFillet TKFeat
-    TKBinL TKStdL TKXmlL TKBinXCAF TKXmlXCAF
-    TKDE TKDECascade
-    TKTObj TKBinTObj TKXmlTObj
-    TKDEGLTF TKDEOBJ TKDEPLY TKDEVRML
-)
 # OCCT 7.9.3 toolkits have circular dependencies (e.g. TKGeomAlgo <-> TKMath),
 # which no single left-to-right ordering of static archives can satisfy — GNU ld
 # would drop symbols pulled later (undefined references to math_FunctionSet,
 # GProp_PGProps, ...). Wrap the whole set in --start-group/--end-group so ld
 # iterates the archives until all cross-references resolve. Use full .a paths so
 # the group survives CMake's link-item processing.
-set(_occt_group_libs)
-foreach(_lib ${OCCT_ESSENTIAL_LIBS})
-    list(APPEND _occt_group_libs "${OCCT_PREFIX}/lib/lib${_lib}.a")
-endforeach()
-target_link_libraries(occt INTERFACE
-    -Wl,--start-group
-    ${_occt_group_libs}
-    -Wl,--end-group
-)
+# Apple ld64 and MSVC link.exe already search archives repeatedly, so they take the plain list,
+# plus the system libraries OCCT's EXTERNLIB files name for the toolkits above (static OCCT
+# does not carry them along): TKernel/TKService/TKV3d on Windows; TKService (Cocoa windows,
+# IOKit) and TKV3d (OpenGL) on macOS.
+if(UNIX AND NOT APPLE)
+    target_link_libraries(occt INTERFACE
+        -Wl,--start-group
+        ${OCCT_STATIC_LIB_FILES}
+        -Wl,--end-group
+    )
+elseif(APPLE)
+    target_link_libraries(occt INTERFACE
+        ${OCCT_STATIC_LIB_FILES}
+        objc "-framework AppKit" "-framework IOKit" "-framework OpenGL")
+elseif(WIN32)
+    target_link_libraries(occt INTERFACE
+        ${OCCT_STATIC_LIB_FILES}
+        advapi32 gdi32 user32 ws2_32 psapi winmm opengl32)
+endif()
+
+# MSVC: large TUs (MKF, ConductorBuilder.cpp) need /bigobj, as PyOpenMagnetics' Windows build of
+# MKF does; the sources are UTF-8 (µ, ×, — in literals and comments), hence /utf-8.
+# /MP: compile a project's files in parallel. MSBuild otherwise builds one file at a time inside each
+# project, and MKF is one large project (a Windows wheel spent ~65 min per Python version in it).
+if(MSVC)
+    add_compile_options(/bigobj /utf-8 /MP)
+endif()
 
 # ============================================================================
 # nlohmann/json — reused by both MKF and MVB++
@@ -134,15 +163,12 @@ set(INCLUDE_PYMKF     OFF CACHE BOOL "" FORCE)
 set(ENABLE_MATPLOTPP  OFF CACHE BOOL "" FORCE)
 set(ENABLE_NGSPICE    OFF CACHE BOOL "" FORCE)
 
-# MKF main on GitHub depends on a MAS commit that is local-only (not yet pushed).
-# Use file:// clones from the local repos so FetchContent pulls the exact working
-# versions.  Switch both to https://github.com/OpenMagnetics/{MAS,MKF}.git once
-# the pending MAS commit is pushed.
-set(_MAS_LOCAL "file:///home/alf/OpenMagnetics/MAS")
-# MKF's drum-family commits (dc046242..) are local-only too: they need the MAS
-# openShape schema, whose push is blocked on the MAS LFS budget (ABT #296).
-# Switch back to https://github.com/OpenMagnetics/MKF.git once both are pushed.
-set(_MKF_LOCAL "file:///home/alf/OpenMagnetics/MKF")
+# Both repos are fetched from GitHub: the commits MVB++ needs (MAS febef0f with
+# the bobbin base/divider schema, MKF 6b23d51a with Bobbin::get_pin_rails and
+# Coil::terminal_exit_slots) are pushed, so the build no longer has to read the
+# developer's local clones -- which may be dirty or mid-rebase in a shared box.
+set(_MAS_LOCAL "https://github.com/OpenMagnetics/MAS.git")
+set(_MKF_LOCAL "https://github.com/OpenMagnetics/MKF.git")
 
 FetchContent_Declare(
     MAS
@@ -173,6 +199,9 @@ FetchContent_Declare(
     GIT_SHALLOW    FALSE
     GIT_SUBMODULES ""
 )
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MkfCheckout.cmake)
+# Take configure's own edits back out so the update step sees a clean checkout (see there).
+mvbpp_mkf_unplant("${_MKF_SRC}")
 FetchContent_GetProperties(MKF)
 if(NOT mkf_POPULATED)
     FetchContent_Populate(MKF)
@@ -233,18 +262,32 @@ add_library(mvb++ ${_mvbpp_lib_kind}
     src/SectionDrawing.cpp
     src/ProjectionDrawing.cpp
     src/SpacerBuilder.cpp
+    src/PinBuilder.cpp
+    src/BaseBuilder.cpp
+    src/ShuntBuilder.cpp
     src/FR4Builder.cpp
     src/StepExporter.cpp
     src/Symmetry.cpp
     src/Utils.cpp
+    src/DebugFloor.cpp
+    src/Finding.cpp
     src/TurnBuilder.cpp
     src/ConductorBuilder.cpp
+    src/TerminalFillet.cpp
+    # ABT #685: the ONE centreline -> copper assembler. Real-winding Coil geometry reaches
+    # OCCT only through this TU (Alf's rule); the six chunk primitives emit centrelines.
+    src/WireAssembler.cpp
+    src/DisplayTube.cpp
     src/BobbinBuilder.cpp
     src/shapes/ShapeBuilder.cpp
     src/shapes/ShapeDrum.cpp
     src/shapes/ShapeDrumRing.cpp
+    src/shapes/ShapeMolded.cpp
+    src/shapes/ShapeRod.cpp
+    src/shapes/ShapeDrumSemishielded.cpp
     src/shapes/ShapeE.cpp
     src/shapes/ShapeEp.cpp
+    src/shapes/ShapeEpc.cpp
     src/shapes/ShapeEpx.cpp
     src/shapes/ShapeLp.cpp
     src/shapes/ShapeEc.cpp
@@ -257,6 +300,7 @@ add_library(mvb++ ${_mvbpp_lib_kind}
     src/shapes/ShapeU.cpp
     src/shapes/ShapeUr.cpp
     src/shapes/ShapeUt.cpp
+    src/shapes/ShapeSlab.cpp
     src/shapes/Factory.cpp
 )
 set_target_properties(mvb++ PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -272,11 +316,25 @@ target_include_directories(mvb++ PUBLIC
     ${CMAKE_BINARY_DIR}/_deps/svg-src/src
 )
 
+# MSVC: <windows.h> defines `near` and `far` as empty macros, which MVB++ uses as identifiers;
+# cmake/msvc_windows_macros.h includes it first and drops them.
+if(MSVC)
+    target_compile_options(mvb++ PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/cmake/msvc_windows_macros.h")
+endif()
+
 target_link_libraries(mvb++ PUBLIC
     occt
     MKF
     nlohmann_json::nlohmann_json
 )
+
+# ============================================================================
+# MAS -> FEM mesh (gmsh + MMG), ABT #1588
+# ============================================================================
+option(MVBPP_BUILD_MESH "Build mvbpp_mesh (gmsh + MMG mesher)" ON)
+if(MVBPP_BUILD_MESH)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MvbMesh.cmake)
+endif()
 
 # ============================================================================
 # Tests
@@ -290,19 +348,47 @@ add_executable(mvb_tests
     tests/test_step_comparison.cpp
     tests/test_integration.cpp
     tests/test_json_integration.cpp
+    tests/test_core_coating.cpp
+    tests/test_corner_fit.cpp
+    tests/test_refusal.cpp
+    tests/test_debug_floor.cpp
+    tests/test_findings.cpp
+    tests/test_no_findings.cpp
     tests/test_symmetry.cpp
     tests/test_mas_battery.cpp
     tests/test_toroidal_topview.cpp
     tests/test_toroidal_single_turn_centered.cpp
     tests/test_oblong_planar_turn.cpp
     tests/test_real_winding.cpp
+    tests/test_terminal_lead_lengths.cpp
+    tests/test_toroid_mounting.cpp
     tests/test_section_projection.cpp
+    tests/test_spacers.cpp
+    tests/test_pins.cpp
+    tests/test_pinrail.cpp
+    tests/test_shunts.cpp
+    tests/test_named_roles.cpp
+    tests/test_conducting_default.cpp
+    tests/test_enamel_gate_verdict.cpp
+    tests/test_toroid_base.cpp
+    tests/test_step_roundtrip.cpp
+    tests/test_sleeves.cpp
+    tests/test_slab_cores.cpp
+    tests/test_bobbin_corner.cpp
+    tests/test_piece_and_plate.cpp
+    tests/test_multicolumn_turns.cpp
+    tests/test_display_tube.cpp
 )
+if(MVBPP_BUILD_MESH)
+    target_sources(mvb_tests PRIVATE tests/test_mesh_io.cpp)
+    target_link_libraries(mvb_tests PRIVATE mvbpp_mesh)
+endif()
 
 target_compile_definitions(mvb_tests PRIVATE
     REFERENCE_STEPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_steps"
     MAS_EXAMPLES_DIR="${CMAKE_BINARY_DIR}/_deps/mas-src/examples"
     MAS_DATA_DIR="${CMAKE_BINARY_DIR}/_deps/mas-src/data"
+    MKF_TEST_DATA_DIR="${_MKF_SRC}/tests/testData"
     # Locally-patched copies of MAS/examples/complete with stale wire/shape
     # refs corrected to valid DB entries (see tools/fix-mas-complete-examples.py).
     MAS_COMPLETE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/mas_complete_fixtures"
@@ -322,6 +408,19 @@ target_link_libraries(mvbpp_dump_turns PRIVATE mvb++)
 add_executable(mvbpp_section tools/mvbpp_section.cpp)
 target_link_libraries(mvbpp_section PRIVATE mvb++)
 
+add_executable(mvbpp_fitprobe tools/mvbpp_fitprobe.cpp)
+target_link_libraries(mvbpp_fitprobe PRIVATE mvb++)
+
+# ABT #970 step 1: the foil meshing spike (bands only, no primitive in the product path).
+add_executable(mvbpp_foilspike tools/mvbpp_foilspike.cpp)
+target_link_libraries(mvbpp_foilspike PRIVATE mvb++)
+
+add_executable(mvbpp_pathprobe tools/mvbpp_pathprobe.cpp)
+target_link_libraries(mvbpp_pathprobe PRIVATE mvb++)
+
+add_executable(mvbpp_paint2d tools/mvbpp_paint2d.cpp)
+target_link_libraries(mvbpp_paint2d PRIVATE mvb++)
+
 add_executable(mvbpp_generate_bobbins tools/generate_mvbpp_bobbins.cpp)
 target_link_libraries(mvbpp_generate_bobbins PRIVATE occt)
 
@@ -339,22 +438,13 @@ if(BUILD_PYTHON_BINDINGS)
     )
     FetchContent_MakeAvailable(pybind11)
     pybind11_add_module(mvbpp bindings/python/mvbpp_python.cpp)
+    if(MSVC)
+        target_compile_options(mvbpp PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/cmake/msvc_windows_macros.h")
+    endif()
     install(TARGETS mvbpp
             LIBRARY DESTINATION .
             COMPONENT PythonModule
             EXCLUDE_FROM_ALL)
-
-    # Static OCCT requires --whole-archive when linked into a shared object
-    # to pull in all vtable/typeinfo symbols the linker would otherwise drop.
-    set(_occt_static_libs)
-    foreach(_lib ${OCCT_ESSENTIAL_LIBS})
-        list(APPEND _occt_static_libs "${OCCT_PREFIX}/lib/lib${_lib}.a")
-    endforeach()
-    target_link_options(mvbpp PRIVATE
-        "LINKER:--whole-archive"
-        ${_occt_static_libs}
-        "LINKER:--no-whole-archive"
-    )
 
     target_include_directories(mvbpp PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -363,8 +453,32 @@ if(BUILD_PYTHON_BINDINGS)
         ${CMAKE_BINARY_DIR}/_deps/spline-src/src
         ${CMAKE_BINARY_DIR}/_deps/magic-enum-src/include/magic_enum
     )
-    target_link_libraries(mvbpp PRIVATE
-        "-Wl,--whole-archive" mvb++ "-Wl,--no-whole-archive")
+
+    # Static OCCT and mvb++ are linked WHOLE into the module, to pull in all vtable/typeinfo
+    # symbols the linker would otherwise drop. Each linker spells it differently.
+    if(UNIX AND NOT APPLE)
+        target_link_options(mvbpp PRIVATE
+            "LINKER:--whole-archive"
+            ${OCCT_STATIC_LIB_FILES}
+            "LINKER:--no-whole-archive"
+        )
+        target_link_libraries(mvbpp PRIVATE
+            "-Wl,--whole-archive" mvb++ "-Wl,--no-whole-archive")
+    elseif(APPLE)
+        foreach(_a ${OCCT_STATIC_LIB_FILES})
+            target_link_options(mvbpp PRIVATE "LINKER:-force_load,${_a}")
+        endforeach()
+        target_link_options(mvbpp PRIVATE "LINKER:-force_load,$<TARGET_FILE:mvb++>")
+        target_link_libraries(mvbpp PRIVATE mvb++)
+    elseif(MSVC)
+        # OCCT is NOT whole-archived here: every OCCT .lib carries its own version resource (.res), and
+        # /WHOLEARCHIVE pulls them all in, which link.exe refuses (LNK1241 "resource file already
+        # specified"). link.exe resolves the OCCT objects mvb++ needs from the plain list on `occt`.
+        target_link_options(mvbpp PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:mvb++>")
+        target_link_libraries(mvbpp PRIVATE mvb++)
+    else()
+        message(FATAL_ERROR "BUILD_PYTHON_BINDINGS: no whole-archive link recipe for this toolchain")
+    endif()
 
     # Static OCCT's TKService references X11 symbols (XOpenDisplay,
     # XGetVisualInfo, XGetWindowAttributes) for offscreen visual queries.

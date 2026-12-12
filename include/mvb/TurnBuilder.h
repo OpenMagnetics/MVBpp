@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <vector>
 
 #include "MAS.hpp"
 #include "mvb/Utils.h"
@@ -8,6 +10,13 @@
 #include <vector>
 
 namespace mvb {
+
+// The CONDUCTING cross-section of a MAS wire, {width, height} in metres: round -> {d, d};
+// rectangular/planar -> {w, h}; LITZ -> the bare bundle treated as one solid conductor, its
+// diameter from MKF's Wire::get_outer_diameter_bare_litz (capped by the catalogue outer
+// diameter). The single source of truth for what MVB++ draws as copper and what OMFEM's
+// level-set mesher carves; throws (no silent fallback) when the wire lacks the data.
+std::pair<double, double> conducting_dimensions(const MAS::Wire& wire);
 
 class TurnBuilder {
 public:
@@ -23,6 +32,10 @@ public:
         double halfWidth = 0.0;    // column width/2 + bobbin columnThickness
         double halfDepth = 0.0;    // column depth/2 + bobbin columnThickness
         MAS::ColumnShape shape = MAS::ColumnShape::RECTANGULAR;
+        // RECTANGULAR / IRREGULAR: the outer corner radius of the leg's former, MKF's moulded corner
+        // (Bobbin::get_moulded_outside_corner_radius of the leg's corner and the column thickness, as
+        // Coil::get_wound_column_frame_for_section). A closed turn bends concentric with it (ABT #2738).
+        double formerCornerRadius = 0.0;
     };
 
     // GLOBAL setting: fuse each turn's sub-solid compound (straight segments + corner pieces) into
@@ -35,8 +48,8 @@ public:
     static bool fuseTurnParts();
 
     // paintCoating: true  → turn solid drawn at the OUTER (insulation) footprint
-    //                       (default; unchanged behaviour for visualisation).
-    //               false → turn solid drawn at the CONDUCTING (copper) footprint
+    //                       (the web viewer asks for this explicitly).
+    //               false → turn solid drawn at the CONDUCTING (copper) footprint (DEFAULT)
     //                       — what FEM winding-loss extraction must mesh. For
     //                       LITZ this is the bare bundle treated as a single
     //                       solid conductor (diameter from MKF).
@@ -47,8 +60,29 @@ public:
                                   bool isToroidal,
                                   int wirePolygonSegments = DEFAULT_WIRE_POLYGON_SEGMENTS,
                                   int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS,
-                                  bool paintCoating = true,
+                                  bool paintCoating = false,
                                   const std::optional<WoundColumnSpec>& woundColumn = std::nullopt);
+
+    // The centreline of the closed turn buildTurn draws (same arguments, same dispatch: round,
+    // oblong or rectangular column, main or wound column), as a closed polyline in metres (the last
+    // point repeats the first), with the copper section that sweeps it. A faceted ring (round wire on a
+    // round column, wireRevolutionSegments > 0) is its N-gon of vertices; exact arcs are sampled
+    // finely enough that the polyline sags under 1 % of the wire radius. It places the mesher's
+    // chord-bound refinement on closed-turn builds whose turns are not circles about the column axis
+    // (ABT #2736). A toroidal turn throws: its path is not built here.
+    struct ClosedTurnCentreline {
+        std::vector<std::array<double, 3>> points;
+        double wireRadius = 0.0;      // half the smaller section side (round: the copper radius)
+        bool rectangular = false;     // buildTurn's rectangular-section test
+        double wireWidth = 0.0, wireHeight = 0.0;
+    };
+    static ClosedTurnCentreline closedTurnCentreline(const MAS::Turn& turn,
+                                                     const MAS::Wire& wire,
+                                                     const MAS::CoreBobbinProcessedDescription& bobbin,
+                                                     bool isToroidal,
+                                                     int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS,
+                                                     bool paintCoating = false,
+                                                     const std::optional<WoundColumnSpec>& woundColumn = std::nullopt);
 
     // Build a turn using ONLY the data on the Turn itself: coordinates,
     // dimensions, cross_sectional_shape, additional_coordinates and
@@ -73,6 +107,12 @@ public:
     // footprint, whereas the context-less overload can only fall back to the wire's own
     // diameters (a bare round wire then resolves to its CONDUCTING diameter — too thin
     // for paintCoating=true). Throws on missing wire data (no fallbacks).
+    // Whether a turn of this wire is drawn with a RECTANGULAR section: rectangular or planar
+    // wire, or a litz bundle MKF wound into a rectangular cell (its turn says rectangular).
+    static bool rectangularSection(const MAS::Wire& wire, const MAS::Turn& turn);
+    // The corner radius of that section: MKF's rounded-rectangle radius for compressed litz (the cell's
+    // with paintCoating, the copper's inside the serving without), 0 for every sharp rectangle.
+    static double sectionCornerRadius(const MAS::Wire& wire, const MAS::Turn& turn, bool paintCoating);
     static std::pair<double, double> wireDimensions(const MAS::Wire& wire, bool paintCoating);
     static std::pair<double, double> wireDimensions(const MAS::Wire& wire,
                                                     const MAS::Turn& turn,

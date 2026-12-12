@@ -1,4 +1,5 @@
 #include "mvb/BobbinBuilder.h"
+#include "constructive_models/Bobbin.h"
 #include "mvb/Utils.h"
 #include <TopExp_Explorer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
@@ -93,7 +94,26 @@ static void checkIsDone(const BRepAlgoAPI_Fuse& op, const char* ctx) {
     if (!op.IsDone()) throw std::runtime_error(std::string("BobbinBuilder: Fuse failed: ") + ctx);
 }
 
-TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescription& bobbin, double flangeThickness, bool axisIsY, int polygonSegments) {
+std::vector<NamedShape> BobbinBuilder::buildPinRailsNamed(const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails,
+                                                          const std::string& bobbinName) {
+    std::vector<NamedShape> out;
+    for (const auto& rail : pinRails) {
+        if (rail.centre.size() != 3 || rail.halfExtents.size() != 3 ||
+            !(rail.halfExtents[0] > 0.0) || !(rail.halfExtents[1] > 0.0) || !(rail.halfExtents[2] > 0.0))
+            throw std::invalid_argument("BobbinBuilder: pin rail '" + rail.name + "' of bobbin '" + bobbinName +
+                                        "' is not a box with three positive half extents");
+        gp_Pnt corner(rail.centre[0] - rail.halfExtents[0], rail.centre[1] - rail.halfExtents[1],
+                      rail.centre[2] - rail.halfExtents[2]);
+        out.emplace_back(BRepPrimAPI_MakeBox(corner, 2.0 * rail.halfExtents[0], 2.0 * rail.halfExtents[1],
+                                             2.0 * rail.halfExtents[2]).Shape(),
+                         bobbinName + " " + rail.name, Role::Bobbin);
+    }
+    return out;
+}
+
+TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescription& bobbin, double flangeThickness, bool axisIsY, int polygonSegments,
+                                        const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails,
+                                        std::optional<double> flangeOverhangLimit, bool exactColumn) {
     if (flangeThickness < 0.0 || std::isnan(flangeThickness)) {
         throw std::invalid_argument("BobbinBuilder: flangeThickness is invalid");
     }
@@ -125,6 +145,13 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
 
     double height = wwHeight;
     if (height <= 0.0) return TopoDS_Shape();
+    // How far the flanges stand out from the tube, on every side: the window's width, or the room a neighbouring
+    // wound column's former leaves when that is less (flangeOverhangLimit).
+    if (flangeOverhangLimit && !(*flangeOverhangLimit > 0.0)) {
+        throw std::invalid_argument("BobbinBuilder: the flange overhang limit must be > 0, got " +
+                                    std::to_string(*flangeOverhangLimit) + " m");
+    }
+    const double flangeOverhang = flangeOverhangLimit ? std::min(wwWidth, *flangeOverhangLimit) : wwWidth;
 
     TopoDS_Shape bobbinShape;
 
@@ -135,8 +162,16 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
 
         // Build the cylinder along +Z then translate down by height/2 so it
         // straddles z=0 (matches the legacy MakeCylinder placement).
-        auto make_cyl = [&](double radius, double h, double zBottom) -> TopoDS_Shape {
-            TopoDS_Shape c = build_polygon_cylinder(h, radius, polygonSegments);
+        auto make_cyl = [&](double radius, double h, double zBottom,
+                            bool circumscribed = false) -> TopoDS_Shape {
+            TopoDS_Shape c = build_polygon_cylinder(h, radius, polygonSegments, circumscribed);
+            return translate_shape(c, 0.0, 0.0, zBottom);
+        };
+        // What faces the core column (the bore, the flange holes) follows the column: the same exact
+        // cylinder around an exact column (one shared face, ABT #2737), else a circumscribed polygon so
+        // the faceting never bites into an inscribed polygon column.
+        auto make_bore = [&](double radius, double h, double zBottom) -> TopoDS_Shape {
+            TopoDS_Shape c = build_polygon_cylinder(h, radius, exactColumn ? 0 : polygonSegments, /*circumscribed=*/true);
             return translate_shape(c, 0.0, 0.0, zBottom);
         };
 
@@ -147,26 +182,29 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             body = outerCyl;
         } else {
             double innerHeight = height * 1.1;
-            TopoDS_Shape innerCyl = make_cyl(innerR, innerHeight, -innerHeight / 2.0);
+            // The bore faces the core column (make_bore).
+            TopoDS_Shape innerCyl = make_bore(innerR, innerHeight, -innerHeight / 2.0);
             BRepAlgoAPI_Cut cutOp(outerCyl, innerCyl);
             checkIsDone(cutOp, "round body hollow");
             body = cutOp.Shape();
         }
 
         if (hasFlanges) {
-            double flangeOuterR = outerR + wwWidth;
+            double flangeOuterR = outerR + flangeOverhang;
             double holeHeight = flangeThickness * 1.2;
             double holeMargin = (holeHeight - flangeThickness) / 2.0;
 
             TopoDS_Shape topFlangeDisc = make_cyl(flangeOuterR, flangeThickness, height / 2.0);
-            TopoDS_Shape topHole = make_cyl(innerR, holeHeight, height / 2.0 - holeMargin);
+            // Flange holes face the core column (make_bore); a faceted hole is never inscribed
+            // (measured on EP 13: inscribed chords cut 0.42 mm^3 into the EXACT column).
+            TopoDS_Shape topHole = make_bore(innerR, holeHeight, height / 2.0 - holeMargin);
             BRepAlgoAPI_Cut topCut(topFlangeDisc, topHole);
             checkIsDone(topCut, "round top flange");
 
             TopoDS_Shape bottomFlangeDisc = make_cyl(flangeOuterR, flangeThickness,
                                                      -(height / 2.0 + flangeThickness));
-            TopoDS_Shape bottomHole = make_cyl(innerR, holeHeight,
-                                               -(height / 2.0 + flangeThickness) - holeMargin);
+            TopoDS_Shape bottomHole = make_bore(innerR, holeHeight,
+                                                -(height / 2.0 + flangeThickness) - holeMargin);
             BRepAlgoAPI_Cut bottomCut(bottomFlangeDisc, bottomHole);
             checkIsDone(bottomCut, "round bottom flange");
 
@@ -195,21 +233,43 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
         if (holeDepth <= 0.0) holeDepth = outerDepth * 0.8;
         double eps = wallThickness > 0 ? wallThickness * 0.1 : 1e-6;
 
-        // Rounded corners (radius = 1/4 of the smaller yoke dimension): real U/E
-        // bobbins are moulded with a corner radius on the OUTER winding surface
-        // rather than a sharp 90°. The inner bore (and the flange holes) stay
-        // SQUARE so they still match the square core central column — rounding
-        // the bore would push bobbin material into the column corners and
-        // overlap it. Only for true RECTANGULAR columns; round/oblong/irregular
-        // pass r=0 (box).
+        // Rounded corners: real U/E bobbins are moulded with a corner radius on the
+        // OUTER winding surface rather than a sharp 90°. The inner bore (and the
+        // flange holes) stay SQUARE so they still match the square core central
+        // column — rounding the bore would push bobbin material into the column
+        // corners and overlap it.
+        //
+        // THE CORNER IS MKF'S, and it is the one the copper wraps (ABT #959, #1295). MKF charges
+        // every rect-column turn for a corner of radius frame.cornerRadius + standoff, where
+        // frame.cornerRadius is Bobbin::get_column_corner_radius (the MAS datum; MKF's quick
+        // bobbin states it), and ConductorBuilder draws exactly that wrap. The plastic under the
+        // copper is drawn on the same radius, concentric with every turn: a sharper former pokes
+        // its corner into the innermost turn (02_flyback_efd25_3c95: the square IRREGULAR former's
+        // corner 0.47 mm into the copper of a 1.388 mm wrap), a blunter one (the old 1/4 of the
+        // smaller side) leaves the copper floating. IRREGULAR columns are included: their wrap
+        // path uses the bounding rectangle, and it rounds the same way its former does.
         const bool roundCorners = (bobbin.get_column_shape() == MAS::ColumnShape::RECTANGULAR);
+        const bool corneredColumn = roundCorners ||
+                                    bobbin.get_column_shape() == MAS::ColumnShape::IRREGULAR;
         // OBLONG columns get a true STADIUM tube and bore (full rounding on the short
-        // axis), matching the stadium core column; rectangular keeps the moulding
-        // radius on the outside and a square bore.
+        // axis), matching the stadium core column; rectangular keeps MKF's corner on the
+        // outside and a square bore.
         const bool oblong = (bobbin.get_column_shape() == MAS::ColumnShape::OBLONG);
-        const double rOuter = oblong ? 0.5 * std::min(outerWidth, outerDepth)
-                              : roundCorners ? 0.25 * std::min(outerWidth, outerDepth)
-                                             : 0.0;
+        double rOuter = 0.0;
+        if (oblong) {
+            rOuter = 0.5 * std::min(outerWidth, outerDepth);
+        }
+        else if (corneredColumn) {
+            OpenMagnetics::Bobbin bobbinForCorner;
+            bobbinForCorner.set_processed_description(bobbin);
+            rOuter = bobbinForCorner.get_column_corner_radius();
+            if (!(rOuter >= 0.0) || rOuter > 0.5 * std::min(outerWidth, outerDepth)) {
+                throw std::invalid_argument(
+                    "BobbinBuilder: column corner radius " + std::to_string(rOuter) +
+                    " m does not fit a " + std::to_string(outerWidth) + " x " +
+                    std::to_string(outerDepth) + " m column — inconsistent bobbin data");
+            }
+        }
         const double rInner = oblong ? 0.5 * std::min(holeWidth, holeDepth) : 0.0;
 
         TopoDS_Shape outer = makeRoundedRectPrism(outerWidth, outerDepth, height, rOuter, -height / 2.0);
@@ -218,8 +278,8 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
         checkIsDone(bodyCut, "rect body hollow");
 
         if (hasFlanges) {
-            double flangeWidth = 2.0 * (colWidth + wwWidth);
-            double flangeDepth = 2.0 * (colDepth + wwWidth);
+            double flangeWidth = 2.0 * (colWidth + flangeOverhang);
+            double flangeDepth = 2.0 * (colDepth + flangeOverhang);
             double holeEps = flangeThickness * 0.1;
             const double rFlange = roundCorners ? 0.25 * std::min(flangeWidth, flangeDepth) : 0.0;
 
@@ -250,6 +310,48 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
         gp_Trsf rot;
         rot.SetRotation(gp_Ax1(gp_Pnt(0,0,0), gp_Dir(1,0,0)), -std::numbers::pi / 2.0);
         bobbinShape = BRepBuilderAPI_Transform(bobbinShape, rot).Shape();
+    }
+
+    if (!pinRails.empty()) {
+        // ABT #1249: fuse MKF's pin rails with the bottom flange (see BobbinBuilder.h).
+        if (!axisIsY || !hasFlanges || bobbinShape.IsNull())
+            throw std::invalid_argument("BobbinBuilder: pin rails need a Y-axis former with flanges to hang from");
+        const double flangeFace = -(height / 2.0 + flangeThickness);
+        std::vector<TopoDS_Shape> solids;
+        for (TopExp_Explorer exp(bobbinShape, TopAbs_SOLID); exp.More(); exp.Next()) solids.push_back(exp.Current());
+        if (solids.size() != 3)
+            throw std::runtime_error("BobbinBuilder: expected body, top flange and bottom flange, got " +
+                                     std::to_string(solids.size()) + " solids");
+        TopTools_ListOfShape arguments, tools;
+        arguments.Append(solids[2]);
+        for (const auto& rail : pinRails) {
+            const double railTop = rail.centre[1] + rail.halfExtents[1];
+            if (std::abs(railTop - flangeFace) > 1e-9)
+                throw std::invalid_argument("BobbinBuilder: pin rail '" + rail.name + "' tops out at y = " +
+                                            std::to_string(railTop) + " m, not on the drawn bottom flange face y = " +
+                                            std::to_string(flangeFace) + " m");
+        }
+        for (auto& railShape : buildPinRailsNamed(pinRails, "rail")) tools.Append(railShape.shape);
+        BRepAlgoAPI_Fuse fuse;
+        fuse.SetArguments(arguments);
+        fuse.SetTools(tools);
+        fuse.Build();
+        checkIsDone(fuse, "bottom flange + pin rails");
+        std::size_t fusedSolids = 0;
+        for (TopExp_Explorer exp(fuse.Shape(), TopAbs_SOLID); exp.More(); exp.Next()) ++fusedSolids;
+        if (fusedSolids != 1)
+            throw std::runtime_error("BobbinBuilder: the bottom flange and its " + std::to_string(pinRails.size()) +
+                                     " pin rail block(s) fuse into " + std::to_string(fusedSolids) +
+                                     " solids; a rail that does not touch its flange would float in the model");
+        TopoDS_Shape fusedFlange;
+        for (TopExp_Explorer exp(fuse.Shape(), TopAbs_SOLID); exp.More(); exp.Next()) fusedFlange = exp.Current();
+        TopoDS_Compound comp;
+        BRep_Builder bld;
+        bld.MakeCompound(comp);
+        bld.Add(comp, solids[0]);
+        bld.Add(comp, solids[1]);
+        bld.Add(comp, fusedFlange);
+        bobbinShape = comp;
     }
 
     return bobbinShape;
