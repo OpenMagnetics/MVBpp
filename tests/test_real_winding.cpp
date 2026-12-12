@@ -591,6 +591,31 @@ TEST_CASE("Real winding: an RS set's low terminal leads rise beside the winding 
     }
 }
 
+// ABT #2646 (the adviser sweep's EC and PM rectangular-wire transformers). MKF routes the Primary's exit lead with a
+// vertical connection (an L-route), and the tangent corner a rect-wire lead leaves its turn by is not defined through
+// one, so the drawing is refused. It was refused with a bare exception: the report carried no reason. It is a typed
+// refusal now, NoTerminalLeadRoute. The reason is asserted, never the words. The fixture is the sweep's
+// transformer_EC_RECTANGULAR.json, unchanged (approved by Alf as this test's design on 2026-12-11); when that corner is
+// drawn this test turns into its drawing test.
+TEST_CASE("Real winding: a rect-wire lead whose tangent corner would pass an L-route is a typed refusal, NoTerminalLeadRoute (EC rectangular)",
+          "[realwinding][refusal][abt2646][lroute]") {
+    auto magneticJson = loadFixture("sweep_transformer_ec_rectangular_lead_corner.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;
+    bool refused = false;
+    try {
+        (void)builder.drawMagnetic(enriched, outputPath(""), cfg);
+    } catch (const mvb::Refusal& refusal) {
+        refused = true;
+        CHECK(refusal.reason() == mvb::RefusalReason::NoTerminalLeadRoute);
+        CHECK_FALSE(std::string(refusal.what()).empty());
+    }
+    CHECK(refused);
+}
+
 // A bend whose drawn arc does not clear the other copper is left sharp, and only that bend (Alf: "only round corner if
 // you can do it in the alloted space, NEVER more!"). On the adviser sweep's DS 42/29 litz inductor (two parallels wound
 // together) the second parallel's wrap over a return meets its return stub at a bend whose arc, at MKF's radius, comes

@@ -19735,7 +19735,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // L here, the corner-through-a-stub geometry is unspecified -- refuse.
                 if (terminalWaypoints(entranceGroup, first, path.name + " entrance", foilRadial,
                                       turns.front()->get_coordinates()[0]).size() != 2)
-                    throw std::runtime_error(
+                    throw Refusal(RefusalReason::NoTerminalLeadRoute,
                         "ConductorBuilder: MKF drew a vertical connection on " + path.name +
                         "'s rect-wire entrance lead -- the tangent lead corner through an "
                         "L-route is not implemented");
@@ -20416,7 +20416,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 if (!exitGroup.empty() &&
                     terminalWaypoints(exitGroup, last, path.name + " exit", foilRadial,
                                       turns.back()->get_coordinates()[0]).size() != 2)
-                    throw std::runtime_error(
+                    throw Refusal(RefusalReason::NoTerminalLeadRoute,
                         "ConductorBuilder: MKF drew a vertical connection on " + path.name +
                         "'s rect-wire exit lead -- the tangent lead corner through an "
                         "L-route is not implemented");
