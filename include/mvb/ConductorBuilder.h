@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace OpenMagnetics { class Coil; struct ConnectionReservedSpace; }
+namespace OpenMagnetics { class Coil; struct ConnectionReservedSpace; struct ConnectionLayout; }
 
 namespace mvb {
 
@@ -397,5 +397,20 @@ std::pair<std::vector<const OpenMagnetics::ConnectionReservedSpace*>,
           std::vector<const OpenMagnetics::ConnectionReservedSpace*>>
 splitTerminalGroups(const std::vector<const OpenMagnetics::ConnectionReservedSpace*>& terminalRects,
                     const std::string& who, const LeadRectReading& foilRadial = {});
+
+// ABT #3536. The turn of a one-turn conductor is drawn as one LEVEL ring. These are MKF's lanes on the connection face it
+// must begin and end at, metres, in the frame the wraps are drawn in (x = 0 at the crossing, the turn leaving it towards
+// -x); empty where MKF gives that end none.
+struct LevelRingLanes {
+    std::optional<double> entrance;
+    std::optional<double> exit;
+};
+// Reads them from the terminal routes of (winding, parallel). Throws a Refusal (InconsistentMasData) on a lane without a
+// wrap direction, and (NoTerminalLeadRoute) on a row start, row end or slot ramp that meets the turn at another height than
+// `ringHeight`: a level ring cannot reach it.
+LevelRingLanes levelRingLanes(const OpenMagnetics::ConnectionLayout& layout, const std::string& winding, size_t parallel,
+                              double ringHeight, const std::string& who);
+// Throws a Refusal (NoTerminalLeadRoute) when a level ring from startX to stopX would run through itself: stopX left of startX.
+void requireRingEndsAfterItsStart(double startX, double stopX, const std::string& who);
 
 } // namespace mvb

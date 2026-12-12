@@ -1,15 +1,19 @@
 // Real-winding geometry ([realwinding]): ONE continuous conductor per (winding, parallel)
 // replacing the per-turn closed loops, with every MKF turn position honoured exactly.
+#include <algorithm>
 #include <regex>
 #include <iterator>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <filesystem>
 #include <set>
 #include <optional>
 #include <functional>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "mvb/Finding.h"
+#include "mvb/ConductorBuilder.h"
+#include "mvb/Refusal.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/Utils.h"
 #include "mvb/StepExporter.h"
@@ -3809,5 +3813,154 @@ TEST_CASE("A rounded rectangular wire's toroid turns: volume in the ratio of the
         const double nearHalfRoundRatio = (width * thickness - (4 - std::numbers::pi) * nearHalfRound * nearHalfRound) / (width * thickness);
         INFO("rounded " << roundedVolume << " m^3, sharp " << sharpVolume << " m^3, section ratio " << nearHalfRoundRatio);
         CHECK(roundedVolume / sharpVolume == Catch::Approx(nearHalfRoundRatio).margin(1e-3));
+    }
+}
+
+// ABT #3536. A ONE-TURN CONDUCTOR IS DRAWN FROM ITS ENTRANCE LANE TO ITS EXIT LANE. A turn that no wrap carries on from used
+// to be a ring from the middle of its connection face to the middle, whatever lanes MKF gave its leads: it did not meet them,
+// and it ran across the gap MKF keeps between the two, where a neighbour's lead climbs.
+namespace {
+
+using Path = mvb::ConductorBuilder::PathPolyline;
+
+std::vector<Path> pathsOf(const OpenMagnetics::Magnetic& magnetic) {
+    OpenMagnetics::Coil coil = magnetic.get_coil();
+    return mvb::ConductorBuilder::buildAllPaths(coil, coil.resolve_bobbin().get_processed_description().value(), false, {});
+}
+
+// Every piece of the centreline begins where the one before it ends.
+void requireUnbroken(const Path& path) {
+    for (size_t i = 1; i < path.prims.size(); ++i) {
+        const auto& a = path.prims[i - 1].back();
+        const auto& b = path.prims[i].front();
+        INFO(path.name << ", piece " << i << " of " << path.prims.size());
+        CHECK(std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-9);
+    }
+}
+
+// Every one-turn conductor of `magnetic`: one unbroken centreline, whose turn runs from the lead at MKF's entrance lane to
+// the lead at its exit lane. Returns how many there were.
+size_t requireRingsBetweenLanes(const OpenMagnetics::Magnetic& magnetic, const std::vector<Path>& paths) {
+    OpenMagnetics::Coil coil = magnetic.get_coil();
+    const auto layout = coil.get_connection_layout();
+    size_t rings = 0;
+    for (const auto& winding : coil.get_functional_description()) {
+        if (winding.get_number_turns() != 1) continue;
+        for (int64_t parallel = 0; parallel < winding.get_number_parallels(); ++parallel) {
+            const std::string name = winding.get_name() + " parallel " + std::to_string(parallel);
+            INFO(name);
+            std::optional<double> entrance, exit;
+            for (const auto& r : layout.routes) {
+                if (r.winding != winding.get_name() || r.parallel != parallel) continue;
+                if (r.kind == OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE) entrance = r.exitSlot;
+                if (r.kind == OpenMagnetics::ConnectionKind::TERMINAL_EXIT) exit = r.exitSlot;
+            }
+            REQUIRE(entrance);
+            REQUIRE(exit);
+            const auto path = std::find_if(paths.begin(), paths.end(), [&](const Path& p) { return p.name == name; });
+            REQUIRE(path != paths.end());
+            requireUnbroken(*path);
+            size_t first = 0, last = path->prims.size();
+            while (first < last && path->primIsLead[first]) ++first;
+            while (last > first && path->primIsLead[last - 1]) --last;
+            REQUIRE(first < last);
+            // Which way a face is turned in the assembly is the winding's connection side; the lanes are stated on the face.
+            const double side = path->prims[first].front()[2] < 0 ? 1.0 : -1.0;
+            // The straight run of each lead next to the turn (its bend into the turn, where it has one, counts as lead) ...
+            const auto runAt = [&](auto from, auto to) {
+                for (auto i = from; i != to; i < to ? ++i : --i)
+                    if (std::abs(path->prims[i].front()[0] - path->prims[i].back()[0]) < 1e-12) return side * path->prims[i].front()[0];
+                throw std::runtime_error(name + ": no straight lead run on the connection face");
+            };
+            CHECK(std::abs(runAt(static_cast<long>(first) - 1, -1L) - *entrance) < 1e-9);
+            CHECK(std::abs(runAt(static_cast<long>(last), static_cast<long>(path->prims.size())) - *exit) < 1e-9);
+            // ... and the turn stays on its own side of it: it does not run past the lead.
+            CHECK(side * path->prims[first].front()[0] <= *entrance + 1e-9);
+            CHECK(side * path->prims[last - 1].back()[0] >= *exit - 1e-9);
+            ++rings;
+        }
+    }
+    return rings;
+}
+
+}  // namespace
+
+TEST_CASE("Real winding: a one-turn conductor runs from lane to lane on an oblong and on a rectangular column",
+          "[realwinding][loneturn]") {
+    // MKF's own test designs. On the EL 25's oblong column the connection face is the cap's arc, and the lanes stand on it.
+    for (const auto& [file, count] : std::vector<std::pair<std::string, size_t>>{{"simplest_transformer.json", 2}, {"error_C_shape.json", 1}}) {
+        DYNAMIC_SECTION(file) {
+            std::ifstream f(std::filesystem::path(MKF_TEST_DATA_DIR) / file);
+            REQUIRE(f.good());
+            json j = json::parse(f);
+            if (j.contains("magnetic")) j = json(j.at("magnetic"));
+            const auto magnetic = mvb::magnetic_autocomplete_safe(j, true);
+            CHECK(requireRingsBetweenLanes(magnetic, pathsOf(magnetic)) == count);
+        }
+    }
+}
+
+TEST_CASE("Real winding: the last turn on an oblong column meets its lead at an exit lane off the centre", "[realwinding][loneturn]") {
+    // MKF's own test design, 21 turns in three layers, exit lane 0.367 mm. The lane stands on the cap's arc, nearer the column
+    // than its apex, and the lead used to stop at the apex' depth, 18 um short of the turn.
+    std::ifstream f(std::filesystem::path(MKF_TEST_DATA_DIR) / "buck_inductor three layers.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    if (j.contains("magnetic")) j = json(j.at("magnetic"));
+    const auto paths = pathsOf(mvb::magnetic_autocomplete_safe(j, true));
+    REQUIRE(paths.size() == 1);
+    requireUnbroken(paths.front());
+}
+
+TEST_CASE("Real winding: a level ring refuses the lanes and rows it cannot be drawn at", "[realwinding][loneturn]") {
+    using OpenMagnetics::ConnectionKind;
+    auto terminal = [](ConnectionKind kind, double lane) {
+        OpenMagnetics::ConnectionRoute r;
+        r.winding = "W";
+        r.parallel = 0;
+        r.kind = kind;
+        r.exitSlot = lane;
+        r.wrapDirection = -1;
+        r.waypoints = {{0.005, 0.001}, {0.005, 0.001}};
+        return r;
+    };
+    OpenMagnetics::ConnectionLayout layout;
+    layout.routes = {terminal(ConnectionKind::TERMINAL_ENTRANCE, -0.002), terminal(ConnectionKind::TERMINAL_EXIT, 0.001)};
+    auto& in = layout.routes[0];
+    auto& out = layout.routes[1];
+    auto read = [&] { return mvb::levelRingLanes(layout, "W", 0, 0.001, "'W parallel 0 turn 0'"); };
+    auto reasonOf = [](const std::function<void()>& f) -> std::optional<mvb::RefusalReason> {
+        try { f(); } catch (const mvb::Refusal& e) { return e.reason(); }
+        return std::nullopt;
+    };
+    const auto lanes = read();
+    CHECK(lanes.entrance == -0.002);
+    CHECK(lanes.exit == 0.001);
+
+    SECTION("a lane without a wrap direction") {
+        in.wrapDirection.reset();
+        CHECK(reasonOf(read) == mvb::RefusalReason::InconsistentMasData);
+    }
+    SECTION("a row start or a row end at another height") {
+        auto& r = GENERATE(0, 1) == 0 ? in : out;
+        r.rowEndX = *r.exitSlot;
+        r.rowEndFromX = 0.004;
+        r.rowEndFromHeight = 0.001;
+        r.rowEndHeight = 0.001;
+        CHECK_FALSE(reasonOf(read));
+        r.rowEndHeight = 0.0012;
+        CHECK(reasonOf(read) == mvb::RefusalReason::NoTerminalLeadRoute);
+    }
+    SECTION("a slot ramp that meets the turn at another height") {
+        out.slotRampLength = 0.001;
+        out.waypoints.front()[1] = 0.0013;
+        out.slotRampEndHeight = 0.0003;
+        CHECK_FALSE(reasonOf(read));
+        out.slotRampEndHeight = 0.0002;
+        CHECK(reasonOf(read) == mvb::RefusalReason::NoTerminalLeadRoute);
+    }
+    SECTION("an exit left of the entrance") {
+        CHECK_FALSE(reasonOf([] { mvb::requireRingEndsAfterItsStart(-0.002, 0.001, "W"); }));
+        CHECK(reasonOf([] { mvb::requireRingEndsAfterItsStart(0.001, -0.002, "W"); }) == mvb::RefusalReason::NoTerminalLeadRoute);
     }
 }

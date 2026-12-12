@@ -8328,10 +8328,6 @@ double rectFaceAlong(const RectStation& s0, double x, const std::string& who) {
 }
 double rectRisingEndCut(const RectStation& s0, double stopAtX) {
     if (std::isnan(stopAtX)) return 0.0;
-    const bool stadium = s0.segX < 1e-12;
-    if (stadium) {
-        return s0.cornerR * std::asin(std::min(1.0, std::max(0.0, stopAtX) / s0.cornerR));
-    }
     return rectFaceAlong(s0, stopAtX, "a descent slot");
 }
 
@@ -8399,7 +8395,14 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
                     // height rowStartFromY. NaN = the pitch-true climb.
                     double rowStartFromX = std::numeric_limits<double>::quiet_NaN(),
                     double rowStartFromY = std::numeric_limits<double>::quiet_NaN(),
-                    double rowStartY = std::numeric_limits<double>::quiet_NaN()) {
+                    double rowStartY = std::numeric_limits<double>::quiet_NaN(),
+                    // ABT #3536: stopAtX is the conductor's EXIT LANE, not a dragback's descent slot. On a stadium the
+                    // descent slots are one-sided (+X of the cap's apex) and stay well off the cap's flank; a lane
+                    // stands wherever MKF lays it on the cap, and its lead meets the arc there.
+                    bool stopIsLane = false,
+                    // ... and the whole turn runs from lane to lane (a one-turn conductor): on a stadium the apex is
+                    // then a lane like any other, at either end.
+                    bool loneTurn = false) {
     auto pushSeg = [&](const gp_Pnt& a, const gp_Pnt& b, const char* what) {
         if (a.Distance(b) < 1e-12) return;
         Primitive pr;
@@ -8453,11 +8456,10 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
         const bool stadium = s0.segX < 1e-12;
         // A rising turn that feeds a dragback ends AT the descent slot, so the pitch is
         // distributed over the path it actually travels (crossing-to-slot shortening).
-        const double endX = (std::isnan(stopAtX) || stadium) ? 0.0 : stopAtX;
+        const double endX = std::isnan(stopAtX) ? 0.0 : stopAtX;
         const double begX = std::isnan(startAtX) ? 0.0 : startAtX;
-        double stadiumTheta = 0.0;
         if (!std::isnan(stopAtX)) {
-            if (stadium) {
+            if (stadium && !stopIsLane) {
                 if (stopAtX < -1e-12)
                     throw std::runtime_error(
                         "ConductorBuilder: stadium descent slot " + std::to_string(stopAtX) +
@@ -8468,15 +8470,17 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
                         "ConductorBuilder: stadium descent slot " + std::to_string(stopAtX) +
                         " m lies too far around the cap (radius " +
                         std::to_string(s0.cornerR) + " m) for " + label);
-                stadiumTheta = std::asin(std::min(1.0, stopAtX / s0.cornerR));
             }
-            else if (stopAtX < -s0.segX)
+            else if (!stadium && stopAtX < -s0.segX)
                 throw std::runtime_error("ConductorBuilder: the end slot " + std::to_string(stopAtX) + " m of " + label +
                                          " lies past the crossing on the -X corner; a wrap ends on its own (+X) side");
         }
-        if (stadium && std::abs(begX) > 1e-12)
+        // A stadium's connection face is its cap: a lane at x stands on the cap's arc, on either side of the apex, as
+        // MKF's Coil::terminal_lane_along measures it (ABT #3536). What a cap has no place for is the rectangular wire's
+        // lead corner, which takes a piece of a face straight.
+        if (stadium && path.isRectangular && !loneTurn && std::abs(begX) > 1e-12)
             throw std::runtime_error(
-                "ConductorBuilder: entrance corner offsets are not supported on stadium "
+                "ConductorBuilder: the lead corner of a rectangular wire is not supported on stadium "
                 "columns for " + label);
         // A NEGATIVE begX is an entrance MKF lays UPSTREAM of the crossing (ABT #2274 / #2292, spec S0:
         // a non-primary winding's entrance at x > 0): the first straight then begins at x = -begX > 0
@@ -8487,9 +8491,12 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
                                      " lies upstream of the crossing on the +X corner; a wrap starts on its own (-X) side");
         // A slot past the face straight stands on the corner arc (rectFaceAlong): the wrap starts / ends there, on
         // a shortened corner, and the path it travels is cut by the arc length, not by x.
-        const double endCut = stadium ? s0.cornerR * stadiumTheta : rectFaceAlong(s0, endX, label);
-        const double begCut = stadium ? begX : rectFaceAlong(s0, begX, label);
-        const bool startOnArc = !stadium && begX > s0.segX, endOnArc = !stadium && endX > s0.segX;
+        // On a stadium the arc is the whole cap, so theta is signed: a start at x > 0 begins before the apex and an end
+        // at x < 0 runs past it.
+        const double endCut = rectFaceAlong(s0, endX, label);
+        const double begCut = rectFaceAlong(s0, begX, label);
+        const bool startOnArc = stadium ? (loneTurn ? !std::isnan(startAtX) : std::abs(begX) > 1e-12) : begX > s0.segX;
+        const bool endOnArc = stadium ? (loneTurn ? !std::isnan(stopAtX) : std::abs(endX) > 1e-12) : endX > s0.segX;
         const double begTheta = startOnArc ? std::asin((begX - s0.segX) / s0.cornerR) : 0.0;
         const double endTheta = endOnArc ? std::asin((endX - s0.segX) / s0.cornerR) : 0.0;
         if (tangentStart || tangentEnd) {
@@ -8605,19 +8612,6 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
         riseCorner(+s0.segX, +cP0, 3.0 * kPi / 2.0, "corner +X+Z");
         riseSeg(+s0.xPos, +cP0, +s0.xPos, -cZ0, 2.0 * s0.segZ + ride0 + rideBack0,
                 "face +X");
-        if (stadium && stadiumTheta > 0.0) {
-            // Shortened final quarter: end theta short of the apex, exactly at the slot.
-            Primitive pr;
-            pr.kind = Primitive::SPIRAL;
-            const double sweep = kPi / 2.0 - stadiumTheta;
-            pr.spiral = {+s0.segX, -cZ0, s0.cornerR, yAt(arc), 0.0,
-                         s0.cornerR, yAt(arc + s0.cornerR * sweep), sweep};
-            pr.label = label + std::string(" corner +X-Z (to slot)");
-            pr.turnOrdinal = ordinal;
-            path.prims.push_back(std::move(pr));
-            arc += s0.cornerR * sweep;
-            return;
-        }
         if (!tangentEnd && endOnArc) {
             // The slot stands on the last corner: the wrap ends there, the corner shortened to it.
             if (!std::isnan(rowEndY)) {
@@ -8634,7 +8628,9 @@ void appendRectWrap(ConductorPath& path, const RectStation& s0, const RectStatio
                 if (riseEndYOut) *riseEndYOut = rowEndY;
                 return;
             }
-            riseArc(+s0.segX, -cZ0, 0.0, kPi / 2.0 - endTheta, "corner +X-Z (to slot) (terminal stub)");
+            // A stadium's descent slot is met by its dragback, not by a lead: no terminal stub there.
+            riseArc(+s0.segX, -cZ0, 0.0, kPi / 2.0 - endTheta,
+                    stadium && !stopIsLane ? "corner +X-Z (to slot)" : "corner +X-Z (to slot) (terminal stub)");
             return;
         }
         if (!tangentEnd) {
@@ -10669,6 +10665,65 @@ const OpenMagnetics::ConnectionRoute* mkfRowStartRoute(const OpenMagnetics::Conn
             return &r;
         }
     return nullptr;
+}
+
+// ABT #3536: see ConductorBuilder.h. `layout` is the one mirrorHandedLayout returned: every face-x in the clockwise frame.
+LevelRingLanes levelRingLanes(const OpenMagnetics::ConnectionLayout& layout, const std::string& winding, size_t parallel,
+                              double ringHeight, const std::string& who) {
+    constexpr double kLaneTol = 1e-12;      // m, a lane this close to the crossing is the crossing
+    constexpr double kRowTol = 1e-9;        // m, MKF's 1 nm coordinate grid
+    LevelRingLanes lanes;
+    for (const auto& r : layout.routes) {
+        if (r.winding != winding || static_cast<size_t>(r.parallel) != parallel) continue;
+        const bool in = r.kind == OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE;
+        if (!in && r.kind != OpenMagnetics::ConnectionKind::TERMINAL_EXIT) continue;
+        if (r.tangentDeparture || r.axialLead) continue;   // drawn from MKF's own record, no lane
+        const std::string end = in ? "entrance" : "exit";
+        std::ostringstream m;
+        m.precision(9);
+        if (r.exitSlot) {
+            if (!r.wrapDirection && std::abs(*r.exitSlot) > kLaneTol) {
+                m << "ConductorBuilder: MKF lays the " << end << " lead of " << who << " at the lane x = " << *r.exitSlot * 1e3
+                  << " mm but states no wrap direction (ConnectionRoute::wrapDirection), so the side its turn covers is unknown";
+                throw Refusal(RefusalReason::InconsistentMasData, m.str());
+            }
+            (in ? lanes.entrance : lanes.exit) = *r.exitSlot;
+        }
+        if (r.rowEndX) {
+            if (!r.rowEndHeight || !r.rowEndFromHeight)
+                throw Refusal(RefusalReason::InconsistentMasData, "ConductorBuilder: MKF's row " + std::string(in ? "start" : "end") +
+                                                                      " of " + who + " states no heights");
+            if (std::abs(*r.rowEndHeight - ringHeight) > kRowTol || std::abs(*r.rowEndFromHeight - ringHeight) > kRowTol) {
+                m << "ConductorBuilder: MKF gives " << who << " a row " << (in ? "start" : "end") << " from height "
+                  << *r.rowEndFromHeight * 1e3 << " mm to height " << *r.rowEndHeight * 1e3 << " mm, but that turn is one level ring at "
+                  << ringHeight * 1e3 << " mm: the climb between them is not drawn";
+                throw Refusal(RefusalReason::NoTerminalLeadRoute, m.str());
+            }
+        }
+        if (r.slotRampLength) {
+            if (!r.slotRampEndHeight || r.waypoints.empty() || (in ? r.waypoints.back() : r.waypoints.front()).size() < 2)
+                throw Refusal(RefusalReason::InconsistentMasData,
+                              "ConductorBuilder: MKF's slot ramp of " + who + " " + end + " states no height for its far end");
+            const double farHeight = (in ? r.waypoints.back() : r.waypoints.front())[1] - *r.slotRampEndHeight;
+            if (std::abs(farHeight - ringHeight) > 2 * kRowTol) {
+                m << "ConductorBuilder: MKF's slot ramp of " << who << " " << end << " meets the turn at height " << farHeight * 1e3
+                  << " mm, but that turn is one level ring at " << ringHeight * 1e3 << " mm";
+                throw Refusal(RefusalReason::NoTerminalLeadRoute, m.str());
+            }
+        }
+    }
+    return lanes;
+}
+
+// ABT #3536: a level ring leaves `startX` towards -x and comes back from +x to `stopX` at the same height, so one that
+// stops left of its start passes its own beginning.
+void requireRingEndsAfterItsStart(double startX, double stopX, const std::string& who) {
+    if (!(stopX < startX - 1e-12)) return;
+    std::ostringstream m;
+    m.precision(9);
+    m << "ConductorBuilder: " << who << " starts at x = " << startX * 1e3 << " mm on its connection face and ends at x = "
+      << stopX * 1e3 << " mm, left of its start at the same height: the turn would run through itself";
+    throw Refusal(RefusalReason::NoTerminalLeadRoute, m.str());
 }
 
 // ABT #2274 (Alf, 2026-11-09, decision 1 "low row"): the lead of a round-column row end / row start is MKF's route, not
@@ -18549,12 +18604,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // ABT #2274 (Alf, 2026-11-15, PSPS E16: "leave from the arc"): a lane past the face straight stands on
                 // the turn's corner arc, so the lead's points at the winding (all but the tip) stand on the arc of their
                 // own radius there -- nearer the column than the flat face by R (1 - cos theta), sin theta = (|x| - segX) / R.
-                // The run stays parallel to Z at the lane.
-                if (!effectivelyRound && !rectWire) {
+                // The run stays parallel to Z at the lane. A stadium's whole connection face is that arc (segX = 0), and a
+                // one-turn rectangular wire has no lead corner between its lead and its turn (ABT #3536): both follow it.
+                if (!effectivelyRound && (!rectWire || ct.turns.size() == 1)) {
                     const PlanePt attachWp = stationAtFront ? kept.front() : kept.back();
                     const RectStation rsLane = rectStation(attachWp, rectHalfW, rectHalfD, minBend, formerCornerRadius, path.name);
                     const double over = std::abs(xShift) - rsLane.segX;
-                    if (rsLane.segX > 1e-12 && over > 0.0) {
+                    if (over > 1e-12) {
                         if (leadPts.size() != kept.size())
                             throw std::logic_error("ConductorBuilder: " + path.name + " " + what + " has " + std::to_string(leadPts.size()) +
                                                    " points for " + std::to_string(kept.size()) + " waypoints at a lane on the corner arc");
@@ -20291,7 +20347,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                    rowEnd ? *rowEnd->rowEndHeight : kNaN,
                                    (i == 0 && rectRowStartRoute) ? *rectRowStartRoute->rowEndFromX : kNaN,
                                    (i == 0 && rectRowStartRoute) ? *rectRowStartRoute->rowEndFromHeight : kNaN,
-                                   (i == 0 && rectRowStartRoute) ? *rectRowStartRoute->rowEndHeight : kNaN);
+                                   (i == 0 && rectRowStartRoute) ? *rectRowStartRoute->rowEndHeight : kNaN,
+                                   /*stopIsLane=*/i + 2 == nEmit && !ret && !nextRet && hasExitSlot);
                     // The row start's / row end's piece rejoins the turn's climb through a round bend (roundRowKink).
                     // The end first: its indices do not move when the start's bend is inserted after it.
                     // A display drawing rounds it too and then, as with every bend the outer-diameter wire cannot be swept
@@ -20363,10 +20420,23 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                             formerCornerRadius, path.name);
             const int side = windingFace.at(ct.winding);
             const double kNaNr = std::numeric_limits<double>::quiet_NaN();
+            // ABT #3536: the turn begins at its entrance lane and ends at its exit lane, as the first and the last wrap
+            // of every other conductor do. Laid from the face's centre to the face's centre instead, it ran past both
+            // leads into the gap MKF keeps between them, where a neighbour's lead climbs. A foil's leads are no lanes on
+            // the face (its slots are never read): its sheet stays the closed ring.
+            double loneStartX = kNaNr, loneStopX = kNaNr;
+            if (leadSlotOf.count(ci) || exitSlotOf.count(ci)) {
+                const std::string who = "'" + turns[0]->get_name() + "'";
+                const auto lanes = levelRingLanes(connectionLayout, path.winding, path.parallel, rs1.y, who);
+                if (lanes.entrance) loneStartX = -*lanes.entrance;
+                if (lanes.exit) loneStopX = *lanes.exit;
+                requireRingEndsAfterItsStart(lanes.entrance.value_or(0.0), lanes.exit.value_or(0.0), who);
+            }
             appendRectWrap(path, rs1, rs1, "'" + turns[0]->get_name() + "' (lone-turn conductor)",
                            0, wireRadius, rectRideFor(rs1.zPos, side),
                            rectRideFor(rs1.zPos, 1 - side), false, 0.0, 0.0, 0.0,
-                           kNaNr, kNaNr, kNaNr);
+                           loneStopX, loneStartX, kNaNr, nullptr, kNaNr, kNaNr, false, false, false,
+                           kNaNr, kNaNr, kNaNr, kNaNr, kNaNr, kNaNr, /*stopIsLane=*/true, /*loneTurn=*/true);
         }
 
         // LAST-TURN RING: a last turn delivered by a dragback chain or a tangential wrap has
