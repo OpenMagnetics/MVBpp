@@ -213,7 +213,22 @@ struct Primitive {
     // a run is split and emitted), yet they exist only because the lead leaves the wrap there, so
     // the terminal-lead length measurement counts them as lead copper.
     bool terminalFillet = false;
+    // ABT #2645 (Alf, 2026-12-08, "Along the whole riser"): the straight of a FLAT wire's lead that stands along the
+    // column between the bend that takes it off its turn and the bend that lays it onto its radial run. The turn
+    // carries the section with its width radial; the run carries it with its width along the lane; a bend keeps the
+    // dimension along its own axis, so the bar turns from the one to the other about its own centreline, uniformly
+    // over this straight's whole length. A SEG only; the arcs either side are the two bends.
+    bool flatRiser = false;
 };
+
+// The horizontal reach of the bend that takes a flat wire off its turn onto the column axis (ABT #2645): a planar arc
+// of `bendRadius` in the turn's tangent plane, from the direction the lead leaves the turn in to the riser's direction
+// along the column. `leaveDotRiser` is the cosine of the angle between those two unit directions (the turn's climb:
+// 0 on a level turn). The arc ends bendRadius * (1 - leaveDotRiser) along the turn's horizontal tangent from where
+// it starts. One definition, read by the fan that chooses the attach azimuth and by the lead that is drawn there.
+inline double flatRiserBendReach(double bendRadius, double leaveDotRiser) {
+    return bendRadius * (1.0 - leaveDotRiser);
+}
 
 // HOW A REAL-WINDING CONDUCTOR'S PIECES ARE WELDED. The conformal assembly is one solid per
 // centreline piece, abutting exactly; welding fuses them into the body that is shipped.

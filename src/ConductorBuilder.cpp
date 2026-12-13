@@ -100,6 +100,7 @@
 #include <ShapeFix_Wire.hxx>
 #include <TopExp_Explorer.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <iostream>
@@ -119,6 +120,21 @@
 #include <tuple>
 
 namespace mvb {
+
+// ABT #2645: a terminal route MKF lays as an L whose leg at the turn runs ALONG THE COLUMN at the turn's own radius
+// (a stub), the radial run after it. Returns the stub's direction along the column from the turn (+1 / -1), or 0 when
+// the route is not such an L. MKF's route runs from the window border to the turn on an entrance, the other way on an
+// exit.
+static int flatLeadStubDirection(const OpenMagnetics::ConnectionRoute& route, bool entrance) {
+    const auto& wp = route.waypoints;
+    if (wp.size() != 3) return 0;
+    const auto& station = entrance ? wp[2] : wp[0];
+    const auto& border = entrance ? wp[0] : wp[2];
+    if (std::abs(wp[1].at(0) - station.at(0)) > 1e-12 || std::abs(wp[1].at(1) - border.at(1)) > 1e-12) return 0;
+    const double rise = wp[1].at(1) - station.at(1);
+    if (std::abs(rise) < 1e-12) return 0;
+    return rise > 0.0 ? 1 : -1;
+}
 
 // MVB_LEAD_NO_VALIDATE: diagnostic export mode (see emitToroLead). A rect-wire lead MKF routes
 // through an L (its waypoints are more than the straight pair) has no tangent corner; in the
@@ -888,6 +904,9 @@ constexpr double gateMinSeparation(double bareA, double bareB) {
 // crossing sits on this plane; every drawn ConnectionReservedSpace rectangle (the
 // pink/blue boxes of the Painter SVG) is replayed here verbatim — nothing is invented.
 constexpr double kPlaneAz = kPi / 2.0;
+// ABT #2645: how far a flat riser's section turns between two of the sections its twisted solid is interpolated
+// through (the surface between them is a spline, not a ruled strip, so this sets its fidelity, not a faceting).
+constexpr double kFlatRiserSectionStep = kPi / 18.0;
 
 struct ConductorPath {
     std::string name;
@@ -2170,13 +2189,31 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
             ps.SetTolerance(rectTol, rectTol, 1e-2);
             ps.Add(prof);
             ps.Build();
-            if (!ps.IsDone() || !ps.MakeSolid()) {
-                if (std::getenv("MVB_DIAG"))
-                    std::cerr << "[sweepWire] rect fixed-binormal status="
-                              << (int)ps.GetStatus() << " isDone=" << ps.IsDone() << "\n";
-                return TopoDS_Shape();
+            TopoDS_Shape s;
+            if (ps.IsDone() && ps.MakeSolid()) {
+                s = ps.Shape();
+            } else {
+                // THE SAME SWEEP IN MILLIMETRES (ABT #3594). Built in metres, a spine that ENDS on a lead's straight run
+                // gives a shell OCCT cannot close into a solid (EC 70 and PM 62/49 flat-wire Primaries: turns, corner, run),
+                // at any tolerance; the same spine, section and 1e-7 m tolerance in a millimetre frame close. Only a sweep
+                // that failed is built again, and the body is judged below like any other.
+                const double up = 1000.0;
+                gp_Trsf toMm, toM;
+                toMm.SetScale(gp_Pnt(0, 0, 0), up);
+                toM.SetScale(gp_Pnt(0, 0, 0), 1.0 / up);
+                BRepOffsetAPI_MakePipeShell mm(TopoDS::Wire(BRepBuilderAPI_Transform(spine, toMm, Standard_True).Shape()));
+                mm.SetMode(axialAxis);
+                mm.SetTolerance(rectTol * up, rectTol * up, 1e-2);
+                mm.Add(BRepBuilderAPI_Transform(prof, toMm, Standard_True).Shape());
+                mm.Build();
+                if (!mm.IsDone() || !mm.MakeSolid()) {
+                    if (std::getenv("MVB_DIAG"))
+                        std::cerr << "[sweepWire] rect fixed-binormal status=" << (int)ps.GetStatus() << " isDone=" << ps.IsDone()
+                                  << ", in millimetres status=" << (int)mm.GetStatus() << " isDone=" << mm.IsDone() << "\n";
+                    return TopoDS_Shape();
+                }
+                s = BRepBuilderAPI_Transform(mm.Shape(), toM, Standard_True).Shape();
             }
-            TopoDS_Shape s = ps.Shape();
             if (BRepCheck_Analyzer(s).IsValid()) {
                 // VOLUME ACCEPTANCE -- the discriminator the tight tolerance was waiting for
                 // (see the kSweepTol3d note: a tight fit once collapsed a section SILENTLY on
@@ -2802,11 +2839,28 @@ std::vector<TubePiece> displayPiecesOf(const ConductorPath& path) {
     std::vector<TubePiece> pieces;
     pieces.reserve(path.prims.size());
     if (!path.useRectSolids) {
-        for (const auto& pr : path.prims) {
+        const double sampR = std::min(path.wireWidth, path.wireHeight) / 2.0;
+        for (size_t i = 0; i < path.prims.size(); ++i) {
+            const Primitive& pr = path.prims[i];
             TubePiece piece;
             piece.prim = pr;
             piece.oriented = path.isRectangular;   // height along the column axis, the piece's default
             piece.upright = true;                  // swept whole with the column axis as its fixed binormal
+            // ABT #2645: a flat lead's riser and its two bends. A bend keeps the wire's width on its own axis, so the
+            // height stands square to that axis and to the path; the riser turns from the one bend's to the other's.
+            const bool riserBefore = i > 0 && path.prims[i - 1].flatRiser, riserAfter = i + 1 < path.prims.size() && path.prims[i + 1].flatRiser;
+            if (path.isRectangular && pr.kind == Primitive::ARC3 && (riserBefore || riserAfter)) {
+                piece.upright = false;
+                piece.axialStart = pr.arc.axis.Crossed(primFwdStart(pr, sampR).XYZ());
+                piece.axialEnd = pr.arc.axis.Crossed(primFwdEnd(pr, sampR).XYZ());
+            } else if (path.isRectangular && pr.flatRiser && i > 0 && i + 1 < path.prims.size() &&
+                       path.prims[i - 1].kind == Primitive::ARC3 && path.prims[i + 1].kind == Primitive::ARC3) {
+                const gp_XYZ along = primFwdStart(pr, sampR).XYZ();
+                piece.upright = false;
+                piece.axialStart = path.prims[i - 1].arc.axis.Crossed(along);
+                piece.axialEnd = path.prims[i + 1].arc.axis.Crossed(along);
+                if (piece.axialStart.Dot(piece.axialEnd) < 0.0) piece.axialEnd.Reverse();   // the shorter way round
+            }
             pieces.push_back(piece);
         }
         return pieces;
@@ -4504,6 +4558,17 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                     if (ptrs[i]->kind == Primitive::SPIRAL) claimed[i] = 1; else break;
                 }
         }
+        // ABT #3594: ...and so is the straight terminal run beyond a claimed corner. The corner carries the lead's climb, so it
+        // meets its level run a fraction of a degree off: welded on, the run stood on a wedge 10 to 30 um thick beside an
+        // equally thin overlap, and OCCT's fuse dropped the run or returned an invalid body (EC 70 and PM 62/49 flat-wire
+        // Primaries). A conductor with no layer link already sweeps run, corner and wraps as one (below); one with a link
+        // now does the same on each side of it, and only the link is welded. Rounded sections only: a sharp rectangle's
+        // run overshoots into its corner instead, which welds.
+        if (path.wireCornerRadius > 0.0 && ptrs.size() > 2) {
+            if (claimed[1] && ptrs[0]->kind == Primitive::SEG && ptrs[0]->isLead) claimed[0] = 1;
+            const size_t lastPiece = ptrs.size() - 1;
+            if (claimed[lastPiece - 1] && ptrs[lastPiece]->kind == Primitive::SEG && ptrs[lastPiece]->isLead) claimed[lastPiece] = 1;
+        }
         // Simple run-corner-wraps-corner-run path: with the lead corners the WHOLE path is
         // G1 (every junction tangent by construction), so sweep it as ONE pipe shell -- no
         // boolean junction anywhere. This is Alf's 03 directive taken to its conclusion:
@@ -4564,10 +4629,51 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                      << "\n";
             }
         }
+        // THE SECTION OF A FLAT WIRE'S STRAIGHT LEG (Alf, 2026-12-07, on the EC 70 sweep design: the leg of a section link
+        // that runs along the column "is turned 90 degrees (which is wrong)" against the radial legs either side of
+        // it). A leg that is not parallel to the column keeps the wire's height along the column axis. A leg ALONG the
+        // column has no such axis; rectProfileWire then picked "any" perpendicular, which stood the section a quarter
+        // turn off its neighbours. A bend keeps the dimension along its axis, so the section is carried through the
+        // bend from the nearest straight of the same run that is not along the column: its height axis becomes that
+        // straight's horizontal direction. A run whose straights are all along the column has nothing to carry the
+        // section from, and throws.
+        auto flatLegHeightAxis = [&](size_t i, size_t runBegin, size_t runEnd) -> gp_Dir {
+            const double alongColumn = 1.0 - 1e-9;
+            auto unitOf = [&](size_t j) {
+                gp_XYZ dj = ptrs[j]->seg.b.XYZ() - ptrs[j]->seg.a.XYZ();
+                const double lj = dj.Modulus();
+                return lj > 1e-12 ? dj / lj : gp_XYZ(0, 0, 0);
+            };
+            if (std::abs(unitOf(i).Y()) < alongColumn) return gp_Dir(0, 1, 0);
+            for (size_t off = 1; off < runEnd - runBegin; ++off) {
+                for (int side = 0; side < 2; ++side) {
+                    if (side == 0 && i + off >= runEnd) continue;
+                    if (side == 1 && i < runBegin + off) continue;
+                    const size_t j = side == 0 ? i + off : i - off;
+                    if (ptrs[j]->kind != Primitive::SEG) continue;
+                    const gp_XYZ dj = unitOf(j);
+                    if (dj.Modulus() < 0.5 || std::abs(dj.Y()) >= alongColumn) continue;
+                    return gp_Dir(gp_XYZ(dj.X(), 0.0, dj.Z()));
+                }
+            }
+            throw std::runtime_error("ConductorBuilder: the leg '" + ptrs[i]->label + "' of " + path.name +
+                                     " runs along the column and its run has no other straight to carry the flat wire's "
+                                     "section from");
+        };
+        // ABT #2645: a flat lead with a riser (Primitive::flatRiser) is built after the wraps, from the end section of the
+        // wrap it leaves (buildFlatRiserRun below); `wrapSolidsOf` keeps each wrap run's swept chains for it.
+        std::vector<size_t> flatRiserRuns;
+        std::map<size_t, std::vector<TopoDS_Shape>> wrapSolidsOf;
         for (size_t k = 0; k < runsAll.size(); ++k) {
             const auto [b, e] = runsAll[k];
             const bool leadRun = leadRunAt(k);
             if (leadRun) {
+                bool riserRun = false;
+                for (size_t i = b; i < e; ++i) riserRun = riserRun || ptrs[i]->flatRiser;
+                if (riserRun) {
+                    flatRiserRuns.push_back(k);
+                    continue;
+                }
                 // straight L-route: one oriented prism per SEG, extended 0.35 r past interior
                 // junction ends so consecutive prisms (and the wrap behind) overlap for the weld
                 for (size_t i = b; i < e; ++i) {
@@ -4588,7 +4694,17 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                             const gp_Dir bt = path.wireCornerRadius > 0.0 ? primFwdStart(*ptrs[i], path.wireRadius)
                                                                           : gp_Dir(bpts[1].XYZ() - bpts[0].XYZ());
                             gp_XYZ up = gp_XYZ(0, 1, 0) - bt.XYZ() * bt.XYZ().Dot(gp_XYZ(0, 1, 0));
-                            if (up.Modulus() < 1e-6) up = gp_XYZ(1, 0, 0) - bt.XYZ() * bt.XYZ().Dot(gp_XYZ(1, 0, 0));
+                            if (up.Modulus() < 1e-6) {
+                                // The bend STARTS along the column: its section is the one it will have where it ends
+                                // (see flatLegHeightAxis), carried back through the bend: the height axis is the
+                                // horizontal direction the bend turns into.
+                                const gp_Dir et = primFwdEnd(*ptrs[i], path.wireRadius);
+                                up = gp_XYZ(et.X(), 0.0, et.Z());
+                                if (up.Modulus() < 1e-6)
+                                    throw std::runtime_error("ConductorBuilder: the bend '" + ptrs[i]->label + "' of " + path.name +
+                                                             " starts and ends along the column: a flat wire's section has no "
+                                                             "orientation on it");
+                            }
                             BRepOffsetAPI_MakePipeShell bps(bw.Wire());
                             bps.SetMode(Standard_True);
                             bps.Add(rectProfileWire(bpts.front(), bt, gp_Dir(up), path.wireWidth, path.wireHeight, path.wireCornerRadius));
@@ -4643,9 +4759,16 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                 throw std::runtime_error("ConductorBuilder: the mitre cut of " + path.name + " failed");
                             return BRepBuilderAPI_Transform(cut.Shape(), down, Standard_True).Shape();
                         };
-                        auto prismOf = [&](const gp_Pnt& from, const gp_Dir& t, double length) {
+                        const gp_Dir legAxis = flatLegHeightAxis(i, b, e);
+                        // `along` is this leg's own direction (its section's axis as carried above); a neighbour's
+                        // wedge continues the neighbour's section, whose height stays along the column unless the
+                        // neighbour itself runs along it, where it is carried from this leg the same way.
+                        auto prismOf = [&](const gp_Pnt& from, const gp_Dir& t, double length, bool ownLeg) {
+                            gp_Dir axis = axialY;
+                            if (ownLeg) axis = legAxis;
+                            else if (std::abs(t.Y()) >= 1.0 - 1e-9) axis = gp_Dir(gp_XYZ(dSeg.X(), 0.0, dSeg.Z()));
                             TopoDS_Face prof = BRepBuilderAPI_MakeFace(rectProfileWire(
-                                from, t, axialY, path.wireWidth, path.wireHeight, path.wireCornerRadius)).Face();
+                                from, t, axis, path.wireWidth, path.wireHeight, path.wireCornerRadius)).Face();
                             return BRepPrimAPI_MakePrism(prof, gp_Vec(t.XYZ() * length)).Shape();
                         };
                         const gp_Pnt A = ptrs[i]->seg.a, B = ptrs[i]->seg.b;
@@ -4667,12 +4790,12 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                         const bool mitreB = outT && dSeg.Angle(*outT) > 1e-6;
                         try {
                             const double eA = mitreA ? reach : 0.0, eB = mitreB ? reach : 0.0;
-                            TopoDS_Shape piece = prismOf(gp_Pnt(A.XYZ() - d * eA), dSeg, len + eA + eB);
+                            TopoDS_Shape piece = prismOf(gp_Pnt(A.XYZ() - d * eA), dSeg, len + eA + eB, /*ownLeg=*/true);
                             if (mitreA) {
                                 const gp_Dir n(inT->XYZ() + d);
                                 piece = keepSide(piece, A, n, gp_Pnt(A.XYZ() + d * (0.5 * len)));
                                 if (!handledHere(i - 1)) {
-                                    TopoDS_Shape wedge = prismOf(A, *inT, reach);
+                                    TopoDS_Shape wedge = prismOf(A, *inT, reach, /*ownLeg=*/false);
                                     wedge = keepSide(wedge, A, n, gp_Pnt(A.XYZ() - inT->XYZ() * reach));
                                     bb.Add(comp, wedge); total += vol(wedge);
                                 }
@@ -4681,7 +4804,7 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                 const gp_Dir n(d + outT->XYZ());
                                 piece = keepSide(piece, B, n, gp_Pnt(B.XYZ() - d * (0.5 * len)));
                                 if (!handledHere(i + 1)) {
-                                    TopoDS_Shape wedge = prismOf(gp_Pnt(B.XYZ() - outT->XYZ() * reach), *outT, reach);
+                                    TopoDS_Shape wedge = prismOf(gp_Pnt(B.XYZ() - outT->XYZ() * reach), *outT, reach, /*ownLeg=*/false);
                                     wedge = keepSide(wedge, B, n, gp_Pnt(B.XYZ() + outT->XYZ() * reach));
                                     bb.Add(comp, wedge); total += vol(wedge);
                                 }
@@ -4707,7 +4830,7 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                         // meshed, so the coplanar faces are one face there.
                         if (diagR) std::cerr << "[rect-wire] lead prism '" << ptrs[i]->label << "' (run " << k << ")\n";
                         TopoDS_Face prof = BRepBuilderAPI_MakeFace(
-                            rectProfileWire(a2, gp_Dir(d), gp_Dir(0, 1, 0),
+                            rectProfileWire(a2, gp_Dir(d), flatLegHeightAxis(i, b, e),
                                             path.wireWidth, path.wireHeight, path.wireCornerRadius)).Face();
                         TopoDS_Shape prism =
                             BRepPrimAPI_MakePrism(prof, gp_Vec(d) * (len + ovA + ovB)).Shape();
@@ -4783,12 +4906,164 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                                  path.wireHeight, path.wireCornerRadius, gp_Dir(0, 1, 0));
                     if (run.IsNull()) { okAll = false; rectFailWhy = "wrap sweep null (run " + std::to_string(k) + ")"; break; }
                     bb.Add(comp, run); total += vol(run);
+                    wrapSolidsOf[k].push_back(run);
                     }
                     if (!okAll) break;
                 } catch (const Standard_Failure&) { okAll = false; rectFailWhy = "wrap sweep threw (run " + std::to_string(k) + ")"; break; }
             }
             if (!okAll) break;
         }
+        // ABT #2645 (Alf, 2026-12-08, "Along the whole riser"): THE SOLIDS OF A FLAT LEAD WITH A RISER, outward from the turn.
+        // Every piece starts on the face the piece before it ends on, so the conductor is closed by construction:
+        //   the bend off the turn  = the wrap's own end section revolved about the bend's axis (the width stays radial);
+        //   the riser              = that section carried up the column while it turns about the riser's centreline, by the
+        //                            same share of its turn at every height, until its width lies along the next bend's axis
+        //                            (and until any lean the wrap's section has against the column is taken out);
+        //   the bend onto the run  = the riser's top section revolved about that axis;
+        //   the run                = that bend's end section, extruded.
+        // The riser's top is proven to be the wire's own section standing as the run needs it; anything else throws.
+        auto buildFlatRiserRun = [&](size_t k) {
+            const auto [b, e] = runsAll[k];
+            const std::string who = "ConductorBuilder: the flat riser run of " + path.name;
+            if (e - b != 4) throw std::logic_error(who + " has " + std::to_string(e - b) + " pieces, not bend, riser, bend, run");
+            const bool exitSide = ptrs[b]->kind == Primitive::ARC3;   // path order: an exit starts with its bend off the turn
+            const size_t iBendTurn = exitSide ? b : e - 1, iRiser = exitSide ? b + 1 : e - 2;
+            const size_t iBendRun = exitSide ? b + 2 : b + 1, iRun = exitSide ? b + 3 : b;
+            if (ptrs[iBendTurn]->kind != Primitive::ARC3 || ptrs[iRiser]->kind != Primitive::SEG || !ptrs[iRiser]->flatRiser ||
+                ptrs[iBendRun]->kind != Primitive::ARC3 || ptrs[iRun]->kind != Primitive::SEG)
+                throw std::logic_error(who + " is not bend, riser, bend, run");
+            if ((exitSide && k == 0) || (!exitSide && k + 1 >= runsAll.size()))
+                throw std::logic_error(who + " has no wrap to leave");
+            const size_t kWrap = exitSide ? k - 1 : k + 1;
+            auto wrapIt = wrapSolidsOf.find(kWrap);
+            if (wrapIt == wrapSolidsOf.end() || wrapIt->second.empty())
+                throw std::logic_error(who + " leaves a run that was not swept as a wrap");
+            const TopoDS_Shape& wrapSolid = exitSide ? wrapIt->second.back() : wrapIt->second.front();
+            const size_t iWrapPrim = exitSide ? b - 1 : e;
+            const gp_Pnt E = exitSide ? primEndpoints(*ptrs[iBendTurn]).first : primEndpoints(*ptrs[iBendTurn]).second;
+            // The lead is tangent to its turn where it leaves it.
+            {
+                const gp_Dir wrapT = exitSide ? primFwdEnd(*ptrs[iWrapPrim], path.wireRadius) : primFwdStart(*ptrs[iWrapPrim], path.wireRadius);
+                const gp_Dir bendT = exitSide ? primFwdStart(*ptrs[iBendTurn], path.wireRadius) : primFwdEnd(*ptrs[iBendTurn], path.wireRadius);
+                if (wrapT.Angle(bendT) > 1e-6) {
+                    std::ostringstream m;
+                    m << std::setprecision(9) << who << " meets its turn '" << ptrs[iWrapPrim]->label << "' at " << wrapT.Angle(bendT) * 180.0 / kPi
+                      << " deg, not tangentially";
+                    throw std::runtime_error(m.str());
+                }
+            }
+            // The wrap's end section: its one planar face through the end of its centreline.
+            TopoDS_Face cap;
+            int capCount = 0;
+            for (TopExp_Explorer fx(wrapSolid, TopAbs_FACE); fx.More(); fx.Next()) {
+                const TopoDS_Face f = TopoDS::Face(fx.Current());
+                BRepAdaptor_Surface surface(f);
+                if (surface.GetType() != GeomAbs_Plane || surface.Plane().Distance(E) > 1e-8) continue;
+                BRepClass_FaceClassifier inside(f, E, 1e-8);
+                if (inside.State() != TopAbs_IN) continue;
+                cap = f;
+                ++capCount;
+            }
+            if (capCount != 1)
+                throw std::runtime_error(who + ": the wrap '" + ptrs[iWrapPrim]->label + "' has " + std::to_string(capCount) +
+                                         " flat end faces through the point its lead leaves it at, not one");
+            auto closed = [&](const TopoDS_Shape& piece, const char* name) -> TopoDS_Shape {
+                if (piece.IsNull()) throw std::runtime_error(who + ": its " + name + " was not built");
+                TopoDS_Shape solid = piece;
+                if (vol(solid) < 0.0) solid.Reverse();
+                if (!(vol(solid) > 0.0) || !BRepCheck_Analyzer(solid).IsValid())
+                    throw std::runtime_error(who + ": its " + name + " is not a valid solid");
+                return solid;
+            };
+            // Outward from the turn an exit's arcs turn as drawn; an entrance's are drawn towards the turn.
+            auto outwardAxis = [&](const Arc3& arc) { return gp_Ax1(arc.c, gp_Dir(exitSide ? arc.axis : arc.axis * -1.0)); };
+            try {
+                const Arc3& offTurn = ptrs[iBendTurn]->arc;
+                BRepPrimAPI_MakeRevol bend1(cap, outwardAxis(offTurn), offTurn.sweep);
+                if (!bend1.IsDone()) throw std::runtime_error(who + ": the bend off the turn was not built");
+                const TopoDS_Face bottom = TopoDS::Face(bend1.LastShape());
+                const TopoDS_Wire bottomWire = BRepTools::OuterWire(bottom);
+                const gp_Pnt c0 = exitSide ? ptrs[iRiser]->seg.a : ptrs[iRiser]->seg.b;   // the riser's end at the turn
+                const gp_Pnt c1 = exitSide ? ptrs[iRiser]->seg.b : ptrs[iRiser]->seg.a;
+                const double length = c0.Distance(c1);
+                const gp_Dir up(c1.XYZ() - c0.XYZ());
+                // Any lean of the bottom section against the riser (the wrap's section stands on the column axis, not
+                // square to its own climb) is taken out over the riser, with the twist.
+                BRepAdaptor_Surface bottomSurface(bottom);
+                if (bottomSurface.GetType() != GeomAbs_Plane) throw std::runtime_error(who + ": the bend off the turn does not end on a flat section");
+                gp_Dir bottomNormal = bottomSurface.Plane().Axis().Direction();
+                if (bottomNormal.Dot(up) < 0.0) bottomNormal.Reverse();
+                const double lean = bottomNormal.Angle(up);
+                const bool leans = lean > 1e-12;
+                const gp_Dir leanAxis = leans ? gp_Dir(bottomNormal.XYZ().Crossed(up.XYZ())) : up;
+                // The width's axis: the first bend's axis at the bottom, the second bend's at the top.
+                const Arc3& ontoRun = ptrs[iBendRun]->arc;
+                gp_Vec widthBottom(gp_Dir(offTurn.axis));
+                if (leans) widthBottom.Rotate(gp_Ax1(gp_Pnt(0, 0, 0), leanAxis), lean);
+                gp_XYZ wb = widthBottom.XYZ() - up.XYZ() * widthBottom.XYZ().Dot(up.XYZ());
+                gp_XYZ wt = ontoRun.axis - up.XYZ() * ontoRun.axis.Dot(up.XYZ());
+                if (wb.Modulus() < 0.5 || wt.Modulus() < 0.5)
+                    throw std::runtime_error(who + ": a bend's axis lies along the riser, so the section has no width axis there");
+                wb.Normalize();
+                wt.Normalize();
+                double twist = std::atan2(up.XYZ().Dot(wb.Crossed(wt)), wb.Dot(wt));
+                if (twist > kPi / 2.0) twist -= kPi;    // the section is the same turned half a turn: take the shorter way
+                if (twist < -kPi / 2.0) twist += kPi;
+                const int steps = std::max(2, static_cast<int>(std::ceil((std::abs(twist) + lean) / kFlatRiserSectionStep)));
+                BRepOffsetAPI_ThruSections loft(Standard_True, Standard_False);
+                loft.CheckCompatibility(Standard_False);   // every section is the same wire, moved: the vertices correspond
+                TopoDS_Wire topWire;
+                for (int i = 0; i <= steps; ++i) {
+                    const double u = static_cast<double>(i) / steps;
+                    gp_Trsf unlean, turn, lift;
+                    if (leans) unlean.SetRotation(gp_Ax1(c0, leanAxis), lean * u);
+                    turn.SetRotation(gp_Ax1(c0, up), twist * u);
+                    lift.SetTranslation(gp_Vec(up) * (length * u));
+                    const TopoDS_Wire section = i == 0 ? bottomWire
+                                                       : TopoDS::Wire(BRepBuilderAPI_Transform(bottomWire, lift * turn * unlean, Standard_True).Shape());
+                    loft.AddWire(section);
+                    if (i == steps) topWire = section;
+                }
+                loft.Build();
+                if (!loft.IsDone()) throw std::runtime_error(who + ": the twisted riser was not built");
+                // The top is the wire's own section, its width along the second bend's axis.
+                const gp_Dir heightTop(ontoRun.axis.Crossed(up.XYZ()));
+                const TopoDS_Wire wanted = rectProfileWire(c1, up, heightTop, path.wireWidth, path.wireHeight, path.wireCornerRadius);
+                double off = 0.0;
+                for (TopExp_Explorer vx(topWire, TopAbs_VERTEX); vx.More(); vx.Next()) {
+                    BRepExtrema_DistShapeShape d(vx.Current(), wanted);
+                    if (!d.IsDone()) throw std::runtime_error(who + ": the riser's top section could not be measured");
+                    off = std::max(off, d.Value());
+                }
+                if (diagR || std::getenv("MVB_LEAD_DIAG"))
+                    std::fprintf(stderr, "[rect-riser] %s: wrap section leans %.6f deg, twist %.6f deg over %.6f mm in %d steps, top section "
+                                         "%.3e mm off the wire's own\n",
+                                 path.name.c_str(), lean * 180.0 / kPi, twist * 180.0 / kPi, length * 1e3, steps, off * 1e3);
+                if (off > 1e-8) {
+                    std::ostringstream m;
+                    m << std::setprecision(9) << who << ": the section its turn hands over, carried up the riser, ends " << off * 1e3
+                      << " mm off the wire's section as the run carries it";
+                    throw std::runtime_error(m.str());
+                }
+                const TopoDS_Face top = BRepBuilderAPI_MakeFace(topWire, Standard_True).Face();
+                BRepPrimAPI_MakeRevol bend2(top, outwardAxis(ontoRun), ontoRun.sweep);
+                if (!bend2.IsDone()) throw std::runtime_error(who + ": the bend onto the run was not built");
+                const gp_Pnt runFrom = exitSide ? ptrs[iRun]->seg.a : ptrs[iRun]->seg.b;
+                const gp_Pnt runTo = exitSide ? ptrs[iRun]->seg.b : ptrs[iRun]->seg.a;
+                BRepPrimAPI_MakePrism run(bend2.LastShape(), gp_Vec(runFrom, runTo));
+                if (!run.IsDone()) throw std::runtime_error(who + ": the run was not built");
+                for (const auto& [piece, name] : std::vector<std::pair<TopoDS_Shape, const char*>>{
+                         {bend1.Shape(), "bend off the turn"}, {loft.Shape(), "riser"}, {bend2.Shape(), "bend onto the run"}, {run.Shape(), "run"}}) {
+                    const TopoDS_Shape solid = closed(piece, name);
+                    bb.Add(comp, solid);
+                    total += vol(solid);
+                }
+            } catch (const Standard_Failure& f) {
+                throw std::runtime_error(who + ": " + (f.GetMessageString() ? f.GetMessageString() : "an OCCT failure"));
+            }
+        };
+        if (okAll)
+            for (size_t k : flatRiserRuns) buildFlatRiserRun(k);
         if (okAll) {
             // --weld off (Alf, 2026-11-04: "just dont run the union, just the faster way of getting the
             // step"): the pieces are handed over as they are, unfused.
@@ -6973,7 +7248,8 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
     if (rounded && *bendRadius < wireRadius * (1.0 - 1e-12)) {
         finding(FindingKind::SharpCornerBendBelowWireRadius, owner.empty() ? labelPrefix : owner)
             << "MKF's bend for '" << labelPrefix << "' is " << *bendRadius
-            << " m, not above the wire radius " << wireRadius << " m (MKF planned it sharp); its corners are drawn sharp\n";
+            << " m, below " << wireRadius << " m, the radius of the circle around the wire's section (a flat wire's half-diagonal: a"
+            << " stricter measure than its bends need, ABT #3561); its corners are drawn sharp\n";
         rounded = false;
     }
     const double bTarget = rounded ? *bendRadius : 0.0;
@@ -11035,6 +11311,11 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         if (route.fromTurn.empty() || route.toTurn.empty()) continue;   // a terminal
         connectionKindOf[{route.fromTurn, route.toTurn}] = route.kind;
     }
+    // ABT #3594 (Alf, 2026-12-13): the turns that start on the row of the link they continue (ConnectionRoute::landingRow).
+    // Such a link runs straight out on its row and lays no lane; the turn's own first wrap slopes to its next crossing.
+    std::map<std::string, double> landingRowOfTurn;
+    for (const auto& route : connectionLayout.routes)
+        if (route.landingRow) landingRowOfTurn[route.toTurn] = *route.landingRow;
     // ABT #2274 (Alf, 2026-11-05: "MKF owns the placement"): where MKF laid each return that lays a
     // lane -- its face, its azimuth off the plane (round columns) and the ride level it belongs to.
     struct MkfReturnPlacement {
@@ -11100,6 +11381,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                              toTurn.c_str(), int(fallback));
             return fallback;
         }
+        if (landingRowOfTurn.count(toTurn)) return false;   // the link into it stays on its row
         return found->second == OpenMagnetics::ConnectionKind::Z_DRAGBACK ||
                found->second == OpenMagnetics::ConnectionKind::EDGE_CONTINUATION;
     };
@@ -11545,7 +11827,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         const double axisX = turnAxisX(t);
         // Main column (the only case before #871, and every single-window design): the turn's own
         // x, untouched — toroidal ring stations are legitimately negative and must stay signed.
-        return {axisX == 0.0 ? c[0] : std::abs(c[0] - axisX), c[1]};
+        const auto onRow = landingRowOfTurn.find(t->get_name());
+        return {axisX == 0.0 ? c[0] : std::abs(c[0] - axisX), onRow == landingRowOfTurn.end() ? c[1] : onRow->second};
     };
 
     // ABT #865: every rim crossing (pout) with its coated radius — the conditional
@@ -14724,7 +15007,27 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                 (void) eh;
                                 const double Rc = rv->plannedBendRadius;
                                 const double cosA = v.entrance ? (laneX[g] - Rc) / (v.r + Rc) : (laneX[g] + Rc) / (v.r + Rc);
-                                if (Rc > 0.5 * ew && std::abs(cosA) < 1.0) {
+                                if (const int stubDir = flatLeadStubDirection(*rv, v.entrance); stubDir != 0) {
+                                    // ABT #2645 (Alf, 2026-12-08): MKF takes this lead along the column first (a stub at the
+                                    // turn's own radius, then the radial run). The wire leaves its turn through a bend in the
+                                    // turn's tangent plane, so its riser stands flatRiserBendReach along the turn's tangent
+                                    // from the attach: r cos(az) -/+ reach sin(az) = lane (exit: one bend earlier; entrance:
+                                    // one bend later). rectLeadRiser draws it from the same numbers and proves the lane.
+                                    const double tanClimb = v.attachAdvance / (kTwoPi * v.r);
+                                    const double sinClimb = tanClimb / std::sqrt(1.0 + tanClimb * tanClimb);
+                                    const double reach = flatRiserBendReach(Rc, (v.entrance ? -1.0 : 1.0) * stubDir * sinClimb);
+                                    const double rho = std::hypot(v.r, reach);
+                                    if (!(std::abs(laneX[g]) < rho)) {
+                                        std::ostringstream m;
+                                        m << std::setprecision(9) << "ConductorBuilder: MKF's lane x = " << laneX[g] * 1e3 << " mm of the "
+                                          << (v.entrance ? "entrance" : "exit") << " lead of " << ctv.winding << " parallel " << ctv.parallel
+                                          << " is out of reach of its riser (attach radius " << v.r * 1e3 << " mm, bend reach " << reach * 1e3
+                                          << " mm)";
+                                        throw std::runtime_error(m.str());
+                                    }
+                                    const double azAttach = std::acos(laneX[g] / rho) + (v.entrance ? 1.0 : -1.0) * std::atan2(reach, v.r);
+                                    c = azAttach - kPlaneAz;
+                                } else if (Rc > 0.5 * ew && std::abs(cosA) < 1.0) {
                                     c = std::asin(-cosA);
                                 } else {
                                     // not above the section's half-extent: MKF planned it sharp; else the lane is out of the bend's reach
@@ -19480,16 +19783,52 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // ABT #2274 (Alf, 2026-11-15): the same on a flat-faced column, where appendRectWrap draws the first piece.
         const OpenMagnetics::ConnectionRoute* rectRowStartRoute =
             effectivelyRound ? nullptr : mkfRowStartRoute(connectionLayout, ct.winding, ct.parallel);
+        // ABT #2645: the azimuth at which a turn of radius r stands on MKF's lane x (Coil::terminal_lane_along:
+        // along = R asin(x / R)); azPointC puts x = r cos(az).
+        auto laneAzimuthOn = [&](double lane, double r, const std::string& what) {
+            if (!(std::abs(lane) < r)) {
+                std::ostringstream m;
+                m << std::setprecision(9) << "ConductorBuilder: MKF's lane x = " << lane * 1e3 << " mm of " << path.name << " " << what
+                  << " lies beyond its turn's radius " << r * 1e3 << " mm";
+                throw std::runtime_error(m.str());
+            }
+            return std::acos(lane / r);
+        };
         if (rowStartRoute) {
-            if (turns.size() < 2 || zDragbackAzimuth.count(0) || rectWire)
+            if (turns.size() < 2 || zDragbackAzimuth.count(0))
                 throw std::runtime_error("ConductorBuilder: MKF's row start of " + path.name +
-                                         " meets a first wrap that is not a round-wire one-layer revolution");
+                                         " meets a first wrap that is not a one-layer revolution");
+            double rowStartAttachY = *rowStartRoute->rowEndHeight;
+            if (rectWire) {
+                // ABT #2645: A FLAT WIRE'S ROW START. Its lead turns into the turn through a corner (rectLeadCorner), so
+                // the turn's copper starts one bend PAST the lane, not at it. MKF's first wrap climbs uniformly from
+                // (lane, row) to where it joins its helix at the next crossing; the turn starts ON that line at its
+                // attach azimuth and the corner carries the climb from the row to there, as it carries a plain flat
+                // lead's climb to MKF's row. A sharp corner attaches at the lane itself, on the row.
+                const double r0 = station(turns[0]).x;
+                const double azLane = laneAzimuthOn(*rowStartRoute->rowEndX, r0, "entrance (row start)");
+                if (std::abs(r0 * std::cos(crossAz[1]) - *rowStartRoute->rowEndFromX) > 1e-9) {
+                    std::ostringstream m;
+                    m << std::setprecision(9) << "ConductorBuilder: MKF's row start of " << path.name << " joins its helix at x = "
+                      << *rowStartRoute->rowEndFromX * 1e3 << " mm, but the first wrap ends at x = " << r0 * std::cos(crossAz[1]) * 1e3 << " mm";
+                    throw std::runtime_error(m.str());
+                }
+                const double whole = crossAz[1] + kTwoPi - azLane, skipped = azEntrance - azLane;
+                if (!(skipped > -1e-12) || !(whole > skipped)) {
+                    std::ostringstream m;
+                    m << std::setprecision(9) << "ConductorBuilder: the flat-wire entrance of " << path.name << " attaches at "
+                      << azEntrance * 180 / kPi << " deg, not between MKF's row-start lane (" << azLane * 180 / kPi
+                      << " deg) and the next crossing";
+                    throw std::runtime_error(m.str());
+                }
+                rowStartAttachY += (*rowStartRoute->rowEndFromHeight - *rowStartRoute->rowEndHeight) * skipped / whole;
+            }
             if (std::getenv("MVB_LEAD_DIAG"))
-                std::fprintf(stderr, "[row-start] %s: first wrap starts at az %.6f deg on row %.9f mm (helix there %.9f mm), lane %.9f "
-                                     "mm, joins its helix at %.9f mm (MKF)\n",
-                             path.name.c_str(), azEntrance * 180 / kPi, *rowStartRoute->rowEndHeight * 1e3, entranceAttachY * 1e3,
-                             *rowStartRoute->rowEndX * 1e3, *rowStartRoute->rowEndFromHeight * 1e3);
-            entranceAttachY = *rowStartRoute->rowEndHeight;
+                std::fprintf(stderr, "[row-start] %s: first wrap starts at az %.6f deg at %.9f mm (row %.9f mm, helix there %.9f mm), "
+                                     "lane %.9f mm, joins its helix at %.9f mm (MKF)\n",
+                             path.name.c_str(), azEntrance * 180 / kPi, rowStartAttachY * 1e3, *rowStartRoute->rowEndHeight * 1e3,
+                             entranceAttachY * 1e3, *rowStartRoute->rowEndX * 1e3, *rowStartRoute->rowEndFromHeight * 1e3);
+            entranceAttachY = rowStartAttachY;
         }
         // ABT #685 (A2): pitch-true landing heights, keyed by the landing turn's index -- set
         // where the dragback is emitted, consumed by the landing wrap's start and by the stub
@@ -19593,6 +19932,15 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             const double lane = *route->exitSlot;
             const double Rc = route->plannedBendRadius;
             const double yRow = (isExit ? route->waypoints.back() : route->waypoints.front()).at(1);
+            // ABT #2645: on a row start / row end the run stands on MKF's row at MKF's lane: the same numbers twice.
+            if (route->rowEndX && (!route->rowEndHeight || std::abs(*route->rowEndX - lane) > 1e-9 ||
+                                   std::abs(*route->rowEndHeight - yRow) > 1e-9)) {
+                std::ostringstream m;
+                m << std::setprecision(9) << "ConductorBuilder: MKF's row " << (isExit ? "end" : "start") << " of " << path.name << " " << what
+                  << " (lane " << *route->rowEndX * 1e3 << " mm, row " << (route->rowEndHeight ? *route->rowEndHeight * 1e3 : 0.0)
+                  << " mm) is not where its route runs out (lane " << lane * 1e3 << " mm, row " << yRow * 1e3 << " mm)";
+                throw std::runtime_error(m.str());
+            }
             const double cosA = isExit ? (lane + Rc) / (st.x + Rc) : (lane - Rc) / (st.x + Rc);
             const bool fits = Rc > 0.5 * path.wireWidth && std::abs(cosA) < 1.0;
             const gp_Pnt attachPt = azPointC(0, 0, st.x, st.y, azL).Translated(gp_Vec(0, 0, bumpShiftZ));
@@ -19603,6 +19951,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 arc.kind = Primitive::SPIRAL;
                 if (isExit) arc.spiral = {C2.X(), C2.Z(), Rc, st.y, azL + kPi, Rc, yRow, kPi};
                 else        arc.spiral = {C2.X(), C2.Z(), Rc, yRow, 0.0, Rc, st.y, azL - kPi};
+                // ABT #3594: THE CORNER ARRIVES LEVEL AT ITS RUN. Climbing at a constant slope it met the level run up to
+                // 0.9 degrees off; run, corner and turns are one sweep (assembly of a rounded flat wire), and that sweep does
+                // not close over the kink. The height follows the eased profile (Spiral::levelOut): slope zero at the run,
+                // twice the mean at the turn. Rounded sections only, as the sweep itself.
+                if (path.wireCornerRadius > 0.0 && std::abs(yRow - st.y) > 1e-12) {
+                    arc.spiral.levelOut = true;
+                    if (!isExit) arc.spiral.easeEndRate = 2.0;   // an entrance runs run -> turn: level at t = 0
+                }
                 arc.label = path.name + " " + what + " corner";
                 arc.turnOrdinal = isExit ? turns.size() - 1 : 0;
                 arc.isLead = true;
@@ -19643,6 +19999,135 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             } else {
                 path.prims.push_back(std::move(run));
                 if (fits) path.prims.push_back(std::move(arc));
+            }
+        };
+        // ABT #2645: whether MKF routes this conductor's entrance / exit as a stub along the column and a radial run.
+        auto flatStubRouteOf = [&](bool isExit) {
+            const auto kind = isExit ? OpenMagnetics::ConnectionKind::TERMINAL_EXIT : OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE;
+            for (const auto& r : connectionLayout.routes)
+                if (r.winding == path.winding && static_cast<size_t>(r.parallel) == path.parallel && r.kind == kind)
+                    return flatLeadStubDirection(r, !isExit) != 0;
+            return false;
+        };
+        // ABT #2645 (Alf, 2026-12-08, "Along the whole riser"): A FLAT WIRE'S LEAD THAT MKF TAKES ALONG THE COLUMN FIRST, on a
+        // round column: a stub at the turn's own radius up to the lead's row, then the radial run (an L). The wire leaves
+        // its turn through a bend in the turn's tangent plane (the wire bends over its thin side, its width staying radial),
+        // stands along the column as the riser, and lies down onto its run through a quarter bend about the lane axis (its
+        // width staying along the lane). Both bends have the radius MKF plans (plannedBendRadius). Between them the bar
+        // must turn from "width radial" to "width along the lane": it twists about its own centreline, uniformly over the
+        // riser's whole length (Primitive::flatRiser; the solid is built from the turn's own end section). The run stands
+        // on MKF's lane, at MKF's row; MVB++ throws when it does not.
+        //   st, azL, slope: the attach on the turn, its azimuth and the turn's climb per unit arc there (an entrance, whose
+        //   first wrap is drawn after its lead). An exit leaves from where its last wrap ended, in the direction it ended.
+        auto rectLeadRiser = [&](const PlanePt& st, double azL, bool isExit, double slope, const std::string& what,
+                                 double bumpShiftZ) {
+            if (!effectivelyRound)
+                throw std::logic_error("ConductorBuilder: the flat riser of " + path.name + " " + what + " is drawn only on a round column");
+            const auto kind = isExit ? OpenMagnetics::ConnectionKind::TERMINAL_EXIT : OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE;
+            const OpenMagnetics::ConnectionRoute* route = nullptr;
+            for (const auto& r : connectionLayout.routes)
+                if (r.winding == path.winding && static_cast<size_t>(r.parallel) == path.parallel && r.kind == kind) route = &r;
+            if (!route || !route->exitSlot || !(route->plannedBendRadius > 0))
+                throw std::runtime_error("ConductorBuilder: MKF gives the " + what + " of " + path.name +
+                                         " no route, lane (exitSlot) or bend radius (plannedBendRadius)");
+            const int stubDir = flatLeadStubDirection(*route, !isExit);
+            if (stubDir == 0)
+                throw std::logic_error("ConductorBuilder: the " + what + " of " + path.name + " is not a stub along the column and a radial run");
+            if (route->rampLength)
+                throw Refusal(RefusalReason::NoTerminalLeadRoute,
+                              "ConductorBuilder: MKF ramps the stub of " + path.name + "'s rect-wire " + what +
+                                  " along its turn (rampLength): a ramped stub is not drawn for a flat wire");
+            const double lane = *route->exitSlot;
+            const double Rc = route->plannedBendRadius;
+            const double yRow = route->waypoints[1].at(1);
+            const gp_XYZ axisY(0, 1, 0);
+            // Where the lead leaves the turn, and in which direction (away from the turn).
+            gp_Pnt E;
+            gp_XYZ leave;
+            if (isExit) {
+                if (path.prims.empty())
+                    throw std::logic_error("ConductorBuilder: the " + what + " of " + path.name + " has no wrap to leave");
+                E = primEndpoints(path.prims.back()).second;
+                leave = primFwdEnd(path.prims.back(), path.wireRadius).XYZ();
+            } else {
+                E = azPointC(0, 0, st.x, st.y, azL).Translated(gp_Vec(0, 0, bumpShiftZ));
+                gp_XYZ along = gp_XYZ(-std::sin(azL), 0.0, -std::cos(azL)) + axisY * slope;   // the turn runs towards rising azimuth
+                along.Normalize();
+                leave = along * -1.0;
+            }
+            const gp_XYZ rise = axisY * static_cast<double>(stubDir);
+            const double cosTurn = leave.Dot(rise);
+            const double sinTurn = std::sqrt(std::max(0.0, 1.0 - cosTurn * cosTurn));
+            if (!(sinTurn > 1e-6))
+                throw std::runtime_error("ConductorBuilder: the turn of " + path.name + " meets its " + what + " along the column: no bend takes the wire off it");
+            const gp_XYZ inward = (rise - leave * cosTurn) / sinTurn;   // from the attach to the bend's centre
+            const double turnAngle = std::atan2(sinTurn, cosTurn);
+            const gp_XYZ C1 = E.XYZ() + inward * Rc;
+            const gp_Pnt P1(C1 - inward * (Rc * cosTurn) + leave * (Rc * sinTurn));   // the riser's end at the turn
+            if (std::abs(P1.X() - lane) > 1e-9) {
+                std::ostringstream m;
+                m << std::setprecision(9) << "ConductorBuilder: the riser of " << path.name << " " << what << " stands at x = " << P1.X() * 1e3
+                  << " mm, off MKF's lane " << lane * 1e3 << " mm (attach x " << E.X() * 1e3 << " mm, bend " << Rc * 1e3
+                  << " mm, reach " << flatRiserBendReach(Rc, cosTurn) * 1e3 << " mm)";
+                throw std::runtime_error(m.str());
+            }
+            const gp_XYZ out(0, 0, -1);   // the run leaves towards the window's opening
+            const gp_Pnt P2(P1.X(), yRow - stubDir * Rc, P1.Z());   // the riser's end at the run's bend
+            const gp_Pnt P3(P1.X(), yRow, P1.Z() - Rc);             // where the run starts
+            const double riserLength = (P2.Y() - P1.Y()) * stubDir;
+            if (!(riserLength > 1e-9)) {
+                std::ostringstream m;
+                m << std::setprecision(9) << "ConductorBuilder: the stub of " << path.name << "'s rect-wire " << what << " rises "
+                  << std::abs(yRow - E.Y()) * 1e3 << " mm, which leaves no straight between its two bends of " << Rc * 1e3
+                  << " mm (MKF plans no ramp for it): the riser has nowhere to twist";
+                throw Refusal(RefusalReason::NoTerminalLeadRoute, m.str());
+            }
+            const gp_Pnt tipPt(P1.X(), yRow, -leadTipRadius);
+            if (!(tipPt.Z() < P3.Z()))
+                throw std::runtime_error("ConductorBuilder: the run of " + path.name + " " + what + " has no length");
+            const gp_XYZ C2 = P2.XYZ() + out * Rc;
+            if (std::getenv("MVB_LEAD_DIAG"))
+                std::fprintf(stderr, "[rect-riser] %s %s: attach (%.9f, %.9f, %.9f) mm, leaves along (%.9f, %.9f, %.9f), bend %.9f mm over "
+                                     "%.6f deg, riser x %.9f mm (MKF lane %.9f) z %.9f mm, y %.9f -> %.9f mm (%.9f mm long), row %.9f mm, run "
+                                     "z %.6f -> %.6f mm\n",
+                             path.name.c_str(), what.c_str(), E.X() * 1e3, E.Y() * 1e3, E.Z() * 1e3, leave.X(), leave.Y(), leave.Z(), Rc * 1e3,
+                             turnAngle * 180.0 / kPi, P1.X() * 1e3, lane * 1e3, P1.Z() * 1e3, P1.Y() * 1e3, P2.Y() * 1e3, riserLength * 1e3,
+                             yRow * 1e3, P3.Z() * 1e3, tipPt.Z() * 1e3);
+            const size_t ordinal = isExit ? turns.size() - 1 : 0;
+            auto arcOf = [&](const gp_XYZ& centre, const gp_Pnt& from, const gp_XYZ& startTangent, double sweep, const char* name) {
+                Primitive arc;
+                arc.kind = Primitive::ARC3;
+                arc.arc.c = gp_Pnt(centre);
+                arc.arc.v0 = from.XYZ() - centre;
+                gp_XYZ axis = arc.arc.v0.Crossed(startTangent);
+                axis.Normalize();
+                arc.arc.axis = axis;
+                arc.arc.sweep = sweep;
+                arc.label = path.name + " " + what + " " + name;
+                arc.turnOrdinal = ordinal;
+                arc.isLead = true;
+                return arc;
+            };
+            auto segOf = [&](const gp_Pnt& a, const gp_Pnt& b, const char* name, bool riser) {
+                Primitive seg;
+                seg.kind = Primitive::SEG;
+                seg.seg = Seg{a, b};
+                seg.label = path.name + " " + what + " " + name;
+                seg.turnOrdinal = ordinal;
+                seg.isLead = true;
+                seg.flatRiser = riser;
+                return seg;
+            };
+            if (isExit) {
+                path.prims.push_back(arcOf(C1, E, leave, turnAngle, "bend off the turn"));
+                path.prims.push_back(segOf(P1, P2, "riser", true));
+                path.prims.push_back(arcOf(C2, P2, rise, kPi / 2.0, "bend onto the run"));
+                path.prims.push_back(segOf(P3, tipPt, "run", false));
+            } else {
+                path.prims.push_back(segOf(tipPt, P3, "run", false));
+                path.prims.push_back(arcOf(C2, P3, out * -1.0, kPi / 2.0, "bend off the run"));
+                path.prims.push_back(segOf(P2, P1, "riser", true));
+                path.prims.push_back(arcOf(C1, P1, rise * -1.0, turnAngle, "bend onto the turn"));
             }
         };
             // RECT-WIRE LEAD CORNER (Alf, 18_stacked: "the connections are not
@@ -19778,23 +20263,31 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     if (rectRowStartRoute) rectEntranceAttachY = *rectRowStartRoute->rowEndHeight;
                 }
             }
+            // ABT #2645: how many points the route of a flat wire's entrance on a round column has. A ROW START's lead is
+            // MKF's route (the rule of drawMkfRowRoute), not the 2-D section: the section's jog from the station to the
+            // row is the first wrap's own climb, already drawn by the wrap.
+            auto rectEntranceWaypointCount = [&]() -> size_t {
+                if (rowStartRoute) return rowStartRoute->waypoints.size();
+                return terminalWaypoints(entranceGroup, first, path.name + " entrance", foilRadial,
+                                         turns.front()->get_coordinates()[0]).size();
+            };
             if (tangentIn) {
                 // ABT #1423: the entrance arrives straight along the -X face; no route on the
                 // connection face, no corner. The first wrap begins at MKF's departure point.
                 path.prims.push_back(tangentLeadSeg(*tangentIn, /*isExit=*/false));
             } else if (effectivelyRound && rectWire &&
-                       !diagnosticLRouteAsDrawn(terminalWaypoints(entranceGroup, first, path.name + " entrance", foilRadial,
-                                                                  turns.front()->get_coordinates()[0]).size(),
-                                                path.name + " entrance")) {
+                       (flatStubRouteOf(/*isExit=*/false) ||
+                        !diagnosticLRouteAsDrawn(rectEntranceWaypointCount(), path.name + " entrance"))) {
                 // The tangent corner replaces the straight radial attach; it is only
                 // defined for MKF routes WITHOUT a vertical connection. If MKF draws an
                 // L here, the corner-through-a-stub geometry is unspecified -- refuse.
-                if (terminalWaypoints(entranceGroup, first, path.name + " entrance", foilRadial,
-                                      turns.front()->get_coordinates()[0]).size() != 2)
+                // ABT #2645: an L that starts with a stub along the column at the turn's radius is drawn (rectLeadRiser).
+                const bool entranceStub = flatStubRouteOf(/*isExit=*/false);
+                if (rectEntranceWaypointCount() != 2 && !entranceStub)
                     throw Refusal(RefusalReason::NoTerminalLeadRoute,
-                        "ConductorBuilder: MKF drew a vertical connection on " + path.name +
-                        "'s rect-wire entrance lead -- the tangent lead corner through an "
-                        "L-route is not implemented");
+                                  "ConductorBuilder: MKF drew a vertical connection on " + path.name +
+                                      "'s rect-wire entrance lead that is not a stub at the turn's own radius -- the "
+                                      "tangent lead corner through such an L-route is not implemented");
                 const double sIn =
                     turns.size() > 1
                         ? (station(turns[1]).y - station(turns[0]).y) /
@@ -19818,7 +20311,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     firstAttach.x = term->x;
                     firstAttach.y = term->y;
                 }
-                rectLeadCorner(firstAttach, azEntrance, /*isExit=*/false, sIn, "entrance lead");
+                // ABT #2645: THE ENTRANCE RIDES THE BUMP, as the exit does (exitBumpShiftZ). Where the first wrap rides
+                // over the returns beneath it, its start stub is drawn on the turn's circle moved along z by the tallest
+                // column (appendRoundWrap: pushStub(azS, azFrom, tallestBumpColumn(bumps).first)), so the corner joins
+                // the turn there. The same number from the same call; the conductor's continuity check proves it.
+                const double entranceBumpShiftZ =
+                    turns.size() > 1 ? -tallestBumpColumn(bumpsForTurn(station(turns[0]).x)).first : 0.0;
+                if (entranceStub) rectLeadRiser(firstAttach, azEntrance, /*isExit=*/false, sIn, "entrance lead", entranceBumpShiftZ);
+                else rectLeadCorner(firstAttach, azEntrance, /*isExit=*/false, sIn, "entrance lead", entranceBumpShiftZ);
             } else {
                 // The MKF-DRAWN entrance route, for EVERY column shape (Alf, 2026-08-07:
                 // the connection positions are MKF/MAS data -- the drawn vertical
@@ -20043,6 +20543,33 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                          path.name.c_str(), crossAz[i] * 180 / kPi, s.y * 1e3, *rowEnd->rowEndFromHeight * 1e3,
                                          crossAz[i + 1] * 180 / kPi, endY * 1e3, *rowEnd->rowEndHeight * 1e3, *rowEnd->rowEndX * 1e3);
                         endY = *rowEnd->rowEndHeight;
+                        if (rectWire) {
+                            // ABT #2645: A FLAT WIRE'S ROW END, the mirror of its row start (see rowStartRoute): the turn's
+                            // copper ends one bend BEFORE the lane, on MKF's uniform climb from where the wrap leaves its
+                            // helix to (lane, row); the lead's corner carries the rest of the climb to the row.
+                            const double azLane = laneAzimuthOn(*rowEnd->rowEndX, nxt.x, "exit (row end)");
+                            if (std::abs(s.x * std::cos(crossAz[i]) - *rowEnd->rowEndFromX) > 1e-9) {
+                                std::ostringstream m;
+                                m << std::setprecision(9) << "ConductorBuilder: MKF's row end of " << path.name << " leaves its helix at x = "
+                                  << *rowEnd->rowEndFromX * 1e3 << " mm, but the last wrap starts at x = " << s.x * std::cos(crossAz[i]) * 1e3
+                                  << " mm";
+                                throw std::runtime_error(m.str());
+                            }
+                            const double whole = azLane + kTwoPi - crossAz[i], drawn = crossAz[i + 1] + kTwoPi - crossAz[i];
+                            if (!(drawn > 0.0) || !(drawn < whole + 1e-12)) {
+                                std::ostringstream m;
+                                m << std::setprecision(9) << "ConductorBuilder: the flat-wire exit of " << path.name << " attaches at "
+                                  << crossAz[i + 1] * 180 / kPi << " deg, not between the previous crossing and MKF's row-end lane ("
+                                  << azLane * 180 / kPi << " deg)";
+                                throw std::runtime_error(m.str());
+                            }
+                            endY = *rowEnd->rowEndFromHeight + (*rowEnd->rowEndHeight - *rowEnd->rowEndFromHeight) * drawn / whole;
+                            if (std::getenv("MVB_LEAD_DIAG"))
+                                std::fprintf(stderr, "[row-end] %s: flat wire, the turn ends at %.9f mm, %.6f deg before the lane; the "
+                                                     "corner carries %.9f mm to the row\n",
+                                             path.name.c_str(), endY * 1e3, (azLane - crossAz[i + 1]) * 180 / kPi,
+                                             (*rowEnd->rowEndHeight - endY) * 1e3);
+                        }
                         roundRowEnd = true;
                         roundRowEndFrom = *rowEnd->rowEndFromHeight;
                     }
@@ -20473,23 +21000,27 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // With no drawn exit group (MKF emitted one lead; see above), the synthetic route is the
         // minimal one: from the last station straight out radially at its own level.
         {
+            // ABT #2645: the exit's mirror of rectEntranceWaypointCount: a ROW END's lead is MKF's route.
+            auto rectExitWaypointCount = [&]() -> size_t {
+                if (effectivelyRound)
+                    if (const auto* rowEnd = mkfRowEndRoute(connectionLayout, path.winding, path.parallel))
+                        return rowEnd->waypoints.size();
+                return terminalWaypoints(exitGroup, last, path.name + " exit", foilRadial, turns.back()->get_coordinates()[0]).size();
+            };
             std::vector<PlanePt> wp;
             if (tangentOut) {
                 // ABT #1423: the exit leaves straight off the end of the +X face straight, where the
                 // last wrap ended (checked against MKF's departure point in the wrap loop).
                 path.prims.push_back(tangentLeadSeg(*tangentOut, /*isExit=*/true));
             } else if (effectivelyRound && rectWire &&
-                       !(!exitGroup.empty() &&
-                         diagnosticLRouteAsDrawn(terminalWaypoints(exitGroup, last, path.name + " exit", foilRadial,
-                                                                   turns.back()->get_coordinates()[0]).size(),
-                                                 path.name + " exit"))) {
-                if (!exitGroup.empty() &&
-                    terminalWaypoints(exitGroup, last, path.name + " exit", foilRadial,
-                                      turns.back()->get_coordinates()[0]).size() != 2)
+                       !(!exitGroup.empty() && !flatStubRouteOf(/*isExit=*/true) &&
+                         diagnosticLRouteAsDrawn(rectExitWaypointCount(), path.name + " exit"))) {
+                const bool exitStub = !exitGroup.empty() && flatStubRouteOf(/*isExit=*/true);
+                if (!exitGroup.empty() && rectExitWaypointCount() != 2 && !exitStub)
                     throw Refusal(RefusalReason::NoTerminalLeadRoute,
-                        "ConductorBuilder: MKF drew a vertical connection on " + path.name +
-                        "'s rect-wire exit lead -- the tangent lead corner through an "
-                        "L-route is not implemented");
+                                  "ConductorBuilder: MKF drew a vertical connection on " + path.name +
+                                      "'s rect-wire exit lead that is not a stub at the turn's own radius -- the "
+                                      "tangent lead corner through such an L-route is not implemented");
                 const double sOut =
                     nEmit > 1
                         ? (station(turns[nEmit - 1]).y - station(turns[nEmit - 2]).y) /
@@ -20524,7 +21055,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     if (std::abs(d.X()) < 1e-9 && std::abs(d.Y()) < 1e-9 && std::abs(d.Z()) > 1e-9)
                         exitBumpShiftZ = d.Z();
                 }
-                rectLeadCorner(lastAttach, azExit, /*isExit=*/true, sOut, "exit lead", exitBumpShiftZ);
+                if (exitStub) rectLeadRiser(lastAttach, azExit, /*isExit=*/true, sOut, "exit lead", exitBumpShiftZ);
+                else rectLeadCorner(lastAttach, azExit, /*isExit=*/true, sOut, "exit lead", exitBumpShiftZ);
             } else if (!exitGroup.empty()) {
                 // The MKF-DRAWN exit route, every column shape (Alf, 2026-08-07 -- see
                 // the entrance).
@@ -21517,9 +22049,101 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             for (const auto& [group, step] : lowerTo) linkStepCap[group] = step;
         }
     }
+    // A FLAT WIRE'S LAYER LINK HAS TWO ROUND CORNERS (Alf, 2026-12-12: "why this corner in that step is not round?", ABT
+    // #3561, #3594). On a round column a rounded flat section leaves its turn through a 90-degree bend about the column's
+    // direction, runs straight out along the radius, and bends onto the next turn the same way: the lead's own corner
+    // (rectLeadCorner), at MKF's bend of this wire. What the bend must clear is half the side lying in its plane, the wire's
+    // radial width. Each bend takes its azimuth from the turn it joins and carries that turn's climb over it, level at the
+    // run. With every joint tangent the link is one sweep with its turns and nothing is welded. Where the bends do not fit
+    // (or a turn at either end rides over a return) the link stays the straight step, sharp, and is reported.
+    auto roundFlatLinks = [&](ConductorPath& p) {
+        if (p.toroidal || !(p.wireCornerRadius > 0.0)) return;
+        for (size_t i = 0; i + 2 < p.prims.size(); ++i) {
+            const Primitive link = p.prims[i + 1];
+            if (link.kind != Primitive::SEG || link.label.find("(layer link)") == std::string::npos) continue;
+            Primitive& from = p.prims[i];
+            Primitive& to = p.prims[i + 2];
+            const double bend = opts.effectiveBend(wireBendOf(p.winding));
+            auto keepSharp = [&](const std::string& why) {
+                finding(bend > 0.5 * p.wireWidth ? FindingKind::SharpCornerBendDoesNotFit : FindingKind::SharpCornerBendBelowWireRadius, p.name)
+                    << "the corners of '" << link.label << "' are drawn sharp: " << why << "\n";
+            };
+            auto plainTurn = [](const Primitive& t) {
+                return t.kind == Primitive::SPIRAL && !t.spiral.blend && !t.spiral.levelOut && !(t.spiral.easeIn > 0.0) &&
+                       t.spiral.az1 > t.spiral.az0 && std::abs(t.spiral.r1 - t.spiral.r0) < 1e-12;
+            };
+            if (!plainTurn(from) || !plainTurn(to) || std::abs(from.spiral.cx - to.spiral.cx) > 1e-12 ||
+                std::abs(from.spiral.cz - to.spiral.cz) > 1e-12) {
+                keepSharp("it does not join two plain turns about one axis");
+                continue;
+            }
+            if (!(bend > 0.5 * p.wireWidth)) {
+                std::ostringstream m;
+                m << "MKF's bend of " << bend * 1e3 << " mm is not above half the wire's radial width, " << 0.5 * p.wireWidth * 1e3 << " mm";
+                keepSharp(m.str());
+                continue;
+            }
+            const double r1 = from.spiral.r1, r2 = to.spiral.r0, azL = from.spiral.az1, azNext = to.spiral.az0;
+            const double yRow = link.seg.a.Y();
+            if (!(r2 > r1) || std::abs(link.seg.b.Y() - yRow) > 1e-9 || std::abs(std::remainder(azL - azNext, kTwoPi)) > 1e-9) {
+                keepSharp("it is not a level step outwards at one azimuth");
+                continue;
+            }
+            // Out of the inner turn: the bend's centre stands one bend outside the turn and one bend before the link's line.
+            // Onto the outer turn: one bend inside it and one bend past the line.
+            const double c1 = r1 + bend, c2 = r2 - bend;
+            if (!(c2 > bend)) { keepSharp("the bend is wider than the turn it joins"); continue; }
+            const double d1 = std::asin(bend / c1), d2 = std::asin(bend / c2);
+            const double s1 = c1 * std::cos(d1), s2 = c2 * std::cos(d2);
+            if (!(s2 - s1 > 1e-9) || !(d1 < 0.45 * (from.spiral.az1 - from.spiral.az0)) || !(d2 < 0.45 * (to.spiral.az1 - to.spiral.az0))) {
+                std::ostringstream m;
+                m << "two bends of " << bend * 1e3 << " mm do not fit in a step of " << (r2 - r1) * 1e3 << " mm";
+                keepSharp(m.str());
+                continue;
+            }
+            auto trimEnd = [](Spiral& t, double az) { t.y1 = t.y0 + (t.y1 - t.y0) * (az - t.az0) / (t.az1 - t.az0); t.az1 = az; };
+            auto trimStart = [](Spiral& t, double az) { t.y0 = t.y0 + (t.y1 - t.y0) * (az - t.az0) / (t.az1 - t.az0); t.az0 = az; };
+            const double cx = from.spiral.cx, cz = from.spiral.cz;
+            trimEnd(from.spiral, azL - d1);
+            trimStart(to.spiral, azNext + d2);
+            auto bendPrim = [&](double centreR, double centreAz, double az0, double y0, double az1, double y1, bool levelAtEnd, const char* what) {
+                Primitive b;
+                b.kind = Primitive::SPIRAL;
+                const gp_Pnt c = azPointC(cx, cz, centreR, 0.0, centreAz);
+                b.spiral = {c.X(), c.Z(), bend, y0, az0, bend, y1, az1};
+                if (std::abs(y1 - y0) > 1e-12) {
+                    b.spiral.levelOut = true;
+                    if (!levelAtEnd) b.spiral.easeEndRate = 2.0;
+                }
+                b.label = link.label + what;
+                b.turnOrdinal = link.turnOrdinal;
+                return b;
+            };
+            const Primitive out = bendPrim(c1, azL - d1, azL - d1 + kPi, from.spiral.y1, azL + 0.5 * kPi, yRow, true, " bend out");
+            const Primitive in = bendPrim(c2, azL + d2, azL - 0.5 * kPi, yRow, azL + d2, to.spiral.y0, false, " bend in");
+            Primitive run = link;
+            run.isConnection = false;   // tangent at both ends: one run with its turns (continuousRuns)
+            run.seg = {azPointC(cx, cz, s1, yRow, azL), azPointC(cx, cz, s2, yRow, azL)};
+            const double gaps[] = {primEndpoints(from).second.Distance(primEndpoints(out).first), primEndpoints(out).second.Distance(run.seg.a),
+                                   run.seg.b.Distance(primEndpoints(in).first), primEndpoints(in).second.Distance(primEndpoints(to).first)};
+            for (const double g : gaps)
+                if (g > 1e-9)
+                    throw std::logic_error("ConductorBuilder: the round corners of '" + link.label + "' of " + p.name + " do not join (" +
+                                           std::to_string(g * 1e3) + " mm)");
+            if (std::getenv("MVB_LEAD_DIAG"))
+                std::fprintf(stderr, "[flat-link] %s '%s': bends of %.6f mm, %.4f and %.4f deg of the turns, %.6f mm straight on row %.6f mm\n",
+                             p.name.c_str(), link.label.c_str(), bend * 1e3, d1 * 180 / kPi, d2 * 180 / kPi, (s2 - s1) * 1e3, yRow * 1e3);
+            p.prims.erase(p.prims.begin() + static_cast<long>(i + 1));
+            p.prims.insert(p.prims.begin() + static_cast<long>(i + 1), {out, run, in});
+            i += 3;
+        }
+    };
     for (size_t pi = 0; pi < paths.size(); ++pi) {
         auto& p = paths[pi];
-        if (p.isRectangular) continue;
+        if (p.isRectangular) {
+            roundFlatLinks(p);
+            continue;
+        }
         if (!leadCornersRound(p.winding, p.parallel)) {
             // Sharp lead corners (Options::roundedLeadCorners, or no bend from MKF): no terminal fillet, so the layer
             // links are smoothed as before and the terminal corners stay the crossing vertex.

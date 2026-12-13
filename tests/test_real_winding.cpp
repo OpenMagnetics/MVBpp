@@ -595,29 +595,65 @@ TEST_CASE("Real winding: an RS set's low terminal leads rise beside the winding 
     }
 }
 
-// ABT #2646 (the adviser sweep's EC and PM rectangular-wire transformers). MKF routes the Primary's exit lead with a
-// vertical connection (an L-route), and the tangent corner a rect-wire lead leaves its turn by is not defined through
-// one, so the drawing is refused. It was refused with a bare exception: the report carried no reason. It is a typed
-// refusal now, NoTerminalLeadRoute. The reason is asserted, never the words. The fixture is the sweep's
-// transformer_EC_RECTANGULAR.json, unchanged (approved by Alf as this test's design on 2026-12-11); when that corner is
-// drawn this test turns into its drawing test.
-TEST_CASE("Real winding: a rect-wire lead whose tangent corner would pass an L-route is a typed refusal, NoTerminalLeadRoute (EC rectangular)",
-          "[realwinding][refusal][abt2646][lroute]") {
-    auto magneticJson = loadFixture("sweep_transformer_ec_rectangular_lead_corner.json");
-    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
-    mvb::MagneticBuilder builder;
-    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
-    cfg.useRealWindingGeometry = true;
-    cfg.paintCoating = false;
-    bool refused = false;
-    try {
-        (void)builder.drawMagnetic(enriched, outputPath(""), cfg);
-    } catch (const mvb::Refusal& refusal) {
-        refused = true;
-        CHECK(refusal.reason() == mvb::RefusalReason::NoTerminalLeadRoute);
-        CHECK_FALSE(std::string(refusal.what()).empty());
+// ABT #2645 (Alf, 2026-12-07: a leg along the column is oriented like the radial runs beside it; 2026-12-08: the quarter
+// twist goes "along the whole riser"). On a round column MKF takes the inner Secondary's exit of these two interleaved
+// flat-wire transformers along the column first and then out (an L-route): the wire leaves its turn through a bend,
+// rises on MKF's lane while it twists a quarter turn, bends onto MKF's row and runs out. That lead had no drawing and
+// the designs were refused (NoTerminalLeadRoute; this test asserted that refusal until the riser was drawn). The
+// builder itself throws when the riser does not stand on MKF's lane or its top section is not the run's, so a drawing
+// that comes back is that riser. The Primary's two sections are joined in a U at the top: the link runs straight out on its
+// row with a round corner at each turn, nothing rides over it, and no copper enters the core (ABT #3594, Alf, 2026-12-13:
+// "why are you producing a bump??"; the outer Secondary used to ride 2.4 to 2.7 mm into the core's leg). Every conductor
+// is one valid body. The fixtures are the sweep's transformer_EC_RECTANGULAR.json and transformer_PM_RECTANGULAR.json,
+// unchanged (approved by Alf as this test's designs on 2026-12-07 and again on 2026-12-12).
+TEST_CASE("Real winding: a flat wire's lead that MKF takes along the column first is drawn with its riser, and every conductor welds into one body (EC 70, PM 62/49)",
+          "[realwinding][flatriser][abt2645]") {
+    for (const std::string file : {"sweep_transformer_ec_rectangular_lead_corner.json", "sweep_transformer_pm_rectangular_flat_riser.json"}) {
+        CAPTURE(file);
+        auto magneticJson = loadFixture(file);
+        auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+        mvb::MagneticBuilder builder;
+        mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+        cfg.useRealWindingGeometry = true;
+        cfg.paintCoating = false;   // copper: the drawing the gate judges
+        mvb::FindingLog log;
+        REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+        CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+        for (const auto& found : log.findings()) {
+            INFO(found.message);
+            CHECK(found.kind == mvb::FindingKind::SharpCornerBendBelowWireRadius);
+        }
+        const auto named = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                                 mvb::DEFAULT_WIRE_POLYGON_SEGMENTS, mvb::DEFAULT_CORE_POLYGON_SEGMENTS,
+                                                 /*paintCoating=*/false, /*emitCoatingShells=*/false,
+                                                 /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0,
+                                                 /*useRealWindingGeometry=*/true, /*femReady=*/false);
+        size_t conductors = 0;
+        for (const auto& ns : named) {
+            if (ns.role != mvb::Role::Turn) continue;
+            ++conductors;
+            INFO("'" << ns.name << "'");
+            int solids = 0;
+            for (TopExp_Explorer ex(ns.shape, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+            CHECK(solids == 1);   // one welded body
+            CHECK(BRepCheck_Analyzer(ns.shape).IsValid());
+        }
+        CHECK(conductors == 3);   // the Primary and the Secondary's two parallels
+        gp_Trsf toMm;
+        toMm.SetScale(gp_Pnt(0, 0, 0), 1000.0);
+        size_t corePieces = 0;
+        for (const auto& core : named) {
+            if (core.role != mvb::Role::Core) continue;
+            ++corePieces;
+            const TopoDS_Shape coreMm = BRepBuilderAPI_Transform(core.shape, toMm).Shape();
+            for (const auto& ns : named)
+                if (ns.role == mvb::Role::Turn) {
+                    INFO("'" << ns.name << "' against '" << core.name << "'");
+                    CHECK(commonVolume(BRepBuilderAPI_Transform(ns.shape, toMm).Shape(), coreMm) <= 1e-6);   // mm^3
+                }
+        }
+        CHECK(corePieces == 2);
     }
-    CHECK(refused);
 }
 
 // A bend whose drawn arc does not clear the other copper is left sharp, and only that bend (Alf: "only round corner if

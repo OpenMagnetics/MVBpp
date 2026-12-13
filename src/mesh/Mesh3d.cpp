@@ -946,6 +946,20 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         std::map<std::string, double> wireTarget;
         for (const auto& [wn, wd] : wdims)
             wireTarget[wn] = wd.foil ? mvb::mesh::foil_scale_target(2.0 * wd.rs) : mvb::mesh::wire_scale_target(wd.rs);
+        // A FLAT WIRE'S ROUNDED EDGES ARE SURFACES OF THE WIRE TOO (ABT #3594). Their radius is smaller than half the thin
+        // side, and at 1.2 x the latter an element is as wide as the whole rounded edge (EC 70 flat-wire transformer: 1.08 mm
+        // against a quarter arc of 1.02 mm). Some edges then got a row of nodes along their middle and others none, and those
+        // were filled with triangles as long as the lead (13 to 19 mm): 143 tets below the quality floor there, 156 on the
+        // PM 62/49. Sized from the edge's own radius, 1.2 x 0.65 mm, the EC design meshes with none.
+        for (size_t i = 0; i < fdW.size(); ++i) {
+            const std::string wname = fdW[i].get_name();
+            const auto dims = wdims.find(wname);
+            if (dims == wdims.end() || !dims->second.rect || dims->second.foil) continue;
+            const auto turn = std::find_if(tdW->begin(), tdW->end(), [&](const auto& t) { return t.get_winding() == wname; });
+            if (turn == tdW->end()) throw std::runtime_error("mesh3d auto-sizing: winding '" + wname + "' has no turn to read its wire's section from");
+            const double edge = mvb::TurnBuilder::sectionCornerRadius(coilW.resolve_wire(i), *turn, emit_coating);
+            if (edge > 0.0) wireTarget[wname] = std::min(wireTarget[wname], mvb::mesh::wire_scale_target(edge));
+        }
         for (const auto& t : *tdW) {
             const auto it = wdims.find(t.get_winding());
             if (it == wdims.end()) continue;
