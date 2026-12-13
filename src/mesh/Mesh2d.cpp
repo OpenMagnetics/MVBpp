@@ -294,9 +294,9 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             if (coreS.empty()) throw std::runtime_error("plates: no core solid to measure");
             const auto cb = mvb::aggregate_bbox(coreS);
             const double lo[3] = {cb.xmin, cb.ymin, cb.zmin}, hi[3] = {cb.xmax, cb.ymax, cb.zmax};
-            // The post axis is the core's shortest extent (a pot/PQ core is flatter than it is wide).
-            int axis = 0;
-            for (int k = 1; k < 3; ++k) if (hi[k] - lo[k] < hi[axis] - lo[axis]) axis = k;
+            // The post axis is Y, the frame every concentric core, bobbin and turn is built in. It is not the core's
+            // shortest extent: an ETD or RM pair is taller than it is deep (ABT #2473).
+            constexpr int axis = 1;
             const int d1 = (axis + 1) % 3, d2 = (axis + 2) % 3;
             const double centre[3] = {0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])};
             const double a = columns[*mainColumn].get_width() / 2;

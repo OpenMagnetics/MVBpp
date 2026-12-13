@@ -845,6 +845,34 @@ TEST_CASE("mesh2d_from_mas gives each parallel of a turn its own region", "[mesh
     std::remove(magnetic.out_msh.c_str());
 }
 
+// ABT #2473: the plates of a round-post core are measured along its post (Y). They were measured along the core's shortest
+// extent, which on an ETD 49/25/16 pair (49 mm wide, 49 mm tall, 16 mm deep) is its depth: "no plate above its window".
+TEST_CASE("mesh2d_from_mas measures the plates of a core taller than it is deep along its post", "[mesh-2d][abt2473]") {
+    std::ifstream f(MAS_COMPLETE_DIR "/pushpull_transformer_complete.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    MeshOptions magnetic;
+    magnetic.planar = true;
+    magnetic.out_msh = "/tmp/mvbpp_mesh2d_abt2473.msh";
+    magnetic.conductor_conducting_diameter = true;
+    REQUIRE(mesh2d_from_mas(mas.at("magnetic"), magnetic) == magnetic.out_msh);
+
+    std::ifstream plates(magnetic.out_msh + ".plates");
+    REQUIRE(plates);
+    double post = 0, wall = 0, windowHalf = 0, coreHalf = 0, integral = 0;
+    REQUIRE(plates >> post >> wall >> windowHalf >> coreHalf >> integral);
+    // IEC 63093-6, ETD 49: half height B 24.5 to 24.9 mm, window half height D 17.7 to 18.5 mm.
+    CHECK(coreHalf > 24.4e-3);
+    CHECK(coreHalf < 25.0e-3);
+    CHECK(windowHalf > 17.6e-3);
+    CHECK(windowHalf < 18.6e-3);
+    // A yoke that covers every circle has integral ln(wall / post) / pi; one that covers only part of each has more.
+    CHECK(integral > std::log(wall / post) / M_PI);
+
+    std::remove(magnetic.out_msh.c_str());
+    std::remove((magnetic.out_msh + ".plates").c_str());
+}
+
 // ABT #2513: two conductors claiming the same piece of the section are refused with both names, the area and the
 // place. The fixture stores MKF's own overlapping bore turns (ABT #2512): a 3.72 mm flattened litz at 2.3 mm spacing.
 TEST_CASE("mesh2d_from_mas refuses two turns that overlap in the section", "[mesh-2d][abt2513]") {
