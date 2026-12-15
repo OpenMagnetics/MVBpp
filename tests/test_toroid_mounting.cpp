@@ -325,6 +325,42 @@ TEST_CASE("Toroid mounting: the turns are the same copper in both mountings (rig
     }
 }
 
+// A first-layer turn lies on the core all round: its centreline runs one COATED radius over the flat faces, as MKF places it
+// one coated radius from the bore. Measured from the bare radius the enamel was counted twice, and every flat run floated
+// one enamel thickness (24.5 to 33 um on these designs) above the ring.
+TEST_CASE("Toroid: the first layer lies on the flat faces of the core", "[toroidmount][toroidseat]") {
+    for (const char* f : {"buck_inductor_complete.json", "common_mode_choke_complete.json",
+                          "05_pfc_inductor_t4020_hf60.json", "12_boost_inductor_t5026_26.json"}) {
+        const Mounted r = mount(f, Mounting::Vertical);
+        const auto columns = r.enriched.get_core().get_processed_description()->get_columns();
+        const auto window = r.enriched.get_core().get_processed_description()->get_winding_windows().at(0);
+        const double halfHeight = columns.at(0).get_depth() / 2;
+        const double bore = window.get_radial_height().value();
+        const double outside = bore + columns.at(0).get_width();
+        const auto turns = r.enriched.get_coil().get_turns_description().value();
+        for (const auto& path : r.paths) {
+            double od = std::numeric_limits<double>::max(), stationRadius = 0;
+            for (const auto& turn : turns) {
+                if (turn.get_winding() + " parallel " + std::to_string(turn.get_parallel()) != path.name) continue;
+                od = turn.get_dimensions()->at(0);
+                stationRadius = std::max(stationRadius, std::hypot(turn.get_coordinates()[0], turn.get_coordinates()[1]));
+            }
+            REQUIRE(od < 1);
+            REQUIRE(std::fabs(bore - stationRadius - od / 2) < 2e-9);   // the first layer touches the bore
+            double lowest = std::numeric_limits<double>::max();
+            for (size_t k = 0; k < path.prims.size(); ++k) {
+                if (path.primIsLead.at(k)) continue;
+                for (const auto& q : path.prims[k]) {
+                    const double radius = std::hypot(q[0], q[1]);   // VERTICAL: the hole axis is the exported Z
+                    if (radius > bore + od && radius < outside - od) lowest = std::min(lowest, std::fabs(q[2]) - halfHeight);
+                }
+            }
+            INFO(f << " '" << path.name << "': centreline " << lowest * 1e6 << " um over the flat face, coated radius " << od / 2 * 1e6 << " um");
+            CHECK(std::fabs(lowest - od / 2) < 2e-9);
+        }
+    }
+}
+
 TEST_CASE("Toroid mounting: horizontal entrance enters straight through the middle of the hole",
           "[toroidmount]") {
     for (const char* f : {"current_transformer_complete.json", "buck_inductor_complete.json"}) {

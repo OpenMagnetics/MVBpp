@@ -2258,8 +2258,10 @@ static TopoDS_Shape mitredFacetPrism(const gp_Pnt& a, const gp_Dir& dir, double 
                                      std::string* why = nullptr,
                                      bool roundStart = false, bool roundEnd = false,
                                      const TopoDS_Wire* startCut = nullptr,
-                                     const TopoDS_Wire* endCut = nullptr) {
+                                     const TopoDS_Wire* endCut = nullptr,
+                                     bool* endPlanesCrossOut = nullptr) {
     auto refuse = [&](const std::string& r) { if (why) *why = r; return TopoDS_Shape(); };
+    if (endPlanesCrossOut) *endPlanesCrossOut = false;
     if (segments <= 0) return refuse("segments <= 0");
     const double dS = dir.XYZ().Dot(ns), dE = dir.XYZ().Dot(ne);
     // The upstream bisector guarantee is tilt <= ~50 deg; below 0.2 the plane is close to
@@ -2491,7 +2493,11 @@ static TopoDS_Shape mitredFacetPrism(const gp_Pnt& a, const gp_Dir& dir, double 
         // (6.0034, -8.2317, 5.9955) mm INSIDE the piece, the whole design's NOT_MESHABLE).
         // Refusing here falls back to the knife path, whose trimmed piece is transversal at
         // that corner -- exactly the configuration the handoff-off control meshes green.
-        if (!(te > Precision::Confusion())) return {};
+        if (!(te > Precision::Confusion())) {
+            // The two end planes cross inside the section: the piece is too short for a prism.
+            if (endPlanesCrossOut) *endPlanesCrossOut = true;
+            return refuse("the end planes cross inside the section at vertex " + std::to_string(i));
+        }
         ve[i] = gp_Pnt(vs[i].XYZ() + dir.XYZ() * te);
     }
     TopoDS_Wire endCutUse;
@@ -4210,12 +4216,32 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                     }
                 }
                 std::string facetWhy;
+                bool endPlanesCross = false;
                 TopoDS_Shape prism = mitredFacetPrism(
                     A, dir, wireRadius, segments, Ps, nsx, Pe, nex,
                     (junctionEndpointExact && prevEndCapValid) ? &prevEndCap : nullptr, &endCap,
                     /*sharedTrusted=*/prevEndCapTrusted, &startCapAdopted,
                     /*staggerAdopt=*/staggerHere, &facetWhy, roundStartHere, roundEndHere,
-                    startCut);
+                    startCut, nullptr, &endPlanesCross);
+                // A straight whose two end planes cross inside the section has no prism to start on the cut
+                // face, however it is phased: it is the piece the 'shorter than three facet chords' rule above
+                // keeps on the knife construction. That rule counts chords, so on a finer polygon (48 sides:
+                // 0.39 r against 1.17 r at 16) it let such pieces through, and they were refused here (GaN
+                // 'entrance lead seg 0', EP13 'turn 32 -> 32_ending'). Decline the handoff for them as the rule
+                // does; a piece the rule already declines never reaches this, so no geometry built today moves.
+                if (startCut && prism.IsNull() && endPlanesCross) {
+                    std::cerr << "[cut-handoff] declined at '" << ptrs[i - 1]->label << "' -> '"
+                              << ptrs[i]->label << "': its end planes cross inside the section; this corner "
+                                 "keeps the knife construction\n";
+                    startCut = nullptr;
+                    facetWhy.clear();
+                    prism = mitredFacetPrism(
+                        A, dir, wireRadius, segments, Ps, nsx, Pe, nex,
+                        (junctionEndpointExact && prevEndCapValid) ? &prevEndCap : nullptr, &endCap,
+                        /*sharedTrusted=*/prevEndCapTrusted, &startCapAdopted,
+                        /*staggerAdopt=*/staggerHere, &facetWhy, roundStartHere, roundEndHere,
+                        startCut);
+                }
                 if (startCut && prism.IsNull())
                     throw std::runtime_error("'" + ptrs[i]->label + "': the prism that must start "
                                              "on the mitre cut of '" + ptrs[i - 1]->label +

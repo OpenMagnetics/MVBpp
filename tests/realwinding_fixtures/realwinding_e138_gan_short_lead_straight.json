@@ -1,0 +1,1918 @@
+{
+ "magnetic": {
+  "coil": {
+   "bobbin": {
+    "distributorsInfo": null,
+    "functionalDescription": null,
+    "manufacturerInfo": null,
+    "name": null,
+    "processedDescription": {
+     "columnCornerRadius": 0.001275,
+     "columnDepth": 0.00305,
+     "columnShape": "rectangular",
+     "columnThickness": 0.001025,
+     "columnWidth": 0.00305,
+     "coordinates": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "dividers": null,
+     "pins": null,
+     "wallThickness": 0.0010499999999999993,
+     "windingWindows": [
+      {
+       "angle": null,
+       "area": 1.116e-05,
+       "column": null,
+       "coordinates": [
+        0.0038250000000000003,
+        0.0,
+        0.0
+       ],
+       "height": 0.007200000000000001,
+       "radialHeight": null,
+       "sectionsAlignment": "centered",
+       "sectionsOrientation": "overlapping",
+       "shape": "rectangular",
+       "width": 0.0015499999999999997,
+       "windingOrder": null
+      }
+     ]
+    }
+   },
+   "functionalDescription": [
+    {
+     "connections": null,
+     "isolationSide": "primary",
+     "name": "Primary",
+     "numberParallels": 1,
+     "numberTurns": 6,
+     "windingWindow": null,
+     "wire": {
+      "coating": {
+       "breakdownVoltage": 2300.0,
+       "grade": 1,
+       "material": {
+        "aliases": [],
+        "composition": "Polyurethane",
+        "cti": null,
+        "density": null,
+        "dielectricStrength": [
+         {
+          "humidity": null,
+          "temperature": null,
+          "thickness": 0.0001,
+          "value": 25000000.0
+         }
+        ],
+        "form": null,
+        "manufacturerInfo": {
+         "datasheetUrl": null,
+         "description": null,
+         "family": null,
+         "name": "MWS Wire",
+         "orderCode": null,
+         "provenance": null,
+         "reference": null,
+         "series": null,
+         "spiceModel": null,
+         "status": null
+        },
+        "meltingPoint": null,
+        "minimumBendRadius": null,
+        "name": "Polyurethane 155",
+        "provenance": null,
+        "relativePermittivity": 3.7,
+        "resistivity": [
+         {
+          "temperature": null,
+          "value": 1e+16
+         }
+        ],
+        "specificHeat": null,
+        "surfaceResistivity": null,
+        "temperatureClass": 155.0,
+        "thermalConductivity": null
+       },
+       "numberLayers": null,
+       "temperatureRating": null,
+       "thickness": null,
+       "thicknessLayers": null,
+       "type": "enamelled"
+      },
+      "conductingArea": null,
+      "conductingDiameter": {
+       "excludeMaximum": null,
+       "excludeMinimum": null,
+       "maximum": 0.00040500000000000003,
+       "minimum": 0.000395,
+       "nominal": 0.0004,
+       "unit": null
+      },
+      "conductingHeight": null,
+      "conductingWidth": null,
+      "edgeRadius": null,
+      "manufacturerInfo": {
+       "datasheetUrl": null,
+       "description": null,
+       "family": null,
+       "name": "Elektrisola",
+       "orderCode": null,
+       "provenance": null,
+       "reference": null,
+       "series": null,
+       "spiceModel": null,
+       "status": null
+      },
+      "material": "copper",
+      "name": "Round 0.4 - Grade 1",
+      "numberConductors": 1,
+      "outerDiameter": {
+       "excludeMaximum": null,
+       "excludeMinimum": null,
+       "maximum": 0.000439,
+       "minimum": 0.000421,
+       "nominal": null,
+       "unit": null
+      },
+      "outerHeight": null,
+      "outerWidth": null,
+      "standard": "IEC 60317",
+      "standardName": "0.4 mm",
+      "strand": null,
+      "twistPitch": null,
+      "type": "round"
+     },
+     "woundWith": null
+    }
+   ],
+   "groupsDescription": [
+    {
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0038250000000000003,
+      0.0
+     ],
+     "dimensions": [
+      0.0015499999999999997,
+      0.007200000000000001
+     ],
+     "name": "Default group",
+     "partialWindings": [
+      {
+       "connections": null,
+       "parallelsProportion": [
+        1.0
+       ],
+       "winding": "Primary"
+      }
+     ],
+     "pcb": null,
+     "sectionsOrientation": "overlapping",
+     "type": "wound",
+     "windingWindow": null
+    }
+   ],
+   "layersDescription": [
+    {
+     "additionalCoordinates": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      -2.168404344971009e-19
+     ],
+     "dimensions": [
+      0.00043,
+      0.0072
+     ],
+     "fillingFactor": 0.358333,
+     "insulationMaterial": {
+      "aliases": [],
+      "composition": "Polyimide",
+      "cti": null,
+      "density": 1420.0,
+      "dielectricStrength": [
+       {
+        "humidity": null,
+        "temperature": 23.0,
+        "thickness": 2.5e-05,
+        "value": 303000000.0
+       },
+       {
+        "humidity": null,
+        "temperature": 23.0,
+        "thickness": 5e-05,
+        "value": 240000000.0
+       },
+       {
+        "humidity": null,
+        "temperature": 23.0,
+        "thickness": 7.5e-05,
+        "value": 201000000.0
+       },
+       {
+        "humidity": null,
+        "temperature": 23.0,
+        "thickness": 0.000125,
+        "value": 154000000.0
+       }
+      ],
+      "form": null,
+      "manufacturerInfo": {
+       "datasheetUrl": null,
+       "description": null,
+       "family": null,
+       "name": "DuPont",
+       "orderCode": null,
+       "provenance": null,
+       "reference": null,
+       "series": null,
+       "spiceModel": null,
+       "status": null
+      },
+      "meltingPoint": 520.0,
+      "minimumBendRadius": null,
+      "name": "Kapton HN",
+      "provenance": [
+       {
+        "derivation": null,
+        "fields": [
+         "density"
+        ],
+        "retracted": null,
+        "retractionReason": null,
+        "retrievedDate": "2026-10-03",
+        "source": "manufacturerDatasheet",
+        "sourceName": "DuPont Kapton HN Polyimide Film technical data sheet (copy hosted by Epec)",
+        "sourceUrl": "https://www.epectec.com/downloads/DuPont-Kapton-HN-Polyimide-Film.pdf",
+        "verification": "valuesReadFromSource",
+        "verificationDate": "2026-10-03",
+        "verificationMethod": "Table 1 Physical Properties at 23 C: Density 1.42 g/cc, ASTM D-1505-90, identical for all four listed gauges (25/50/75/125 um); 1.42 g/cm3 x 1000 = 1420 kg/m3."
+       }
+      ],
+      "relativePermittivity": 3.4,
+      "resistivity": [
+       {
+        "temperature": null,
+        "value": 1500000000000000.0
+       }
+      ],
+      "specificHeat": 1090.0,
+      "surfaceResistivity": null,
+      "temperatureClass": 180.0,
+      "thermalConductivity": 0.2
+     },
+     "name": "Primary section 0 layer 0",
+     "orientation": "overlapping",
+     "partialWindings": [
+      {
+       "connections": null,
+       "parallelsProportion": [
+        1.0
+       ],
+       "winding": "Primary"
+      }
+     ],
+     "section": "Primary section 0",
+     "turnsAlignment": "spread",
+     "type": "conduction",
+     "windingStyle": "windByConsecutiveTurns"
+    }
+   ],
+   "sectionsDescription": [
+    {
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      0.0
+     ],
+     "dimensions": [
+      0.00043000000000000004,
+      0.0072
+     ],
+     "fillingFactor": 0.09940860215053762,
+     "group": "Default group",
+     "layersAlignment": null,
+     "layersOrientation": "overlapping",
+     "margin": [
+      0.0,
+      0.0
+     ],
+     "name": "Primary section 0",
+     "numberLayers": null,
+     "partialWindings": [
+      {
+       "connections": null,
+       "parallelsProportion": [
+        1.0
+       ],
+       "winding": "Primary"
+      }
+     ],
+     "type": "conduction",
+     "windingOrder": null,
+     "windingStyle": "windByConsecutiveTurns",
+     "windingWindow": null
+    }
+   ],
+   "turnsDescription": [
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      -0.0033850000000000004
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 0",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    },
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      -0.0020310000000000007
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 1",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    },
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      -0.0006770000000000001
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 2",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    },
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      0.0006769999999999999
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 3",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    },
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      0.002031
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 4",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    },
+    {
+     "additionalCoordinates": null,
+     "angle": null,
+     "coordinateSystem": "cartesian",
+     "coordinates": [
+      0.0032650000000000005,
+      0.003385
+     ],
+     "crossSectionalShape": "round",
+     "dimensions": [
+      0.00043,
+      0.00043
+     ],
+     "layer": "Primary section 0 layer 0",
+     "length": 0.025750884841043615,
+     "name": "Primary parallel 0 turn 5",
+     "orientation": "clockwise",
+     "parallel": 0,
+     "rotation": 0.0,
+     "section": "Primary section 0",
+     "winding": "Primary"
+    }
+   ]
+  },
+  "core": {
+   "functionalDescription": {
+    "gapping": [
+     {
+      "area": 1.2603e-05,
+      "coordinates": [
+       0.0,
+       0.0004,
+       0.0
+      ],
+      "distanceClosestNormalSurface": 0.00425,
+      "distanceClosestParallelSurface": 0.002825,
+      "length": 0.0008,
+      "sectionDimensions": [
+       0.00355,
+       0.00355
+      ],
+      "shape": "rectangular",
+      "type": "subtractive"
+     },
+     {
+      "area": 6.124e-06,
+      "coordinates": [
+       0.0054625,
+       0.0,
+       0.0
+      ],
+      "distanceClosestNormalSurface": 0.004645,
+      "distanceClosestParallelSurface": 0.002825,
+      "length": 1e-05,
+      "sectionDimensions": [
+       0.001725,
+       0.00355
+      ],
+      "shape": "rectangular",
+      "type": "residual"
+     },
+     {
+      "area": 6.124e-06,
+      "coordinates": [
+       -0.0054625,
+       0.0,
+       0.0
+      ],
+      "distanceClosestNormalSurface": 0.004645,
+      "distanceClosestParallelSurface": 0.002825,
+      "length": 1e-05,
+      "sectionDimensions": [
+       0.001725,
+       0.00355
+      ],
+      "shape": "rectangular",
+      "type": "residual"
+     }
+    ],
+    "material": {
+     "application": [
+      "power"
+     ],
+     "bhCycle": [
+      {
+       "magneticField": 75.436,
+       "magneticFluxDensity": 0.05364,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 99.872,
+       "magneticFluxDensity": 0.1466,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 108.079,
+       "magneticFluxDensity": 0.15315,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 186.771,
+       "magneticFluxDensity": 0.2674,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 212.132,
+       "magneticFluxDensity": 0.29689,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 234.555,
+       "magneticFluxDensity": 0.31613,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 261.697,
+       "magneticFluxDensity": 0.33333,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 294.467,
+       "magneticFluxDensity": 0.34848,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 335.422,
+       "magneticFluxDensity": 0.3624,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 383.37,
+       "magneticFluxDensity": 0.37469,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 445.102,
+       "magneticFluxDensity": 0.38697,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 490.953,
+       "magneticFluxDensity": 0.39353,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 549.94,
+       "magneticFluxDensity": 0.39721,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 661.634,
+       "magneticFluxDensity": 0.40172,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 967.904,
+       "magneticFluxDensity": 0.4095,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 990.179,
+       "magneticFluxDensity": 0.40991,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 949.978,
+       "magneticFluxDensity": 0.4095,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 631.504,
+       "magneticFluxDensity": 0.40254,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 505.266,
+       "magneticFluxDensity": 0.39844,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 446.537,
+       "magneticFluxDensity": 0.39516,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 367.222,
+       "magneticFluxDensity": 0.38697,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 304.271,
+       "magneticFluxDensity": 0.37797,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 232.578,
+       "magneticFluxDensity": 0.36363,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 180.361,
+       "magneticFluxDensity": 0.34848,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 156.387,
+       "magneticFluxDensity": 0.33906,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 131.693,
+       "magneticFluxDensity": 0.32596,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 117.721,
+       "magneticFluxDensity": 0.3149,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 110.868,
+       "magneticFluxDensity": 0.30508,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 97.331,
+       "magneticFluxDensity": 0.30426,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 86.433,
+       "magneticFluxDensity": 0.29975,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 63.707,
+       "magneticFluxDensity": 0.27805,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 14.446,
+       "magneticFluxDensity": 0.18878,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": -48.736,
+       "magneticFluxDensity": 0.05364,
+       "temperature": 25.0
+      },
+      {
+       "magneticField": 56.022,
+       "magneticFluxDensity": 0.02795,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 101.68,
+       "magneticFluxDensity": 0.19807,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 108.162,
+       "magneticFluxDensity": 0.20226,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 111.413,
+       "magneticFluxDensity": 0.21378,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 119.611,
+       "magneticFluxDensity": 0.22636,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 136.342,
+       "magneticFluxDensity": 0.24243,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 163.88,
+       "magneticFluxDensity": 0.26024,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 205.547,
+       "magneticFluxDensity": 0.27911,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 263.523,
+       "magneticFluxDensity": 0.29762,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 300.575,
+       "magneticFluxDensity": 0.3067,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 342.027,
+       "magneticFluxDensity": 0.31509,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 388.433,
+       "magneticFluxDensity": 0.32277,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 443.363,
+       "magneticFluxDensity": 0.33011,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 505.119,
+       "magneticFluxDensity": 0.3364,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 586.456,
+       "magneticFluxDensity": 0.34164,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 670.589,
+       "magneticFluxDensity": 0.34548,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 834.423,
+       "magneticFluxDensity": 0.34897,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 988.014,
+       "magneticFluxDensity": 0.34909,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 732.102,
+       "magneticFluxDensity": 0.34897,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 602.916,
+       "magneticFluxDensity": 0.34688,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 494.831,
+       "magneticFluxDensity": 0.34373,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 375.921,
+       "magneticFluxDensity": 0.33709,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 298.529,
+       "magneticFluxDensity": 0.33046,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 227.578,
+       "magneticFluxDensity": 0.32172,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 168.455,
+       "magneticFluxDensity": 0.3109,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 123.158,
+       "magneticFluxDensity": 0.29762,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 107.302,
+       "magneticFluxDensity": 0.29029,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 92.399,
+       "magneticFluxDensity": 0.28784,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 81.097,
+       "magneticFluxDensity": 0.28085,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 64.096,
+       "magneticFluxDensity": 0.26374,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 32.335,
+       "magneticFluxDensity": 0.21483,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": -8.755,
+       "magneticFluxDensity": 0.12576,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": -45.533,
+       "magneticFluxDensity": 0.02795,
+       "temperature": 100.0
+      }
+     ],
+     "coerciveForce": [
+      {
+       "magneticField": 50.0,
+       "magneticFluxDensity": 0.0,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 62.0,
+       "magneticFluxDensity": 0.0,
+       "temperature": 25.0
+      }
+     ],
+     "curieTemperature": 220.0,
+     "density": 4700.0,
+     "family": "3F",
+     "heatCapacity": {
+      "maximum": 800.0,
+      "minimum": 700.0
+     },
+     "heatConductivity": {
+      "maximum": 5.0,
+      "minimum": 3.5
+     },
+     "manufacturerInfo": {
+      "datasheetUrl": "https://www.ferroxcube.com/upload/media/product/file/MDS/3f4.pdf",
+      "name": "Ferroxcube"
+     },
+     "material": "ferrite",
+     "materialComposition": "MnZn",
+     "name": "3F4",
+     "permeability": {
+      "complex": {
+       "imaginary": [
+        {
+         "frequency": 100000.0,
+         "value": 6.275499999999999
+        },
+        {
+         "frequency": 120000.0,
+         "value": 6.042999999999999
+        },
+        {
+         "frequency": 150000.0,
+         "value": 5.733
+        },
+        {
+         "frequency": 200000.0,
+         "value": 4.893000000000001
+        },
+        {
+         "frequency": 250000.0,
+         "value": 5.335
+        },
+        {
+         "frequency": 300000.0,
+         "value": 5.1105
+        },
+        {
+         "frequency": 450000.0,
+         "value": 5.826499999999999
+        },
+        {
+         "frequency": 400000.0,
+         "value": 5.702999999999999
+        },
+        {
+         "frequency": 500000.0,
+         "value": 6.1075
+        },
+        {
+         "frequency": 550000.0,
+         "value": 6.472
+        },
+        {
+         "frequency": 600000.0,
+         "value": 6.834
+        },
+        {
+         "frequency": 650000.0,
+         "value": 7.289
+        },
+        {
+         "frequency": 700000.0,
+         "value": 7.753
+        },
+        {
+         "frequency": 750000.0,
+         "value": 8.3305
+        },
+        {
+         "frequency": 800000.0,
+         "value": 8.937999999999999
+        },
+        {
+         "frequency": 850000.0,
+         "value": 9.457
+        },
+        {
+         "frequency": 900000.0,
+         "value": 10.2
+        },
+        {
+         "frequency": 950000.0,
+         "value": 10.89
+        },
+        {
+         "frequency": 1000000.0,
+         "value": 11.760000000000002
+        },
+        {
+         "frequency": 1100000.0,
+         "value": 13.425
+        },
+        {
+         "frequency": 1200000.0,
+         "value": 15.575
+        },
+        {
+         "frequency": 1300000.0,
+         "value": 18.39
+        },
+        {
+         "frequency": 1400000.0,
+         "value": 22.04
+        },
+        {
+         "frequency": 1500000.0,
+         "value": 26.92
+        },
+        {
+         "frequency": 1600000.0,
+         "value": 33.625
+        },
+        {
+         "frequency": 1700000.0,
+         "value": 42.965
+        },
+        {
+         "frequency": 1800000.0,
+         "value": 56.015
+        },
+        {
+         "frequency": 1900000.0,
+         "value": 73.98
+        },
+        {
+         "frequency": 2000000.0,
+         "value": 98.09
+        },
+        {
+         "frequency": 2200000.0,
+         "value": 166.2
+        },
+        {
+         "frequency": 2400000.0,
+         "value": 257.15
+        },
+        {
+         "frequency": 2600000.0,
+         "value": 359.85
+        },
+        {
+         "frequency": 2800000.0,
+         "value": 463.55
+        },
+        {
+         "frequency": 3000000.0,
+         "value": 562.55
+        },
+        {
+         "frequency": 3500000.0,
+         "value": 784.95
+        },
+        {
+         "frequency": 4000000.0,
+         "value": 971.35
+        },
+        {
+         "frequency": 4500000.0,
+         "value": 1114.0
+        },
+        {
+         "frequency": 5000000.0,
+         "value": 1202.0
+        },
+        {
+         "frequency": 6000000.0,
+         "value": 1194.5
+        },
+        {
+         "frequency": 7000000.0,
+         "value": 1006.5
+        },
+        {
+         "frequency": 8000000.0,
+         "value": 797.05
+        },
+        {
+         "frequency": 9000000.0,
+         "value": 634.3
+        },
+        {
+         "frequency": 10000000.0,
+         "value": 517.35
+        },
+        {
+         "frequency": 15000000.0,
+         "value": 257.25
+        },
+        {
+         "frequency": 20000000.0,
+         "value": 169.85
+        },
+        {
+         "frequency": 25000000.0,
+         "value": 126.35
+        },
+        {
+         "frequency": 30000000.0,
+         "value": 99.875
+        }
+       ],
+       "real": [
+        {
+         "frequency": 100000.0,
+         "value": 1069.0
+        },
+        {
+         "frequency": 120000.0,
+         "value": 1068.0
+        },
+        {
+         "frequency": 150000.0,
+         "value": 1069.0
+        },
+        {
+         "frequency": 200000.0,
+         "value": 1068.5
+        },
+        {
+         "frequency": 250000.0,
+         "value": 1069.0
+        },
+        {
+         "frequency": 300000.0,
+         "value": 1070.5
+        },
+        {
+         "frequency": 450000.0,
+         "value": 1075.5
+        },
+        {
+         "frequency": 400000.0,
+         "value": 1073.0
+        },
+        {
+         "frequency": 500000.0,
+         "value": 1077.0
+        },
+        {
+         "frequency": 550000.0,
+         "value": 1079.5
+        },
+        {
+         "frequency": 600000.0,
+         "value": 1082.0
+        },
+        {
+         "frequency": 650000.0,
+         "value": 1085.0
+        },
+        {
+         "frequency": 700000.0,
+         "value": 1088.5
+        },
+        {
+         "frequency": 750000.0,
+         "value": 1091.5
+        },
+        {
+         "frequency": 800000.0,
+         "value": 1096.0
+        },
+        {
+         "frequency": 850000.0,
+         "value": 1100.0
+        },
+        {
+         "frequency": 900000.0,
+         "value": 1104.0
+        },
+        {
+         "frequency": 950000.0,
+         "value": 1109.0
+        },
+        {
+         "frequency": 1000000.0,
+         "value": 1114.0
+        },
+        {
+         "frequency": 1100000.0,
+         "value": 1125.0
+        },
+        {
+         "frequency": 1200000.0,
+         "value": 1138.0
+        },
+        {
+         "frequency": 1300000.0,
+         "value": 1153.0
+        },
+        {
+         "frequency": 1400000.0,
+         "value": 1171.0
+        },
+        {
+         "frequency": 1500000.0,
+         "value": 1190.0
+        },
+        {
+         "frequency": 1600000.0,
+         "value": 1212.5
+        },
+        {
+         "frequency": 1700000.0,
+         "value": 1238.5
+        },
+        {
+         "frequency": 1800000.0,
+         "value": 1267.0
+        },
+        {
+         "frequency": 1900000.0,
+         "value": 1297.0
+        },
+        {
+         "frequency": 2000000.0,
+         "value": 1329.0
+        },
+        {
+         "frequency": 2200000.0,
+         "value": 1389.0
+        },
+        {
+         "frequency": 2400000.0,
+         "value": 1433.0
+        },
+        {
+         "frequency": 2600000.0,
+         "value": 1454.0
+        },
+        {
+         "frequency": 2800000.0,
+         "value": 1453.0
+        },
+        {
+         "frequency": 3000000.0,
+         "value": 1435.5
+        },
+        {
+         "frequency": 3500000.0,
+         "value": 1343.0
+        },
+        {
+         "frequency": 4000000.0,
+         "value": 1199.0
+        },
+        {
+         "frequency": 4500000.0,
+         "value": 1014.5
+        },
+        {
+         "frequency": 5000000.0,
+         "value": 801.2
+        },
+        {
+         "frequency": 6000000.0,
+         "value": 371.0
+        },
+        {
+         "frequency": 7000000.0,
+         "value": 76.0
+        },
+        {
+         "frequency": 8000000.0,
+         "value": -55.53
+        },
+        {
+         "frequency": 9000000.0,
+         "value": -98.95
+        },
+        {
+         "frequency": 10000000.0,
+         "value": -106.44999999999999
+        },
+        {
+         "frequency": 15000000.0,
+         "value": -60.22
+        },
+        {
+         "frequency": 20000000.0,
+         "value": -28.495
+        },
+        {
+         "frequency": 25000000.0,
+         "value": -11.68
+        },
+        {
+         "frequency": 30000000.0,
+         "value": -1.5550000000000002
+        }
+       ]
+      },
+      "initial": [
+       {
+        "frequency": 10000.0,
+        "temperature": -40.0,
+        "value": 786.84
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": -30.0,
+        "value": 818.69
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": -20.0,
+        "value": 861.4
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": -10.0,
+        "value": 903.45
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 0.0,
+        "value": 947.82
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 10.0,
+        "value": 992.97
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 20.0,
+        "value": 1037.15
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 30.0,
+        "value": 1106.67
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 40.0,
+        "value": 1147.22
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 50.0,
+        "value": 1189.21
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 60.0,
+        "value": 1231.95
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 70.0,
+        "value": 1227.29
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 80.0,
+        "value": 1259.25
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 90.0,
+        "value": 1292.55
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 100.0,
+        "value": 1326.21
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 110.0,
+        "value": 1415.69
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 120.0,
+        "value": 1436.42
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 130.0,
+        "value": 1456.31
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 140.0,
+        "value": 1474.9
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 150.0,
+        "value": 1405.56
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 160.0,
+        "value": 1417.67
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 170.0,
+        "value": 1431.67
+       },
+       {
+        "frequency": 10000.0,
+        "temperature": 180.0,
+        "value": 1447.4
+       }
+      ],
+      "reversible": [
+       {
+        "magneticFieldDcBias": 2.0,
+        "value": 906.7
+       },
+       {
+        "magneticFieldDcBias": 4.0,
+        "value": 915.1
+       },
+       {
+        "magneticFieldDcBias": 6.0,
+        "value": 920.3
+       },
+       {
+        "magneticFieldDcBias": 8.0,
+        "value": 923.8
+       },
+       {
+        "magneticFieldDcBias": 10.0,
+        "value": 926.2
+       },
+       {
+        "magneticFieldDcBias": 15.0,
+        "value": 929.1
+       },
+       {
+        "magneticFieldDcBias": 20.0,
+        "value": 929.0
+       },
+       {
+        "magneticFieldDcBias": 25.0,
+        "value": 927.0
+       },
+       {
+        "magneticFieldDcBias": 30.0,
+        "value": 923.6
+       },
+       {
+        "magneticFieldDcBias": 35.0,
+        "value": 918.6
+       },
+       {
+        "magneticFieldDcBias": 40.0,
+        "value": 912.7
+       },
+       {
+        "magneticFieldDcBias": 45.0,
+        "value": 905.4
+       },
+       {
+        "magneticFieldDcBias": 50.0,
+        "value": 897.0
+       },
+       {
+        "magneticFieldDcBias": 60.0,
+        "value": 876.6
+       },
+       {
+        "magneticFieldDcBias": 70.0,
+        "value": 850.3
+       },
+       {
+        "magneticFieldDcBias": 80.0,
+        "value": 816.8
+       },
+       {
+        "magneticFieldDcBias": 90.0,
+        "value": 772.3
+       },
+       {
+        "magneticFieldDcBias": 100.0,
+        "value": 707.1
+       },
+       {
+        "magneticFieldDcBias": 120.0,
+        "value": 562.9
+       },
+       {
+        "magneticFieldDcBias": 140.0,
+        "value": 461.0
+       },
+       {
+        "magneticFieldDcBias": 160.0,
+        "value": 385.2
+       },
+       {
+        "magneticFieldDcBias": 180.0,
+        "value": 326.2
+       },
+       {
+        "magneticFieldDcBias": 200.0,
+        "value": 278.7
+       },
+       {
+        "magneticFieldDcBias": 250.0,
+        "value": 192.1
+       },
+       {
+        "magneticFieldDcBias": 300.0,
+        "value": 138.9
+       },
+       {
+        "magneticFieldDcBias": 350.0,
+        "value": 107.0
+       },
+       {
+        "magneticFieldDcBias": 400.0,
+        "value": 86.5
+       },
+       {
+        "magneticFieldDcBias": 450.0,
+        "value": 72.2
+       },
+       {
+        "magneticFieldDcBias": 500.0,
+        "value": 61.7
+       },
+       {
+        "magneticFieldDcBias": 550.0,
+        "value": 53.7
+       },
+       {
+        "magneticFieldDcBias": 600.0,
+        "value": 47.4
+       },
+       {
+        "magneticFieldDcBias": 650.0,
+        "value": 42.3
+       },
+       {
+        "magneticFieldDcBias": 700.0,
+        "value": 38.1
+       },
+       {
+        "magneticFieldDcBias": 750.0,
+        "value": 34.6
+       },
+       {
+        "magneticFieldDcBias": 800.0,
+        "value": 31.7
+       },
+       {
+        "magneticFieldDcBias": 850.0,
+        "value": 29.1
+       },
+       {
+        "magneticFieldDcBias": 900.0,
+        "value": 26.9
+       },
+       {
+        "magneticFieldDcBias": 950.0,
+        "value": 25.0
+       },
+       {
+        "magneticFieldDcBias": 1000.0,
+        "value": 23.4
+       },
+       {
+        "magneticFieldDcBias": 1009.3,
+        "value": 23.1
+       }
+      ]
+     },
+     "provenance": [
+      {
+       "fields": [
+        "heatConductivity"
+       ],
+       "retrievedDate": "2026-10-11",
+       "source": "manufacturerDatasheet",
+       "sourceName": "Ferroxcube, Soft Ferrites and Accessories Data Handbook (2013 Jul 31, published 2017/11/09)",
+       "sourceUrl": "https://www.ferroxcube.com/en-global/download/download/11",
+       "verification": "valuesReadFromSource",
+       "verificationDate": "2026-10-11",
+       "verificationMethod": "Family value, not per grade: table 'Typical mechanical and thermal properties' (p.60) prints 'Heat conductivity (3.5 to 5.0) \u00d7 10-3 J mm-1 s-1 K-1' in both its MnZn and NiZn ferrite columns; no temperature stated. 1e-3 J/(mm\u00b7s\u00b7K) = 1 W/(m\u00b7K)."
+      },
+      {
+       "fields": [
+        "permeability.initial"
+       ],
+       "retrievedDate": "2026-10-10",
+       "source": "manufacturerDatabase",
+       "sourceName": "Ferroxcube measurement workbook \"FXC Materials Power.xlsx\" (private communication)",
+       "verification": "valuesReadFromSource",
+       "verificationDate": "2026-10-10",
+       "verificationMethod": "Points -40..180 C: initial permeability measured by Ferroxcube at 10 kHz, 0.1 mT, on toroid T25/15/12"
+      },
+      {
+       "fields": [
+        "curieTemperature"
+       ],
+       "retrievedDate": "2026-10-11",
+       "source": "manufacturerDatasheet",
+       "sourceName": "Ferroxcube DATA SHEET \"3F4 Material specification\", 2008 Sep 01 (Supersedes data of September 2004)",
+       "sourceUrl": "https://www.ferroxcube.com/upload/media/product/file/MDS/3f4.pdf",
+       "verification": "valuesReadFromSource",
+       "verificationDate": "2026-10-11",
+       "verificationMethod": "Curie temperature printed in the specification table of the data sheet, page 2, as \"TC >= 220 C\": a GUARANTEED MINIMUM, not the Curie point itself. Fig.2 (permeability as a function of temperature), page 2 does not draw the collapse: the curve ends at 248.6 C still at mu 13 (1.07 stroke widths above the mu = 0 axis)"
+      },
+      {
+       "fields": [
+        "permeability.reversible"
+       ],
+       "retrievedDate": "2026-11-21",
+       "source": "manufacturerDatasheet",
+       "sourceName": "Ferroxcube, 3F4 material data sheet",
+       "sourceUrl": "https://www.ferroxcube.com/upload/media/product/file/MDS/3f4.pdf",
+       "verification": "digitizedFromGraph",
+       "verificationDate": "2026-11-21",
+       "verificationMethod": "\"Reversible permeability as a function of magnetic field strength\", page 3, at a temperature the figure does not state; read off the vector path of the curve, 1-1.01e+03 A/m, on log axes calibrated on the figure's gridlines; document sha256 9435bc38...be01. The H = 0 point is the curve's flat left end."
+      },
+      {
+       "fields": [
+        "bhCycle"
+       ],
+       "retrievedDate": "2026-11-22",
+       "source": "manufacturerDatasheet",
+       "sourceName": "Ferroxcube, 3F4 material data sheet",
+       "sourceUrl": "https://www.ferroxcube.com/upload/media/product/file/MDS/3f4.pdf",
+       "verification": "digitizedFromGraph",
+       "verificationDate": "2026-11-22",
+       "verificationMethod": "Major B-H loop as the manufacturer draws it, read off the figure (vector paths, sha256 9435bc38...be01). Per temperature one ordered traversal: rising branch up to the tip (largest H drawn), then falling branch back down; only where both branches are drawn (B >= the lowest B both reach). Points are crossings of the drawn curve with fine B rows and H columns, thinned to 0.2 % of the axis spans; nothing fitted; falling-branch samples at or above the tip B dropped. 25 C (page 2): \"Typical B-H loops\", H axis broken, calibrated piecewise-linearly on its tick labels (H labels [-50.0, 0.0, 50.0, 100.0, 500.0, 1000.0]; temperature by thicker stroke = 25 C); both branches from 54 mT to the tip at 990 A/m, 410 mT; midline at 13.3 A/m at the lowest drawn common B, 54 mT (checked against the table Hc); 100 C (page 2): \"Typical B-H loops\", H axis broken, calibrated piecewise-linearly on its tick labels (H labels [-50.0, 0.0, 50.0, 100.0, 500.0, 1000.0]; temperature by thicker stroke = 25 C); both branches from 28 mT to the tip at 988 A/m, 349 mT; midline at 5.2 A/m at the lowest drawn common B, 28 mT (checked against the table Hc). H above 50 A/m on a broken axis whose gridlines are not evenly spaced: a few A/m of uncertainty there."
+      }
+     ],
+     "recommendations": {
+      "maximumFrequency": 3000000.0,
+      "minimumFrequency": 500000.0
+     },
+     "remanence": [
+      {
+       "magneticField": 0.0,
+       "magneticFluxDensity": 0.145,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 0.0,
+       "magneticFluxDensity": 0.155,
+       "temperature": 25.0
+      }
+     ],
+     "resistivity": [
+      {
+       "temperature": 25.0,
+       "value": 10.0
+      }
+     ],
+     "saturation": [
+      {
+       "magneticField": 1200.0,
+       "magneticFluxDensity": 0.35000000000000003,
+       "temperature": 100.0
+      },
+      {
+       "magneticField": 1200.0,
+       "magneticFluxDensity": 0.41000000000000003,
+       "temperature": 25.0
+      }
+     ],
+     "type": "commercial",
+     "volumetricLosses": {
+      "default": [
+       {
+        "method": "steinmetz",
+        "ranges": [
+         {
+          "alpha": 1.494441567669748,
+          "beta": 2.928404663691715,
+          "ct0": 1.3043431996832417,
+          "ct1": 0.014558908164768842,
+          "ct2": 9.540720709756635e-05,
+          "k": 10.164434466092763,
+          "maximumFrequency": 50020.0,
+          "minimumFrequency": 25000.0
+         },
+         {
+          "alpha": 0.9307237582827328,
+          "beta": 2.9257656150912092,
+          "ct0": 1.3043431996832417,
+          "ct1": 0.014558908164768842,
+          "ct2": 9.540720709756635e-05,
+          "k": 4505.649500370569,
+          "maximumFrequency": 150000.0,
+          "minimumFrequency": 50020.0
+         },
+         {
+          "alpha": 1.4475811963900855,
+          "beta": 2.6639369595442304,
+          "ct0": 1.3461087173452069,
+          "ct1": 0.017203906369979413,
+          "ct2": 0.00013438230704684528,
+          "k": 4.1157437939725,
+          "maximumFrequency": 1000000.0,
+          "minimumFrequency": 150000.0
+         },
+         {
+          "alpha": 2.9267489227007424,
+          "beta": 2.6631196519579525,
+          "ct0": 1.3453974710020369,
+          "ct1": 0.017170426185304663,
+          "ct2": 0.00013418109380892732,
+          "k": 5.464658809538189e-09,
+          "maximumFrequency": 3000000.0,
+          "minimumFrequency": 1000000.0
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "numberStacks": 1,
+    "shape": {
+     "aliases": [
+      "E 13/4",
+      "EF 12.6",
+      "EE13/7/4",
+      "E 12.6/6.4/3.6",
+      "EE 12.6",
+      "E 12.6",
+      "EE 12.6/6.4/3.6"
+     ],
+     "dimensions": {
+      "A": {
+       "maximum": 0.0131,
+       "minimum": 0.0122
+      },
+      "B": {
+       "maximum": 0.0065,
+       "minimum": 0.0063
+      },
+      "C": {
+       "maximum": 0.0037,
+       "minimum": 0.0034
+      },
+      "D": {
+       "maximum": 0.0048,
+       "minimum": 0.0045
+      },
+      "E": {
+       "maximum": 0.0095,
+       "minimum": 0.0089
+      },
+      "F": {
+       "maximum": 0.0037,
+       "minimum": 0.0034
+      }
+     },
+     "family": "e",
+     "magneticCircuit": "open",
+     "name": "E 13/7/4",
+     "type": "standard"
+    },
+    "type": "twoPieceSet"
+   },
+   "geometricalDescription": [
+    {
+     "coordinates": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "machining": [
+      {
+       "coordinates": [
+        0.0,
+        0.0004,
+        0.0
+       ],
+       "length": 0.0008
+      }
+     ],
+     "material": "3F4",
+     "rotation": [
+      3.141592653589793,
+      3.141592653589793,
+      0.0
+     ],
+     "shape": {
+      "aliases": [
+       "E 13/4",
+       "EF 12.6",
+       "EE13/7/4",
+       "E 12.6/6.4/3.6",
+       "EE 12.6",
+       "E 12.6",
+       "EE 12.6/6.4/3.6"
+      ],
+      "dimensions": {
+       "A": {
+        "maximum": 0.0131,
+        "minimum": 0.0122
+       },
+       "B": {
+        "maximum": 0.0065,
+        "minimum": 0.0063
+       },
+       "C": {
+        "maximum": 0.0037,
+        "minimum": 0.0034
+       },
+       "D": {
+        "maximum": 0.0048,
+        "minimum": 0.0045
+       },
+       "E": {
+        "maximum": 0.0095,
+        "minimum": 0.0089
+       },
+       "F": {
+        "maximum": 0.0037,
+        "minimum": 0.0034
+       }
+      },
+      "family": "e",
+      "magneticCircuit": "open",
+      "name": "E 13/7/4",
+      "type": "standard"
+     },
+     "type": "halfSet"
+    },
+    {
+     "coordinates": [
+      0.0,
+      -0.0,
+      -0.0
+     ],
+     "material": "3F4",
+     "rotation": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "shape": {
+      "aliases": [
+       "E 13/4",
+       "EF 12.6",
+       "EE13/7/4",
+       "E 12.6/6.4/3.6",
+       "EE 12.6",
+       "E 12.6",
+       "EE 12.6/6.4/3.6"
+      ],
+      "dimensions": {
+       "A": {
+        "maximum": 0.0131,
+        "minimum": 0.0122
+       },
+       "B": {
+        "maximum": 0.0065,
+        "minimum": 0.0063
+       },
+       "C": {
+        "maximum": 0.0037,
+        "minimum": 0.0034
+       },
+       "D": {
+        "maximum": 0.0048,
+        "minimum": 0.0045
+       },
+       "E": {
+        "maximum": 0.0095,
+        "minimum": 0.0089
+       },
+       "F": {
+        "maximum": 0.0037,
+        "minimum": 0.0034
+       }
+      },
+      "family": "e",
+      "magneticCircuit": "open",
+      "name": "E 13/7/4",
+      "type": "standard"
+     },
+     "type": "halfSet"
+    }
+   ],
+   "processedDescription": {
+    "columns": [
+     {
+      "area": 1.2603e-05,
+      "coordinates": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "depth": 0.00355,
+      "height": 0.0093,
+      "shape": "rectangular",
+      "type": "central",
+      "width": 0.00355
+     },
+     {
+      "area": 6.124e-06,
+      "coordinates": [
+       0.0054625,
+       0.0,
+       0.0
+      ],
+      "depth": 0.00355,
+      "height": 0.0093,
+      "shape": "rectangular",
+      "type": "lateral",
+      "width": 0.001725
+     },
+     {
+      "area": 6.124e-06,
+      "coordinates": [
+       -0.0054625,
+       0.0,
+       0.0
+      ],
+      "depth": 0.00355,
+      "height": 0.0093,
+      "shape": "rectangular",
+      "type": "lateral",
+      "width": 0.001725
+     }
+    ],
+    "depth": 0.00355,
+    "effectiveParameters": {
+     "effectiveArea": 1.2421711886936271e-05,
+     "effectiveLength": 0.02815770435449111,
+     "effectiveVolume": 3.497668908890194e-07,
+     "minimumArea": 1.2247500000000006e-05
+    },
+    "height": 0.012799999999999999,
+    "width": 0.012650000000000002,
+    "windingWindows": [
+     {
+      "area": 2.6272499999999996e-05,
+      "coordinates": [
+       0.0031875000000000002,
+       0.0
+      ],
+      "height": 0.0093,
+      "width": 0.002825
+     }
+    ]
+   }
+  },
+  "distributorsInfo": null,
+  "manufacturerInfo": null,
+  "rotation": null
+ }
+}

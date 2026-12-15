@@ -11735,6 +11735,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 envelopeWire, *envelopeConductor.turns.front(), opts.paintCoating);
             const double envelopeRadius = std::min(envW, envH) / 2.0;
             const double envelopeOd = 2.0 * envelopeRadius;
+            // The seat the conductor's own flat runs are laid at (seatRadius in the conductor loop below).
+            const auto envelopeType = envelopeWire.get_type();
+            const bool roundEnvelope = envelopeType == MAS::WireType::ROUND || envelopeType == MAS::WireType::LITZ;
+            auto [seatW, seatH] = TurnBuilder::wireDimensions(envelopeWire, *envelopeConductor.turns.front(), /*withCoating=*/true);
+            const double envelopeSeat = roundEnvelope && !TurnBuilder::rectangularSection(envelopeWire, *envelopeConductor.turns.front())
+                                            ? std::min(seatW, seatH) / 2.0 : envelopeRadius;
             std::set<long> ringBuckets;
             double maxTube = 0.0;
             for (const MAS::Turn* t : envelopeConductor.turns) {
@@ -11743,7 +11749,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 const double r = std::hypot(c[0], c[1]);
                 ringBuckets.insert(std::lround(r / std::max(envelopeOd, 1e-9)));
                 maxTube = std::max(maxTube,
-                                   toroHalfD + std::max(0.0, (wwRadialHeight - r) - envelopeRadius));
+                                   toroHalfD + std::max(0.0, (wwRadialHeight - r) - envelopeSeat));
             }
             const double reach = opts.effectiveBend(wireBendOf(envelopeConductor.winding));   // the corner's bend (MKF)
             // ABT #2274: the envelope a lead touches is the ENAMEL's surface -- the coated radius past the outer
@@ -16822,8 +16828,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             // layer offset lands within grid dust of an exact OD multiple, snap it there — the
             // stagger becomes exact and vertical exact touch is exact. An offset genuinely off
             // the pitch (a squished layout) is preserved untouched.
+            // The seat is the ENAMEL's: MKF places a first-layer turn one COATED radius from the bore, so the clearance
+            // over the flat faces is measured from the coated radius too. Measured from the bare one (wireRadius, when
+            // the coating is not drawn) the enamel was counted twice and every flat run floated one enamel thickness
+            // above the ring (24-33 um on the corpus toroids), although a turn with no radial gap has no gap over the
+            // face either. Round wire; a rectangular section keeps its own envelope.
+            const double seatRadius = (rectWire || foilWire) ? wireRadius : path.coatedRadius;
             auto snapLayerOffset = [&](double layerOffset) {
-                const double od = 2.0 * wireRadius;
+                const double od = 2.0 * seatRadius;
                 if (od < 1e-12) return layerOffset;
                 const double k = std::round(layerOffset / od);
                 return std::abs(layerOffset - k * od) < 2e-9 ? k * od : layerOffset;
@@ -16842,7 +16854,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     if (t == turns.back()) {
                         gp_XY only(c[0], c[1]);
                         double layerOffsetLast = snapLayerOffset(
-                            std::max(0.0, (wwRadialHeight - only.Modulus()) - wireRadius));
+                            std::max(0.0, (wwRadialHeight - only.Modulus()) - seatRadius));
                         return {only, only, halfD + layerOffsetLast, /*hasOuter=*/false};
                     }
                     throw std::runtime_error(
@@ -16853,7 +16865,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 gp_XY pin(c[0], c[1]);
                 gp_XY pout((*add)[0][0], (*add)[0][1]);
                 double layerOffset = snapLayerOffset(
-                    std::max(0.0, (wwRadialHeight - pin.Modulus()) - wireRadius));
+                    std::max(0.0, (wwRadialHeight - pin.Modulus()) - seatRadius));
                 return {pin, pout, halfD + layerOffset};
             };
 

@@ -4000,3 +4000,37 @@ TEST_CASE("Real winding: a level ring refuses the lanes and rows it cannot be dr
         CHECK(reasonOf([] { mvb::requireRingEndsAfterItsStart(0.001, -0.002, "W"); }) == mvb::RefusalReason::NoTerminalLeadRoute);
     }
 }
+
+// A straight whose two end planes cross inside the wire has no prism that can start on its neighbour's mitre cut. The
+// handoff rule ("shorter than three facet chords") kept such pieces on the knife construction at 16 sides, but it
+// counts chords, so on a finer polygon it let them through and the builder threw ("the prism that must start on the
+// mitre cut ... was refused"). Measured 2026-12-15: this GaN inductor (E 13/8, its entrance lead's first straight) and
+// the EP13 EMI filter were refused at 48 sides, built at 16..40. Capacitance meshes use 48 sides (Alf, 2026-12-15).
+TEST_CASE("Real winding: a 48-sided wire builds where a straight is too short for its two mitres",
+          "[realwinding][connectivity][seg48]") {
+    // Built the way OMFEM's mesher builds it (Mesh3d.cpp): lead tips on one plane, welded pieces, no pins, the bobbin.
+    ScopedEnv1403 plane("MVB_FAN_TERMINALS_ON_PLANE", "1");
+    ScopedEnv1403 weld("MVB_WELD_ALL", "1");
+    struct NoPins {
+        NoPins() { auto& s = OpenMagnetics::Settings::GetInstance(); s.set_coil_connect_leads_to_pins(false); s.set_coil_quick_bobbin_generate_pins(false); }
+        ~NoPins() { OpenMagnetics::Settings::GetInstance().reset(); }
+    } noPins;
+    auto magneticJson = loadFixture("realwinding_e138_gan_short_lead_straight.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    std::vector<mvb::NamedShape> named;
+    REQUIRE_NOTHROW(named = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                                  /*wirePolygonSegments=*/48, mvb::DEFAULT_CORE_POLYGON_SEGMENTS,
+                                                  /*paintCoating=*/false, /*emitCoatingShells=*/false,
+                                                  /*includeInsulation=*/false, /*coreCoatingThickness=*/0.0,
+                                                  /*useRealWindingGeometry=*/true, /*femReady=*/true));
+    int conductors = 0;
+    for (const auto& ns : named) {
+        if (ns.name.find("parallel") == std::string::npos || ns.name.find("terminal") != std::string::npos) continue;
+        ++conductors;
+        INFO("conductor: " << ns.name);
+        REQUIRE(shapeVolume(ns.shape) > 0.0);
+        REQUIRE(connectedSolidComponents(ns.shape) == 1);
+    }
+    REQUIRE(conductors > 0);
+}
