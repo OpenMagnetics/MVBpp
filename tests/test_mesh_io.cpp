@@ -957,23 +957,32 @@ TEST_CASE("A real winding that leaves its window is drawn, and the mesh export r
     CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(fitsMagnetic, true)).has_value());
 }
 
-// ABT #2764. A layout that fits its window can still be DRAWN into the core: on this P4 sweep design (EER 48/21/21,
-// 8 turns of 3.9 mm round wire, as MKF's adviser made it) the bump risers of the ride over the dragback reach 71 um
-// past the window's outer wall in front of the legs. The fragment used to hand the shared volume to the winding
-// without a word, and gmsh ended four attempts later in "PLC Error: a segment and a facet intersect".
-TEST_CASE("A conductor drawn into the core is refused by the mesh export by reason", "[mesh-api][refusal][abt2764]") {
-    std::ifstream f("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
-    REQUIRE(f);
-    const auto mas = nlohmann::json::parse(f);
-    const auto& magnetic = mas.at("magnetic");
-    // MKF's layout fits: this is not the layout-outside-window refusal
-    CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(magnetic, true)).has_value());
+// ABT #2764, ABT #2893. On this P4 sweep design (EER 48/21/21, 8 turns of 3.9 mm round wire, as MKF's adviser made
+// it, wound Z) the turns lifted over the dragback meet the outer leg: the drawing put copper in the core and gmsh
+// ended four attempts later in "PLC Error: a segment and a facet intersect". It used to be caught only by the mesh
+// export (ConductorInsideCore); MKF's ride check now says the layout does not fit, so the export refuses it before
+// meshing as RealWindingOutsideWindow. The same design wound U (Alf, 2026-12-16) has no ride and fits.
+// ConductorInsideCore has no reproducer since: no sweep design both fits and is drawn into the core.
+TEST_CASE("A ride over the returns that meets the core is refused before meshing, and wound U the design fits", "[mesh-api][refusal][abt2764][abt2893]") {
+    auto load = [](const char* path) {
+        std::ifstream f(path);
+        REQUIRE(f);
+        return nlohmann::json::parse(f).at("magnetic");
+    };
+    const auto windingZ = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
+    const auto windingU = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_u_winding.json");
+    // MKF's verdict, as MVB++ hands it on
+    const auto outside = mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(windingZ, true));
+    REQUIRE(outside.has_value());
+    CHECK_FALSE(outside->empty());
+    CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(windingU, true)).has_value());
+    // the mesh export refuses the Z winding, before any meshing, with the reason a caller switches on
     bool refused = false;
     try {
-        meshMagnetic(magnetic, nlohmann::json{{"air", {{"target_m", 0.01}}}, {"core", {{"target_m", 0.003}}}});
+        meshMagnetic(windingZ, nlohmann::json{{"air", {{"target_m", 0.01}}}, {"core", {{"target_m", 0.003}}}});
     } catch (const mvb::Refusal& refusal) {
         refused = true;
-        CHECK(refusal.reason() == mvb::RefusalReason::ConductorInsideCore);
+        CHECK(refusal.reason() == mvb::RefusalReason::RealWindingOutsideWindow);
         CHECK_FALSE(std::string(refusal.what()).empty());
     }
     CHECK(refused);

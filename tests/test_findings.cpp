@@ -194,7 +194,8 @@ TEST_CASE("A real-winding layout that leaves its window is reported as RealWindi
 // drawn where it can be (ABT #864); where its drawing fails, the refusal's reason is RealWindingOutsideWindow, whatever
 // stopped the drawing, and a layout that fits keeps the reason its drawing failed with. The drawing here is a function
 // that fails on purpose: the rule is about the reason, not about one design's geometry. Same fixtures as above and as
-// the mesh export's test, unchanged.
+// the mesh export's test. The layout that fits is the EER 48 sweep design wound U instead of Z (Alf, 2026-12-16): wound
+// Z, MKF's ride check (ABT #2893) finds its turns lifted over the return meeting the outer leg, so it no longer fits.
 TEST_CASE("A layout outside its window whose drawing fails is refused as RealWindingOutsideWindow", "[findings][refusal][abt2646]") {
     auto load = [](const char* path) {
         std::ifstream f(path);
@@ -202,7 +203,7 @@ TEST_CASE("A layout outside its window whose drawing fails is refused as RealWin
         return nlohmann::json::parse(f).at("magnetic");
     };
     const auto outside = load("tests/realwinding_fixtures/sweep_inductor_rm14lp_round_outside_window.json");
-    const auto fits = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
+    const auto fits = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_u_winding.json");
     auto reasonOf = [](const nlohmann::json& magnetic, const std::function<void()>& fail) -> std::optional<mvb::RefusalReason> {
         mvb::FindingLog log;
         try {

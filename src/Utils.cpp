@@ -4,6 +4,7 @@
 #include "mvb/Finding.h"
 #include "mvb/Refusal.h"
 #include "support/Exceptions.h"
+#include "support/RideOverCoreRefusal.h"       // MKF's verdict on turns that ride over the returns
 #include "constructive_models/MasMigration.h"   // MKF's reader of older MAS files
 #include <algorithm>
 #include <vector>
@@ -538,7 +539,17 @@ std::optional<std::string> real_winding_layout_outside_window(const OpenMagnetic
     OpenMagnetics::Coil coil = enriched.get_coil();   // MKF's two verdicts are not const: asked of a copy
     const bool layoutFits = coil.are_sections_and_layers_fitting();
     const bool copperInside = coil.are_turns_inside_winding_window();
-    if (layoutFits && copperInside) return std::nullopt;
+    if (layoutFits && copperInside) {
+        // ABT #2893 (Alf, 2026-12-03: "Keep the ride, MKF says does not fit"): the turns stand inside the window, but the
+        // ones that ride over a return may still be pushed into the core. A core whose legs MKF does not know, a toroid
+        // (its rides are planned along its faces) and a closed core without a lead exit give no verdict here; the mesh
+        // export measures the copper against the core itself.
+        OpenMagnetics::Core core = enriched.get_core();
+        if (core.get_lead_exit_refusal()) return std::nullopt;
+        const auto ride = OpenMagnetics::judge_ride_over_core(coil);
+        if (ride.verdict == OpenMagnetics::RideOverCoreVerdict::MEETS_CORE) return ride.reason;
+        return std::nullopt;
+    }
     if (!coil._lastFitFailure.empty()) return coil._lastFitFailure;
     return std::string(!copperInside ? "turns lie outside the winding window" : "sections or layers exceed the winding window") +
            " (MKF names no turn)";
