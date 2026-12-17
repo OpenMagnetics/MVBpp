@@ -96,8 +96,8 @@ double envNumber(const char* name) {
     return v ? std::atof(v) : 0.0;
 }
 
-// Each volume region's MAS material, from the enriched magnetic. "core" and "winding_<name>" are
-// the regions mesh3d_from_mas names; air and every face set have none. A winding drawn at its
+// Each volume region's MAS material, from the enriched magnetic. "core", "coating_core_<i>" and
+// "winding_<name>" are the regions mesh3d_from_mas names; air and every face set have none. A winding drawn at its
 // outer (insulated) diameter is copper and enamel in one region, so it gets no material: an
 // exporter that needs one then refuses it.
 void assignMaterials(Mesh& mesh, const nlohmann::json& magnetic, bool outerWireDiameter) {
@@ -115,6 +115,12 @@ void assignMaterials(Mesh& mesh, const nlohmann::json& magnetic, bool outerWireD
             nlohmann::json j;
             MAS::to_json(j, materials.front());
             r.material = {MaterialKind::Core, j};
+            continue;
+        }
+        if (r.name.rfind("coating_core_", 0) == 0) {   // the insulating shell on a coated core (mesh3d_from_mas, ABT #1075)
+            nlohmann::json j;
+            MAS::to_json(j, enriched.get_core().get_coating_material());
+            r.material = {MaterialKind::Insulation, j};
             continue;
         }
         if (r.name.rfind("winding_", 0) == 0) {
