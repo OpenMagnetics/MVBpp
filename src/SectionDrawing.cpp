@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/SectionDrawing.h"
 #include "mvb/SectionBuilder.h"
 #include "mvb/MagneticBuilder.h"
@@ -592,8 +593,8 @@ TopoDS_Shape buildFusedCore(const OpenMagnetics::Magnetic& magnetic, int corePol
     }
     TopoDS_Shape core = pieces[0].shape;
     for (size_t i = 1; i < pieces.size(); ++i) {
-        BRepAlgoAPI_Fuse fuser(core, pieces[i].shape);
-        if (fuser.IsDone()) core = fuser.Shape();
+        const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
+        if (!fused.IsNull()) core = fused;
     }
     return core;
 }
@@ -814,15 +815,15 @@ static std::string drawDimensionedViewImpl(const OpenMagnetics::Magnetic& magnet
     if (view == ViewKind::FRONT) {
         TopoDS_Shape core = pieces[0].shape;
         for (size_t i = 1; i < pieces.size(); ++i) {
-            BRepAlgoAPI_Fuse fuser(core, pieces[i].shape);
-            if (fuser.IsDone()) core = fuser.Shape();
+            const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
+            if (!fused.IsNull()) core = fused;
         }
         // ABT #1170: fuse the shims in for the FRONT section only (see above). Their
         // rectangles then come out of the same sectioning pass as the core's, so they land in
         // the same projection, the same units and the same bbox as everything else.
         for (const auto& s : spacers) {
-            BRepAlgoAPI_Fuse fuser(core, s.shape);
-            if (fuser.IsDone()) core = fuser.Shape();
+            const TopoDS_Shape fused = mm::fuse(core, s.shape);   // ABT #3609: in the millimetre frame
+            if (!fused.IsNull()) core = fused;
         }
         if (isToroidalCore) {
             // Section perpendicular to the hole axis (Y) → the XZ plane cuts the
@@ -861,8 +862,8 @@ static std::string drawDimensionedViewImpl(const OpenMagnetics::Magnetic& magnet
         // half-sets. Routing through sampleEdge with FRONT gets (X, Y).
         TopoDS_Shape core = pieces[0].shape;
         for (size_t i = 1; i < pieces.size(); ++i) {
-            BRepAlgoAPI_Fuse fuser(core, pieces[i].shape);
-            if (fuser.IsDone()) core = fuser.Shape();
+            const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
+            if (!fused.IsNull()) core = fused;
         }
         auto edges = SectionBuilder::sectionCore(core, SectionPlane::XY);
         if (edges.IsNull())

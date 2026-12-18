@@ -48,11 +48,11 @@ TopoDS_Shape buildSemishieldedShell(const std::map<std::string, double>& dims,
     // Rotate BEFORE subtracting: the drum is already in the rotated frame, so the cut has to
     // happen there or it subtracts a solid that is not where the drum actually is.
     TopoDS_Shape orientedEnvelope = rotate_shape(envelope, -std::numbers::pi / 2.0, 0.0, 0.0);
-    BRepAlgoAPI_Cut shell(orientedEnvelope, drum);
-    if (!shell.IsDone() || shell.Shape().IsNull()) {
+    const TopoDS_Shape shell = mm::cut(orientedEnvelope, drum);
+    if (shell.IsNull() || shell.IsNull()) {
         throw std::runtime_error("a semishielded drum's shell: carving the drum out of the envelope did not complete (OCCT boolean failed)");
     }
-    return shell.Shape();
+    return shell;
 }
 
 } // namespace shapes

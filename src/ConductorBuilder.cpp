@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/ConductorBuilder.h"
 #include "mvb/WireAssembler.h"   // ABT #685: the centreline vocabulary + THE assembler
 #include "mvb/DisplayTube.h"
@@ -2171,13 +2172,18 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
                        double rectWidth = 0.0, double rectHeight = 0.0, double rectCorner = 0.0,
                        const gp_Dir& axialAxis = gp_Dir(0, 1, 0),
                        bool preferSimplePipe = false, bool tryFixedBinormal = false) {
+    // ABT #3609: every sweep here is built in the MILLIMETRE frame. The spine and the profiles are made in metres, copied
+    // into the frame for MakePipe/MakePipeShell, and the body is copied back before it is judged. OCCT's default surface
+    // tolerance is 1e-4 model units: 100 um in metres, 0.1 um in millimetres.
+    const mm::Frame frame;
+    const TopoDS_Wire spineMm = frame.wire(spine);
     if (rectangular) {
         try {
             TopoDS_Wire prof = rectProfileWire(p0, t0, axialAxis, rectWidth, rectHeight, rectCorner);
-            BRepOffsetAPI_MakePipeShell ps(spine);
+            BRepOffsetAPI_MakePipeShell ps(spineMm);
             ps.SetMode(axialAxis);   // fixed binormal = column axis: section stays axial/radial
             // TIGHT SURFACE TOLERANCE, not OCC's default. The default tol3d is 1e-4 MODEL UNITS
-            // and this sweep runs in metres, so the swept faces were allowed to sag 100 um off
+            // and this sweep ran in metres, so the swept faces were allowed to sag 100 um off
             // the true helix -- measured on 03_buck --copper: the wrap's inner face undershot
             // its nominal radius by up to 50 um (6.725 vs 6.775), eating exactly the conducting
             // clearance MKF's outer-based placement guarantees, and landing the copper ON the
@@ -2185,35 +2191,18 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
             // the faceted one). kSweepTol3d stays the round branches' opt-in; the rect branch
             // gets 1e-7 m by default because the volume acceptance BELOW is its discriminator
             // against the known silent-collapse failure mode (the EP stadium note above).
+            // (ABT #3594 built a failed sweep again in millimetres -- a spine that ends on a lead's straight run gave a
+            // shell OCCT could not close in metres at any tolerance; ABT #3609 now builds every sweep there first.)
             const double rectTol = kSweepTol3d > 0.0 ? kSweepTol3d : 1e-7;
-            ps.SetTolerance(rectTol, rectTol, 1e-2);
-            ps.Add(prof);
+            ps.SetTolerance(frame.len(rectTol), frame.len(rectTol), 1e-2);
+            ps.Add(frame.wire(prof));
             ps.Build();
-            TopoDS_Shape s;
-            if (ps.IsDone() && ps.MakeSolid()) {
-                s = ps.Shape();
-            } else {
-                // THE SAME SWEEP IN MILLIMETRES (ABT #3594). Built in metres, a spine that ENDS on a lead's straight run
-                // gives a shell OCCT cannot close into a solid (EC 70 and PM 62/49 flat-wire Primaries: turns, corner, run),
-                // at any tolerance; the same spine, section and 1e-7 m tolerance in a millimetre frame close. Only a sweep
-                // that failed is built again, and the body is judged below like any other.
-                const double up = 1000.0;
-                gp_Trsf toMm, toM;
-                toMm.SetScale(gp_Pnt(0, 0, 0), up);
-                toM.SetScale(gp_Pnt(0, 0, 0), 1.0 / up);
-                BRepOffsetAPI_MakePipeShell mm(TopoDS::Wire(BRepBuilderAPI_Transform(spine, toMm, Standard_True).Shape()));
-                mm.SetMode(axialAxis);
-                mm.SetTolerance(rectTol * up, rectTol * up, 1e-2);
-                mm.Add(BRepBuilderAPI_Transform(prof, toMm, Standard_True).Shape());
-                mm.Build();
-                if (!mm.IsDone() || !mm.MakeSolid()) {
-                    if (std::getenv("MVB_DIAG"))
-                        std::cerr << "[sweepWire] rect fixed-binormal status=" << (int)ps.GetStatus() << " isDone=" << ps.IsDone()
-                                  << ", in millimetres status=" << (int)mm.GetStatus() << " isDone=" << mm.IsDone() << "\n";
-                    return TopoDS_Shape();
-                }
-                s = BRepBuilderAPI_Transform(mm.Shape(), toM, Standard_True).Shape();
+            if (!ps.IsDone() || !ps.MakeSolid()) {
+                if (std::getenv("MVB_DIAG"))
+                    std::cerr << "[sweepWire] rect fixed-binormal status=" << (int)ps.GetStatus() << " isDone=" << ps.IsDone() << "\n";
+                return TopoDS_Shape();
             }
+            const TopoDS_Shape s = mm::down(ps.Shape());
             if (BRepCheck_Analyzer(s).IsValid()) {
                 // VOLUME ACCEPTANCE -- the discriminator the tight tolerance was waiting for
                 // (see the kSweepTol3d note: a tight fit once collapsed a section SILENTLY on
@@ -2252,10 +2241,11 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
     if (preferSimplePipe) {
         try {
             TopoDS_Face prof = wireProfile(p0, t0, wireRadius, profileSegments);
-            BRepOffsetAPI_MakePipe mp(spine, prof);
+            BRepOffsetAPI_MakePipe mp(spineMm, frame.face(prof));
             mp.Build();
-            if (mp.IsDone() && !mp.Shape().IsNull() && BRepCheck_Analyzer(mp.Shape()).IsValid())
-                return mp.Shape();
+            const TopoDS_Shape piped = mp.IsDone() ? mm::down(mp.Shape()) : TopoDS_Shape();
+            if (!piped.IsNull() && BRepCheck_Analyzer(piped).IsValid())
+                return piped;
         } catch (const Standard_Failure&) {
         }
         return TopoDS_Shape();
@@ -2294,13 +2284,13 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
     if (tryFixedBinormal) {
         try {
             TopoDS_Wire prof = wireProfileWire(p0, t0, wireRadius, profileSegments);
-            BRepOffsetAPI_MakePipeShell ps(spine);
-            if (kSweepTol3d > 0.0) ps.SetTolerance(kSweepTol3d, kSweepTol3d, 1e-2);
+            BRepOffsetAPI_MakePipeShell ps(spineMm);
+            if (kSweepTol3d > 0.0) ps.SetTolerance(frame.len(kSweepTol3d), frame.len(kSweepTol3d), 1e-2);
             ps.SetMode(axialAxis);
-            ps.Add(prof);
+            ps.Add(frame.wire(prof));
             ps.Build();
             if (ps.IsDone() && ps.MakeSolid()) {
-                TopoDS_Shape s = ps.Shape();
+                TopoDS_Shape s = mm::down(ps.Shape());
                 if (BRepCheck_Analyzer(s).IsValid()) {
                     if (sweepDiag) std::cerr << "[sweepWire] fixed-binormal: ACCEPTED\n";
                     return s;
@@ -2315,12 +2305,12 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
     for (int mode = 0; mode < 3; ++mode) {
         try {
             TopoDS_Wire prof = wireProfileWire(p0, t0, wireRadius, profileSegments);
-            BRepOffsetAPI_MakePipeShell ps(spine);
-            if (kSweepTol3d > 0.0) ps.SetTolerance(kSweepTol3d, kSweepTol3d, 1e-2);
+            BRepOffsetAPI_MakePipeShell ps(spineMm);
+            if (kSweepTol3d > 0.0) ps.SetTolerance(frame.len(kSweepTol3d), frame.len(kSweepTol3d), 1e-2);
             if (mode == 0) ps.SetMode(Standard_True);         // Frenet
             else if (mode == 1) ps.SetMode(Standard_False);   // corrected Frenet (torsion-stable)
             else ps.SetDiscreteMode();                        // discrete
-            ps.Add(prof);
+            ps.Add(frame.wire(prof));
             ps.Build();
             // Report WHICH stage each mode failed at. "sweep NULL" alone cannot distinguish a
             // MakePipeShell that never built from one that built an invalid solid, and those need
@@ -2335,7 +2325,7 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
                                          << ": MakeSolid() failed (shell did not close)\n";
                 continue;
             }
-            TopoDS_Shape s = ps.Shape();
+            TopoDS_Shape s = mm::down(ps.Shape());
             if (BRepCheck_Analyzer(s).IsValid()) return s;
             if (sweepDiag) {
                 int nsol = 0;
@@ -2359,11 +2349,12 @@ TopoDS_Shape sweepWire(const TopoDS_Wire& spine, const gp_Pnt& p0, const gp_Dir&
     // framing is immaterial. Caller still volume-checks the result, so a wrong body cannot slip in.
     try {
         TopoDS_Face prof = wireProfile(p0, t0, wireRadius, profileSegments);
-        BRepOffsetAPI_MakePipe mp(spine, prof);
+        BRepOffsetAPI_MakePipe mp(spineMm, frame.face(prof));
         mp.Build();
-        if (mp.IsDone() && !mp.Shape().IsNull() && BRepCheck_Analyzer(mp.Shape()).IsValid()) {
+        const TopoDS_Shape piped = mp.IsDone() ? mm::down(mp.Shape()) : TopoDS_Shape();
+        if (!piped.IsNull() && BRepCheck_Analyzer(piped).IsValid()) {
             if (sweepDiag) std::cerr << "[sweepWire] simple MakePipe succeeded\n";
-            return mp.Shape();
+            return piped;
         }
         if (sweepDiag) std::cerr << "[sweepWire] simple MakePipe: done=" << mp.IsDone()
                                  << " null=" << mp.Shape().IsNull() << "\n";
@@ -2398,7 +2389,9 @@ TopoDS_Shape sweepRun(const Primitive* const* prims, size_t count, double wireRa
         TopoDS_Wire prof =
             wireProfileWire(firstPts.front(), gp_Dir(t0), wireRadius, wirePolygonSegments);
 
-        BRepOffsetAPI_MakePipeShell ps(spine);
+        // ABT #3609: swept in the millimetre frame (spine and profile made in metres, copied in; the body copied back).
+        const mm::Frame frame;
+        BRepOffsetAPI_MakePipeShell ps(frame.wire(spine));
         // TRANSITION MODE. Corner machinery is only correct where there IS a corner, and both of
         // OCCT 7.9's corner modes crash on spines that have none:
         //   RoundCorner  -- trim machinery needs edges longer than its rounding radius and
@@ -2451,11 +2444,11 @@ TopoDS_Shape sweepRun(const Primitive* const* prims, size_t count, double wireRa
         }
         ps.SetTransitionMode(anyCorner ? BRepBuilderAPI_RightCorner
                                        : BRepBuilderAPI_Transformed);
-        ps.Add(prof);
+        ps.Add(frame.wire(prof));
         ps.Build();
         if (!ps.IsDone()) return TopoDS_Shape();
         if (!ps.MakeSolid()) return TopoDS_Shape();
-        TopoDS_Shape shape = ps.Shape();
+        TopoDS_Shape shape = mm::down(ps.Shape());
 
         // FLARE GUARD. A multi-edge PipeShell can silently balloon a whole span into
         // radial spikes when a near-degenerate edge (e.g. an 88-degree cone from a
@@ -2593,11 +2586,14 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
                                  shearB ? capNormalB->Angle(t) : 0.0);
                     std::fflush(stderr);
                 }
-                BRepOffsetAPI_ThruSections sheared(Standard_True);   // solid
-                sheared.AddWire(rectProfileWire(sa, nA, axialStart, w, h, corner));
-                sheared.AddWire(rectProfileWire(sb, nB, axialEnd, w, h, corner));
-                sheared.Build();
-                if (sheared.IsDone() && !sheared.Shape().IsNull()) return sheared.Shape();
+                const TopoDS_Shape lofted = mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                    BRepOffsetAPI_ThruSections sheared(Standard_True);   // solid
+                    sheared.AddWire(frame.wire(rectProfileWire(sa, nA, axialStart, w, h, corner)));
+                    sheared.AddWire(frame.wire(rectProfileWire(sb, nB, axialEnd, w, h, corner)));
+                    sheared.Build();
+                    return sheared.IsDone() ? sheared.Shape() : TopoDS_Shape();
+                });
+                if (!lofted.IsNull()) return lofted;
                 // Fall through to the plain prism rather than emit nothing.
             }
             if (round || axialStart.Angle(axialEnd) < 0.01) {
@@ -2605,12 +2601,13 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
                 if (trace) { std::fprintf(stderr, "[rect-seg]   face built\n"); std::fflush(stderr); }
                 return BRepPrimAPI_MakePrism(face, gp_Vec(ext)).Shape();
             }
-            BRepOffsetAPI_ThruSections loft(Standard_True);  // solid
-            loft.AddWire(rectProfileWire(sa, t, axialStart, w, h, corner));
-            loft.AddWire(rectProfileWire(sb, t, axialEnd, w, h, corner));
-            loft.Build();
-            if (!loft.IsDone()) return TopoDS_Shape();
-            return loft.Shape();
+            return mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                BRepOffsetAPI_ThruSections loft(Standard_True);  // solid
+                loft.AddWire(frame.wire(rectProfileWire(sa, t, axialStart, w, h, corner)));
+                loft.AddWire(frame.wire(rectProfileWire(sb, t, axialEnd, w, h, corner)));
+                loft.Build();
+                return loft.IsDone() ? loft.Shape() : TopoDS_Shape();
+            });
         }
         const gp_Dir& axial = axialStart;
         if (pr.kind == Primitive::ARC3) {
@@ -2640,8 +2637,9 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
                           .Face()
                     : BRepBuilderAPI_MakeFace(profile(start, gp_Dir(tan), gp_Dir(pr.arc.axis))).Face();
             gp_Dir revDir = pr.arc.sweep > 0 ? gp_Dir(pr.arc.axis) : gp_Dir(pr.arc.axis).Reversed();
-            return BRepPrimAPI_MakeRevol(face, gp_Ax1(pr.arc.c, revDir), std::abs(pr.arc.sweep))
-                .Shape();
+            return mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                return BRepPrimAPI_MakeRevol(frame.face(face), frame.ax1(gp_Ax1(pr.arc.c, revDir)), std::abs(pr.arc.sweep)).Shape();
+            });
         }
         if (!round && pr.kind == Primitive::SPIRAL && !pr.spiral.blend && !pr.spiral.levelOut) {
             // RISING RECT CORNER (Alf, 18_stacked): the pipe-shell swept the section from a
@@ -2652,6 +2650,7 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
             const Spiral& sp = pr.spiral;
             const double azSpan = sp.az1 - sp.az0;
             const int K = std::max(5, (int)std::ceil(std::abs(azSpan) / (kPi / 12.0)) + 1);
+            const mm::Frame frame;   // ABT #3609: lofted in the millimetre frame
             BRepOffsetAPI_ThruSections loft(Standard_True, Standard_False);
             for (int k2 = 0; k2 < K; ++k2) {
                 const double t = (double)k2 / (K - 1);
@@ -2663,10 +2662,10 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
                           sp.y1 - sp.y0,
                           -rr * std::cos(az) * azSpan - (sp.r1 - sp.r0) * std::sin(az));
                 if (tv.Modulus() < 1e-15) return TopoDS_Shape();
-                loft.AddWire(rectProfileWire(c, gp_Dir(tv), axial, w, h, corner));
+                loft.AddWire(frame.wire(rectProfileWire(c, gp_Dir(tv), axial, w, h, corner)));
             }
             loft.Build();
-            if (loft.IsDone() && !loft.Shape().IsNull()) return loft.Shape();
+            if (loft.IsDone() && !loft.Shape().IsNull()) return mm::down(loft.Shape());
             return TopoDS_Shape();
         }
         // BLEND / SPIRAL (the gentle axial transition that carries the wire from one turn to the
@@ -2702,9 +2701,14 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
             round ? wireProfileWireSplit(pts.front(), t0, radius, blendPieces)
                   : profile(pts.front(), t0, axial);
         TopoDS_Shape fallback;   // first body that built at all, valid or not (drawing tolerates it)
+        // ABT #3609: swept in the millimetre frame. Its default tolerance is then 0.1 um, not 100 um: the note below is
+        // about tightening it, so 15_gan_inductor_e138 is the design to watch.
+        const mm::Frame frame;
+        const TopoDS_Wire spineMm = frame.wire(spine);
+        const TopoDS_Wire blendProfMm = frame.wire(blendProf);
         for (int mode = 0; mode < 3; ++mode) {
             try {
-                BRepOffsetAPI_MakePipeShell ps(spine);
+                BRepOffsetAPI_MakePipeShell ps(spineMm);
                 // NB: do NOT apply MVB_SWEEP_TOL here. Tightening the BLEND sweep merely trades
                 // one failure for another on e138: the self-overlapping -Z ramp face becomes a
                 // PERIODIC surface gmsh cannot mesh at all ("Impossible to mesh periodic surface").
@@ -2712,10 +2716,10 @@ TopoDS_Shape rectPrimSolid(const Primitive& pr, double w, double h, double corne
                 if (mode == 0) ps.SetMode(Standard_False);       // corrected Frenet (torsion-stable)
                 else if (mode == 1) ps.SetMode(Standard_True);   // Frenet
                 else ps.SetDiscreteMode();                       // discrete
-                ps.Add(blendProf);
+                ps.Add(blendProfMm);
                 ps.Build();
                 if (!ps.IsDone() || !ps.MakeSolid()) continue;
-                TopoDS_Shape s = ps.Shape();
+                TopoDS_Shape s = mm::down(ps.Shape());
                 if (BRepCheck_Analyzer(s).IsValid()) return s;
                 if (fallback.IsNull()) fallback = s;
             } catch (const Standard_Failure&) {
@@ -3449,25 +3453,20 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
     if (std::getenv("MVB_FUSE_BISECT") && solids.size() > 2) {
         auto tryPrefix = [&](size_t n) -> bool {
             try {
-                TopTools_ListOfShape args, tools;
-                args.Append(solids.front());
-                for (size_t i = 1; i < n; ++i) tools.Append(solids[i]);
-                BRepAlgoAPI_Fuse f;
-                f.SetArguments(args);
-                f.SetTools(tools);
-                f.SetFuzzyValue(fuzzy);
-                f.Build();
-                if (!f.IsDone()) return false;
-                GProp_GProps gp; BRepGProp::VolumeProperties(f.Shape(), gp);
+                // ABT #3609: in the millimetre frame
+                const TopoDS_Shape fused = mm::fuse({solids.front()}, std::vector<TopoDS_Shape>(solids.begin() + 1, solids.begin() + n),
+                                                    {.fuzzyMetres = fuzzy});
+                if (fused.IsNull()) return false;
+                GProp_GProps gp; BRepGProp::VolumeProperties(fused, gp);
                 double expect = 0.0;
                 for (size_t i = 0; i < n; ++i) {
                     GProp_GProps g2; BRepGProp::VolumeProperties(solids[i], g2);
                     expect += g2.Mass();
                 }
                 int nsol = 0;
-                for (TopExp_Explorer e(f.Shape(), TopAbs_SOLID); e.More(); e.Next()) ++nsol;
+                for (TopExp_Explorer e(fused, TopAbs_SOLID); e.More(); e.Next()) ++nsol;
                 return nsol == 1 && gp.Mass() > 0.90 * expect &&
-                       BRepCheck_Analyzer(f.Shape()).IsValid();
+                       BRepCheck_Analyzer(fused).IsValid();
             } catch (const Standard_Failure&) { return false; }
         };
         size_t lo = 2, hi = solids.size();   // lo: works (assume); hi: fails (observed)
@@ -3488,16 +3487,11 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
     // welds a short rect chain, so it stays first.
     bool bulkCollapsed = false;
     try {
-        TopTools_ListOfShape args, tools;
-        args.Append(solids.front());
-        for (size_t i = 1; i < solids.size(); ++i) tools.Append(solids[i]);
-        BRepAlgoAPI_Fuse fuse;
-        fuse.SetArguments(args);
-        fuse.SetTools(tools);
-        fuse.SetFuzzyValue(fuzzy);
-        fuse.Build();
-        if (fuse.IsDone()) {
-            TopoDS_Shape ok = acceptFused(fuse.Shape(), "bulk", &bulkCollapsed);
+        // ABT #3609: in the millimetre frame
+        const TopoDS_Shape fused = mm::fuse({solids.front()}, std::vector<TopoDS_Shape>(solids.begin() + 1, solids.end()),
+                                            {.fuzzyMetres = fuzzy});
+        if (!fused.IsNull()) {
+            TopoDS_Shape ok = acceptFused(fused, "bulk", &bulkCollapsed);
             if (!ok.IsNull()) return ok;
         } else if (diag) {
             std::cerr << "[rect-column] bulk fuse not done\n";
@@ -3538,17 +3532,9 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
                 const double va = lvol(level[i]), vb = lvol(level[i + 1]);
                 TopoDS_Shape fusedPair;
                 try {
-                    TopTools_ListOfShape a, t;
-                    a.Append(level[i]);
-                    t.Append(level[i + 1]);
-                    BRepAlgoAPI_Fuse f;
-                    f.SetArguments(a);
-                    f.SetTools(t);
-                    f.SetFuzzyValue(fuzzy);
-                    f.Build();
-                    if (f.IsDone() && !f.Shape().IsNull() &&
-                        lvol(f.Shape()) >= 0.98 * (va + vb))
-                        fusedPair = f.Shape();
+                    const TopoDS_Shape f = mm::fuse(level[i], level[i + 1], {.fuzzyMetres = fuzzy});   // ABT #3609
+                    if (!f.IsNull() && lvol(f) >= 0.98 * (va + vb))
+                        fusedPair = f;
                 } catch (const Standard_Failure&) {}
                 if (!fusedPair.IsNull()) { next.push_back(fusedPair); progressed = true; }
                 else { next.push_back(level[i]); next.push_back(level[i + 1]); }
@@ -3686,22 +3672,26 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
                 GProp_GProps gp; BRepGProp::VolumeProperties(sh, gp); return gp.Mass();
             };
             std::vector<std::pair<TopoDS_Shape, int>> groups;   // shape, prim count
-            TopoDS_Shape acc = solids.front();
+            // ABT #3609: the chain is welded in the millimetre frame (masses in cubic millimetres); each group is copied
+            // back to metres when it is flushed.
+            const mm::Frame chainFrame;
+            TopoDS_Shape acc = chainFrame(solids.front());
             double accMass = lvol2(acc);
             int accCount = 1;
             size_t accStart = 0;
             std::vector<size_t> singleIdx;   // index in `solids` (== in splitArgs) of single-prim groups
             auto flush = [&](size_t nextStart) {
                 if (accCount == 1) singleIdx.push_back(accStart);
-                groups.push_back({acc, accCount});
+                groups.push_back({mm::down(acc), accCount});
                 accStart = nextStart;
             };
             for (size_t i2 = 1; i2 < solids.size(); ++i2) {
                 bool welded = false;
-                const double mt = lvol2(solids[i2]);
+                const TopoDS_Shape pieceMm = chainFrame(solids[i2]);
+                const double mt = lvol2(pieceMm);
                 try {
-                    BRepAlgoAPI_Fuse f(acc, solids[i2]);
-                    f.SetFuzzyValue(fuzzy);
+                    BRepAlgoAPI_Fuse f(acc, pieceMm);
+                    f.SetFuzzyValue(chainFrame.len(fuzzy));
                     f.Build();
                     if (f.IsDone() && !f.Shape().IsNull()) {
                         int nsol = 0;
@@ -3715,7 +3705,7 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
                 } catch (const Standard_Failure&) {}
                 if (!welded) {
                     flush(i2);
-                    acc = solids[i2]; accMass = mt; accCount = 1;
+                    acc = pieceMm; accMass = mt; accCount = 1;
                 }
             }
             flush(solids.size());
@@ -3785,29 +3775,24 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
             }
             if (rebuildOk && !wrapSolids.empty() && !leadSolids.empty()) {
                 try {
-                    TopTools_ListOfShape args, tools;
-                    args.Append(wrapSolids.front());
-                    for (size_t i2 = 1; i2 < wrapSolids.size(); ++i2)
-                        tools.Append(wrapSolids[i2]);
-                    BRepAlgoAPI_Fuse f;
-                    f.SetArguments(args);
-                    f.SetTools(tools);
-                    f.SetFuzzyValue(fuzzy);
-                    f.Build();
-                    if (f.IsDone()) {
-                        GProp_GProps gp; BRepGProp::VolumeProperties(f.Shape(), gp);
+                    // ABT #3609: in the millimetre frame
+                    const TopoDS_Shape fused = mm::fuse({wrapSolids.front()},
+                                                        std::vector<TopoDS_Shape>(wrapSolids.begin() + 1, wrapSolids.end()),
+                                                        {.fuzzyMetres = fuzzy});
+                    if (!fused.IsNull()) {
+                        GProp_GProps gp; BRepGProp::VolumeProperties(fused, gp);
                         double expect = 0.0;
                         for (const auto& ws : wrapSolids) {
                             GProp_GProps g2; BRepGProp::VolumeProperties(ws, g2);
                             expect += g2.Mass();
                         }
                         int nsol = 0;
-                        for (TopExp_Explorer e(f.Shape(), TopAbs_SOLID); e.More(); e.Next()) ++nsol;
+                        for (TopExp_Explorer e(fused, TopAbs_SOLID); e.More(); e.Next()) ++nsol;
                         if (nsol == 1 && gp.Mass() > 0.90 * expect &&
-                            !hasDegenerateSheetFace(f.Shape(), path.wireRadius, ownFaceRatio) &&
-                            BRepCheck_Analyzer(f.Shape()).IsValid()) {
+                            !hasDegenerateSheetFace(fused, path.wireRadius, ownFaceRatio) &&
+                            BRepCheck_Analyzer(fused).IsValid()) {
                             BRep_Builder bb; TopoDS_Compound comp; bb.MakeCompound(comp);
-                            bb.Add(comp, f.Shape());
+                            bb.Add(comp, fused);
                             for (const auto& ls : leadSolids) bb.Add(comp, ls);
                             if (diag) std::cerr << "[rect-column] WRAP-ONLY fuse accepted (v="
                                                 << gp.Mass() * 1e9 << "mm3) + "
@@ -3998,10 +3983,12 @@ TopoDS_Shape sweepPiecewise(const Primitive* const* prims, size_t count, double 
                     // Follows the requested faceting -- never a hardcoded round profile.
                     TopoDS_Wire prof = wireProfileWire(pts.front(), gp_Dir(t0),
                                                        wireRadius, wirePolygonSegments);
-                    BRepOffsetAPI_MakePipeShell ps(spine);
-                    ps.Add(prof);
-                    ps.Build();
-                    if (ps.IsDone() && ps.MakeSolid()) pipe = ps.Shape();
+                    pipe = mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                        BRepOffsetAPI_MakePipeShell ps(frame.wire(spine));
+                        ps.Add(frame.wire(prof));
+                        ps.Build();
+                        return ps.IsDone() && ps.MakeSolid() ? ps.Shape() : TopoDS_Shape();
+                    });
                 }
             } catch (const Standard_Failure&) {
             }
@@ -4198,19 +4185,13 @@ TopoDS_Shape fuseAllSolids(const TopoDS_Shape& compound, double wireRadius) {
     }
 
     try {
-        TopTools_ListOfShape args, tools;
-        args.Append(solids.front());
-        for (size_t i = 1; i < solids.size(); ++i) tools.Append(solids[i]);
-        BRepAlgoAPI_Fuse fuse;
-        fuse.SetArguments(args);
-        fuse.SetTools(tools);
-        fuse.SetUseOBB(true);         // bounding-box cull the mostly-disjoint pieces -> fast
-        fuse.SetRunParallel(true);
-        fuse.Build();
-        if (fuse.IsDone() && !fuse.Shape().IsNull()) {
-            double v = volumeOf(fuse.Shape());
+        // ABT #3609: in the millimetre frame; OBB culls the mostly-disjoint pieces (fast)
+        const TopoDS_Shape fused = mm::fuse({solids.front()}, std::vector<TopoDS_Shape>(solids.begin() + 1, solids.end()),
+                                            {.runParallel = true, .useOBB = true});
+        if (!fused.IsNull()) {
+            double v = volumeOf(fused);
             int n = 0;
-            for (TopExp_Explorer e(fuse.Shape(), TopAbs_SOLID); e.More(); e.Next()) ++n;
+            for (TopExp_Explorer e(fused, TopAbs_SOLID); e.More(); e.Next()) ++n;
             // A correct union sits in [vMax, vSum] (overlaps subtract, nothing is added). A
             // result well below vMax means OCCT swallowed a body; above vSum means it doubled
             // geometry (or a corrupt input reported a nonsense volume). Either way the boolean
@@ -4222,8 +4203,8 @@ TopoDS_Shape fuseAllSolids(const TopoDS_Shape& compound, double wireRadius) {
             // geometrically correct, one PRODUCT per piece -- rather than a corrupt single body.
             if (v >= 0.9 * vMax && v <= 1.02 * vSum &&
                 n < static_cast<int>(solids.size()) &&
-                !hasDegenerateSheetFace(fuse.Shape(), wireRadius)) {
-                return fuse.Shape();
+                !hasDegenerateSheetFace(fused, wireRadius)) {
+                return fused;
             }
         }
     } catch (const Standard_Failure& e) {
@@ -4705,12 +4686,14 @@ TopoDS_Shape emitConductor(const ConductorPath& path, int wirePolygonSegments,
                                                              " starts and ends along the column: a flat wire's section has no "
                                                              "orientation on it");
                             }
-                            BRepOffsetAPI_MakePipeShell bps(bw.Wire());
-                            bps.SetMode(Standard_True);
-                            bps.Add(rectProfileWire(bpts.front(), bt, gp_Dir(up), path.wireWidth, path.wireHeight, path.wireCornerRadius));
-                            bps.Build();
-                            TopoDS_Shape bend;
-                            if (bps.IsDone() && bps.MakeSolid()) bend = bps.Shape();
+                            const TopoDS_Shape bend = mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                                BRepOffsetAPI_MakePipeShell bps(frame.wire(bw.Wire()));
+                                bps.SetMode(Standard_True);
+                                bps.Add(frame.wire(rectProfileWire(bpts.front(), bt, gp_Dir(up), path.wireWidth, path.wireHeight,
+                                                                   path.wireCornerRadius)));
+                                bps.Build();
+                                return bps.IsDone() && bps.MakeSolid() ? bps.Shape() : TopoDS_Shape();
+                            });
                             if (bend.IsNull()) { okAll = false; rectFailWhy = "lead bend sweep null (run " + std::to_string(k) + ", '" + ptrs[i]->label + "', kind " + std::to_string(int(ptrs[i]->kind)) + ")"; break; }
                             bb.Add(comp, bend); total += vol(bend);
                         } catch (const Standard_Failure&) { okAll = false; rectFailWhy = "lead bend sweep threw (run " + std::to_string(k) + ")"; break; }

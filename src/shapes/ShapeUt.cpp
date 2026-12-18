@@ -38,7 +38,7 @@ TopoDS_Shape ShapeUt::buildPiece(const MAS::CoreShape& shapeData) const {
     {
         gp_Pnt cn(-a, -c, b / 2.0 - d / 2.0);
         TopoDS_Shape ww = BRepPrimAPI_MakeBox(cn, 2.0 * a, 2.0 * c, d).Shape();
-        piece = done(BRepAlgoAPI_Cut(piece, ww), "cutting the winding window");
+        piece = done(mm::cut(piece, ww), "cutting the winding window");
     }
 
     // Top column: F × C × D at x = -A/2 + F/2, z = B/2
@@ -46,7 +46,7 @@ TopoDS_Shape ShapeUt::buildPiece(const MAS::CoreShape& shapeData) const {
         double xc = -a / 2.0 + fdim / 2.0;
         gp_Pnt cn(xc - fdim / 2.0, -hc, b / 2.0 - d / 2.0);
         TopoDS_Shape topCol = BRepPrimAPI_MakeBox(cn, fdim, c, d).Shape();
-        piece = done(BRepAlgoAPI_Fuse(piece, topCol), "adding the first column");
+        piece = done(mm::fuse(piece, topCol), "adding the first column");
     }
 
     // Bottom column: (A-E-F) × C × D at x = A/2 - bcw/2, z = B/2
@@ -58,7 +58,7 @@ TopoDS_Shape ShapeUt::buildPiece(const MAS::CoreShape& shapeData) const {
         double xc = a / 2.0 - bcw / 2.0;
         gp_Pnt cn(xc - bcw / 2.0, -hc, b / 2.0 - d / 2.0);
         TopoDS_Shape botCol = BRepPrimAPI_MakeBox(cn, bcw, c, d).Shape();
-        piece = done(BRepAlgoAPI_Fuse(piece, botCol), "adding the second column");
+        piece = done(mm::fuse(piece, botCol), "adding the second column");
     }
 
     piece = translate_shape(piece, 0.0, 0.0, -b);

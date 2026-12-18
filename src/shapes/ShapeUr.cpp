@@ -73,12 +73,12 @@ TopoDS_Shape ShapeUr::buildPiece(const MAS::CoreShape& shapeData) const {
     {
         gp_Pnt corner(-aFull, -cFull, b - d);
         TopoDS_Shape ww = BRepPrimAPI_MakeBox(corner, 2.0 * aFull, 2.0 * cFull, d).Shape();
-        piece = done(BRepAlgoAPI_Cut(piece, ww), "cutting the winding window");
+        piece = done(mm::cut(piece, ww), "cutting the winding window");
     }
 
     // Add winding & lateral columns
     auto fuse = [&](TopoDS_Shape& base, const TopoDS_Shape& add) {
-        base = done(BRepAlgoAPI_Fuse(base, add), "adding a column");
+        base = done(mm::fuse(base, add), "adding a column");
     };
 
     if (subtype == "1") {
@@ -154,9 +154,9 @@ TopoDS_Shape ShapeUr::applyMachining(const TopoDS_Shape& piece,
                                              yCoord - gapLength / 2.0, 0.0);
         if (tool.IsNull()) return piece;
 
-        BRepAlgoAPI_Cut cutter(piece, tool);
-        if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+        const TopoDS_Shape cutter = mm::cut(piece, tool);
+        if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
     }
 
     // Lateral-column gap: rectangular box across the lateral column.
@@ -165,9 +165,9 @@ TopoDS_Shape ShapeUr::applyMachining(const TopoDS_Shape& piece,
 
     TopoDS_Shape tool = makeBox(h, gapLength, c);
     tool = translate_shape(tool, xCoord, yCoord, 0.0);
-    BRepAlgoAPI_Cut cutter(piece, tool);
-    if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+    const TopoDS_Shape cutter = mm::cut(piece, tool);
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
 }
 
 } // namespace shapes

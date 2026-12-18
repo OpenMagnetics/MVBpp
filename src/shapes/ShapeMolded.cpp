@@ -56,7 +56,7 @@ TopoDS_Shape ShapeMolded::buildWindingWindow(const std::map<std::string, double>
     TopoDS_Shape post = build_polygon_cylinder(d, f / 2.0, m_corePolygonSegments);
     post = translate_shape(post, 0.0, 0.0, base);
 
-    return done(BRepAlgoAPI_Cut(cavity, post), "leaving the post in the cavity");
+    return done(mm::cut(cavity, post), "leaving the post in the cavity");
 }
 
 TopoDS_Shape ShapeMolded::applyExtras(const std::map<std::string, double>& dims,

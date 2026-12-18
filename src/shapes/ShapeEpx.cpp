@@ -59,14 +59,14 @@ TopoDS_Shape ShapeEpx::buildWindingWindow(const std::map<std::string, double>& d
         topCyl = translate_shape(topCyl, 0.0, rectangularPartWidth / 2.0, zBase);
         TopoDS_Shape botCyl = BRepPrimAPI_MakeCylinder(f / 2.0, d).Shape();
         botCyl = translate_shape(botCyl, 0.0, -rectangularPartWidth / 2.0, zBase);
-        centralCol = done(BRepAlgoAPI_Fuse(rect, topCyl), "joining the oblong post's first end");
-        centralCol = done(BRepAlgoAPI_Fuse(centralCol, botCyl), "joining the oblong post's second end");
+        centralCol = done(mm::fuse(rect, topCyl), "joining the oblong post's first end");
+        centralCol = done(mm::fuse(centralCol, botCyl), "joining the oblong post's second end");
     }
 
     // Outer winding-window cylinder, offset by +rpw/2 in Y
     TopoDS_Shape ww = BRepPrimAPI_MakeCylinder(e / 2.0, d).Shape();
     ww = translate_shape(ww, 0.0, rectangularPartWidth / 2.0, zBase);
-    ww = done(BRepAlgoAPI_Cut(ww, centralCol), "leaving the post in the winding window");
+    ww = done(mm::cut(ww, centralCol), "leaving the post in the winding window");
 
     // Top G-slot cutout if applicable
     if (g > 0.0) {
@@ -76,7 +76,7 @@ TopoDS_Shape ShapeEpx::buildWindingWindow(const std::map<std::string, double>& d
         // Actually box spans Y = (yc - C/2, yc + C/2) where yc = C/2 + columnWidth/2.
         gp_Pnt cn2(-g / 2.0, columnWidth / 2.0, zBase);
         TopoDS_Shape topBox = BRepPrimAPI_MakeBox(cn2, g, c, d).Shape();
-        ww = done(BRepAlgoAPI_Fuse(ww, topBox), "adding the G slot to the winding window");
+        ww = done(mm::fuse(ww, topBox), "adding the G slot to the winding window");
     }
 
     // Bottom rectangle E × C × D, offset by -C/2 + rpw/2 in Y, minus central column
@@ -85,8 +85,8 @@ TopoDS_Shape ShapeEpx::buildWindingWindow(const std::map<std::string, double>& d
         // Y center = -C/2 + rpw/2; box spans Y = (-C + rpw/2, rpw/2)
         gp_Pnt cn(-e / 2.0, -c + rectangularPartWidth / 2.0, zBase);
         TopoDS_Shape bottomBox = BRepPrimAPI_MakeBox(cn, e, c, d).Shape();
-        bottomBox = done(BRepAlgoAPI_Cut(bottomBox, centralCol), "leaving the post in the open side of the window");
-        ww = done(BRepAlgoAPI_Fuse(ww, bottomBox), "adding the open side to the winding window");
+        bottomBox = done(mm::cut(bottomBox, centralCol), "leaving the post in the open side of the window");
+        ww = done(mm::fuse(ww, bottomBox), "adding the open side to the winding window");
     }
 
     return ww;

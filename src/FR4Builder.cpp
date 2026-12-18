@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/FR4Builder.h"
 
 #include <Precision.hxx>
@@ -23,15 +24,14 @@ namespace mvb {
 
 namespace {
 // An OCCT boolean that fails would otherwise leave the uncut solid: a board with no core cut-out,
-// sitting in the ferrite. Refuse it by name instead (ABT #1729).
-template <class Op>
-TopoDS_Shape booleanResult(Op& op, const char* what)
+// sitting in the ferrite. Refuse it by name instead (ABT #1729). The booleans run in the millimetre frame (ABT #3609).
+TopoDS_Shape booleanResult(const TopoDS_Shape& result, const char* what)
 {
-    if (!op.IsDone()) {
+    if (result.IsNull()) {
         throw std::runtime_error(std::string("FR4Builder::buildFR4Board: OCCT failed to ") + what +
                                  "; the board would keep no core cut-out");
     }
-    return op.Shape();
+    return result;
 }
 }  // namespace
 
@@ -156,8 +156,7 @@ TopoDS_Shape FR4Builder::buildFR4Board(
         gp_Ax2 axHole(gp_Pnt(0.0, 0.0, groupZ - fr4Thickness / 2.0 - holeExtra / 2.0), gp_Dir(0, 0, 1));
         TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(axHole, columnWidth + clearance,
                                                        fr4Thickness + holeExtra).Shape();
-        BRepAlgoAPI_Cut cutter(outerDisc, hole);
-        board = booleanResult(cutter, "cut the round column hole");
+        board = booleanResult(mm::cut(outerDisc, hole), "cut the round column hole");
     }
     else if (columnShape == MAS::ColumnShape::OBLONG) {
         // Rectangular plate, stadium-shaped hole.
@@ -188,11 +187,10 @@ TopoDS_Shape FR4Builder::buildFR4Board(
         TopoDS_Shape capBot = BRepPrimAPI_MakeCylinder(axBot, holeRadius, holeThickness).Shape();
 
         TopoDS_Shape hole = rect;
-        { BRepAlgoAPI_Fuse f(hole, capTop); hole = booleanResult(f, "fuse the oblong hole's top cap"); }
-        { BRepAlgoAPI_Fuse f(hole, capBot); hole = booleanResult(f, "fuse the oblong hole's bottom cap"); }
+        { hole = booleanResult(mm::fuse(hole, capTop), "fuse the oblong hole's top cap"); }
+        { hole = booleanResult(mm::fuse(hole, capBot), "fuse the oblong hole's bottom cap"); }
 
-        BRepAlgoAPI_Cut cutter(plate, hole);
-        board = booleanResult(cutter, "cut the oblong column hole");
+        board = booleanResult(mm::cut(plate, hole), "cut the oblong column hole");
     }
     else {
         // Rectangular column → rectangular board with rectangular hole.
@@ -215,8 +213,7 @@ TopoDS_Shape FR4Builder::buildFR4Board(
         gp_Pnt holeCorner(-holeW / 2.0, -holeD / 2.0,
                           groupZ - holeThickness / 2.0);
         TopoDS_Shape hole = BRepPrimAPI_MakeBox(holeCorner, holeW, holeD, holeThickness).Shape();
-        BRepAlgoAPI_Cut cutter(plate, hole);
-        board = booleanResult(cutter, "cut the rectangular column hole");
+        board = booleanResult(mm::cut(plate, hole), "cut the rectangular column hole");
     }
 
     // The board is built with the column axis along Z (flat face in XY).

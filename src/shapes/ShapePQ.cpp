@@ -95,7 +95,7 @@ TopoDS_Shape ShapePQ::buildPiece(const MAS::CoreShape& shapeData) const {
             gp_Trsf shift; shift.SetTranslation(gp_Vec(0, 0, yoke_h));
             column = BRepBuilderAPI_Transform(column, shift).Shape();
         }
-        central = yoke_h > 1e-9 ? done(BRepAlgoAPI_Fuse(connector, column), "joining the column to the yoke disk") : connector;
+        central = yoke_h > 1e-9 ? done(mm::fuse(connector, column), "joining the column to the yoke disk") : connector;
     }
 
     // Right lateral piece
@@ -107,12 +107,12 @@ TopoDS_Shape ShapePQ::buildPiece(const MAS::CoreShape& shapeData) const {
     TopoDS_Shape leftLateral = BRepBuilderAPI_Transform(rightLateral, mirror).Shape();
 
     // Fuse all three
-    TopoDS_Shape fused = done(BRepAlgoAPI_Fuse(central, rightLateral), "joining the first lateral leg");
-    fused = done(BRepAlgoAPI_Fuse(fused, leftLateral), "joining the second lateral leg");
+    TopoDS_Shape fused = done(mm::fuse(central, rightLateral), "joining the first lateral leg");
+    fused = done(mm::fuse(fused, leftLateral), "joining the second lateral leg");
 
     // Apply winding window cut
     TopoDS_Shape window = buildWindingWindow(dims);
-    fused = done(BRepAlgoAPI_Cut(fused, window), "cutting the winding window");
+    fused = done(mm::cut(fused, window), "cutting the winding window");
 
     // Apply extras (translate by -B)
     fused = applyExtras(dims, fused);

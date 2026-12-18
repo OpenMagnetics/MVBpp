@@ -31,11 +31,11 @@ TopoDS_Shape ShapeDrumRing::applyExtras(const std::map<std::string, double>& dim
         build_polygon_cylinder(l, k / 2.0, m_corePolygonSegments, /*circumscribed=*/true);
     ringBore = translate_shape(ringBore, 0.0, 0.0, -l / 2.0);
 
-    TopoDS_Shape ring = done(BRepAlgoAPI_Cut(ringOuter, ringBore), "boring the shield ring");
+    TopoDS_Shape ring = done(mm::cut(ringOuter, ringBore), "boring the shield ring");
 
     // Disjoint solids by construction (the clearance gap): the fuse yields the two-solid
     // assembly, which is what a shielded drum physically is.
-    return done(BRepAlgoAPI_Fuse(result, ring), "assembling the drum and its shield ring");
+    return done(mm::fuse(result, ring), "assembling the drum and its shield ring");
 }
 
 } // namespace shapes

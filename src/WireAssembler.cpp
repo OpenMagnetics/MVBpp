@@ -1,5 +1,6 @@
 #include "mvb/WireAssembler.h"
 #include "mvb/Finding.h"
+#include "mvb/MillimetreFrame.h"
 #include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
 #include <array>
@@ -1604,20 +1605,16 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
         // tolerance 1e-7, the exact volume. 13_current_sense's section phase crosses that window on its second
         // layer (turns 24-28 and 35-38): the dragback bends there overlapped their own straight by 3.6e-6 mm3 and
         // neither glued nor fused with it, which split the Secondary's weld and failed its mesh ("PLC Error").
-        const bool polygonRevolve = !profWire.IsNull();
-        const bool millimetreFrame = polygonRevolve || radius - r <= Precision::Confusion();
-        gp_Trsf revolveUp, revolveDown;
-        revolveUp.SetScale(gp_Pnt(0, 0, 0), 1000.0);
-        revolveDown.SetScale(gp_Pnt(0, 0, 0), 1.0 / 1000.0);
-        if (millimetreFrame) prof = TopoDS::Face(BRepBuilderAPI_Transform(prof, revolveUp, Standard_True).Shape());
-        BRepPrimAPI_MakeRevol rev(prof, gp_Ax1(millimetreFrame ? pr.arc.c.Transformed(revolveUp) : pr.arc.c,
-                                               gp_Dir(pr.arc.axis)), total);
-        if (rev.IsDone() && !millimetreFrame && std::getenv("MVB_CAP_DEBUG")) {
+        // ABT #3609: and so is every other revolve now -- every sweep and cut is built in millimetres (the conductor weld stays in metres).
+        const mm::Frame frame;
+        BRepPrimAPI_MakeRevol rev(frame.face(prof), frame.ax1(gp_Ax1(pr.arc.c, gp_Dir(pr.arc.axis))), total);
+        const TopoDS_Shape revolved = rev.IsDone() ? mm::down(rev.Shape()) : TopoDS_Shape();
+        if (!revolved.IsNull() && std::getenv("MVB_CAP_DEBUG")) {
             // Where the revolve's PLANAR caps land against the arc's analytic ends (the same
             // question [pipe-cap] asks of a sweep): centre offset and normal tilt at each end.
             const gp_Pnt endPt(pr.arc.c.XYZ() + rotateXYZ(pr.arc.v0, pr.arc.axis, pr.arc.sweep));
             const gp_Dir tStart = primFwdStart(pr, r), tEnd = primFwdEnd(pr, r);
-            for (TopExp_Explorer fe(rev.Shape(), TopAbs_FACE); fe.More(); fe.Next()) {
+            for (TopExp_Explorer fe(revolved, TopAbs_FACE); fe.More(); fe.Next()) {
                 BRepAdaptor_Surface sf(TopoDS::Face(fe.Current()));
                 if (sf.GetType() != GeomAbs_Plane) continue;
                 GProp_GProps fg;
@@ -1662,12 +1659,7 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
             *endCapOut = mp.Wire();
         }
         if (!rev.IsDone()) return TopoDS_Shape();
-        if (!millimetreFrame) return rev.Shape();
-        TopoDS_Shape metres = BRepBuilderAPI_Transform(rev.Shape(), revolveDown, Standard_True).Shape();
-        // The inverse scale divides the tolerances too (1e-10, below the kernel's own confusion): a faceted piece
-        // is glued to neighbours built at confusion, so it is raised back to it (as fromMitreFrame does).
-        if (polygonRevolve && !metres.IsNull()) ShapeFix_ShapeTolerance().LimitTolerance(metres, Precision::Confusion());
-        return metres;
+        return revolved;
     }
     // BLEND / SPIRAL: swept as exact pipes. A pipe has no revolve/extrude axis to overhang
     // along, so mitre growth EXTENDS THE SPINE instead: a short straight run along the analytic
@@ -4748,15 +4740,17 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                 }
                 bool ok = false;
                 try {
-                    BRepAlgoAPI_Fuse fu(solid, sph);
-                    fu.Build();
-                    if (fu.IsDone() && !fu.Shape().IsNull() &&
-                        BRepCheck_Analyzer(fu.Shape()).IsValid()) {
+                    const TopoDS_Shape fused = mm::inMillimetres([&](const mm::Frame& frame) {   // ABT #3609
+                        BRepAlgoAPI_Fuse fu(frame(solid), frame(sph));
+                        fu.Build();
+                        return fu.IsDone() ? fu.Shape() : TopoDS_Shape();
+                    });
+                    if (!fused.IsNull() && BRepCheck_Analyzer(fused).IsValid()) {
                         GProp_GProps g0, g1;
                         BRepGProp::VolumeProperties(solid, g0);
-                        BRepGProp::VolumeProperties(fu.Shape(), g1);
+                        BRepGProp::VolumeProperties(fused, g1);
                         // A union only adds; it must not lose the tube it started from.
-                        if (g1.Mass() >= g0.Mass() * (1.0 - 1e-9)) { solid = fu.Shape(); ok = true; }
+                        if (g1.Mass() >= g0.Mass() * (1.0 - 1e-9)) { solid = fused; ok = true; }
                     }
                 } catch (const Standard_Failure&) {
                 }
@@ -4978,6 +4972,11 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
     // step that fails simply ends the accumulation -- pieces are kept, never dropped.
     // MVB_ALLOW_WELD_LENS=1 restores the old overlapping pieces.
     {
+        // ABT #3609: THE WELD STAYS IN METRES (only its general fuse below works on millimetre copies, as before). Built
+        // wholly in millimetres, the same weld -- step for step the same fuses, every one valid, the same volumes --
+        // left realwinding_interleaved_full_section_e16 with a vertex of 29 um tolerance 2.7 um from its neighbour at the
+        // 'turn 21' -> 'turn 21_ending' joint (BOPAlgo self-intersection, both Primary and Secondary); in metres it is
+        // clean. Measured 18 Dec 2026, OCCT 7.9.3.
         const bool keepLens = skipWeld || std::getenv("MVB_ALLOW_WELD_LENS") != nullptr;
         TopoDS_Shape acc;            // accumulated weld
         double accVol = 0.0;

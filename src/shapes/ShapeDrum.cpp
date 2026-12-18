@@ -30,7 +30,7 @@ TopoDS_Shape ShapeDrum::buildWindingWindow(const std::map<std::string, double>& 
     TopoDS_Shape post = build_polygon_cylinder(e, c / 2.0, m_corePolygonSegments);
     post = translate_shape(post, 0.0, 0.0, f);
 
-    return done(BRepAlgoAPI_Cut(outerCyl, post), "leaving the post in the winding groove");
+    return done(mm::cut(outerCyl, post), "leaving the post in the winding groove");
 }
 
 TopoDS_Shape ShapeDrum::applyExtras(const std::map<std::string, double>& dims,
@@ -56,15 +56,15 @@ TopoDS_Shape ShapeDrum::applyExtras(const std::map<std::string, double>& dims,
         trimOuter = translate_shape(trimOuter, 0.0, 0.0, bandBase);
         TopoDS_Shape trimInner = build_polygon_cylinder(bandHeight, smaller / 2.0, m_corePolygonSegments);
         trimInner = translate_shape(trimInner, 0.0, 0.0, bandBase);
-        TopoDS_Shape ring = done(BRepAlgoAPI_Cut(trimOuter, trimInner), "making the ring that trims the smaller flange");
-        result = done(BRepAlgoAPI_Cut(result, ring), "trimming the smaller flange");
+        TopoDS_Shape ring = done(mm::cut(trimOuter, trimInner), "making the ring that trims the smaller flange");
+        result = done(mm::cut(result, ring), "trimming the smaller flange");
     }
 
     // Bore through the whole piece.
     if (h > 0.0) {
         TopoDS_Shape bore =
             build_polygon_cylinder(b, h / 2.0, m_corePolygonSegments, /*circumscribed=*/true);
-        result = done(BRepAlgoAPI_Cut(result, bore), "drilling the bore");
+        result = done(mm::cut(result, bore), "drilling the bore");
     }
 
     // Centre the single piece on the origin (open-shape cores are emitted as one CLOSED

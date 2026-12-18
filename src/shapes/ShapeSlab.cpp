@@ -31,10 +31,10 @@ TopoDS_Shape ShapeSlab::applyExtras(const std::map<std::string, double>& dims,
     for (double sign : {1.0, -1.0}) {
         TopoDS_Shape knife = makeBox(a + 2.0 * over, knifeDepth, b + 2.0 * over);
         knife = translate_shape(knife, 0.0, sign * (c / 2.0 + knifeDepth / 2.0), b / 2.0);
-        BRepAlgoAPI_Cut cut(shape, knife);
-        if (!cut.IsDone())
+        const TopoDS_Shape cut = mm::cut(shape, knife);
+        if (cut.IsNull())
             throw std::runtime_error("ShapeSlab: cutting the flats failed (OCCT boolean)");
-        shape = cut.Shape();
+        shape = cut;
     }
 
     shape = drillBore(dims, shape);
@@ -52,10 +52,10 @@ TopoDS_Shape ShapeSlab::drillBore(const std::map<std::string, double>& dims,
     const double over = 1e-3;
     gp_Ax2 axis(gp_Pnt(0.0, 0.0, -over), gp_Dir(0, 0, 1));
     TopoDS_Shape bore = BRepPrimAPI_MakeCylinder(axis, h->second / 2.0, b + 2.0 * over).Shape();
-    BRepAlgoAPI_Cut cut(piece, bore);
-    if (!cut.IsDone())
+    const TopoDS_Shape cut = mm::cut(piece, bore);
+    if (cut.IsNull())
         throw std::runtime_error("ShapeSlab: drilling the bore failed (OCCT boolean)");
-    return cut.Shape();
+    return cut;
 }
 
 namespace {

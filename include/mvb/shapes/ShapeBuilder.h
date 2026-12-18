@@ -1,4 +1,5 @@
 #pragma once
+#include "mvb/MillimetreFrame.h"
 
 #include "MAS.hpp"
 #include "mvb/Utils.h"
@@ -78,10 +79,9 @@ protected:
     // A dimension that only the records with that feature carry (a centre hole, a slot). Absent or
     // zero is "no such feature", which is how MKF reads the same records; a negative one throws.
     std::optional<double> featureDimension(const std::map<std::string, double>& dims, const std::string& key) const;
-    // The result of a boolean, or a throw naming the step: a cut or a union that did not complete
-    // is never skipped, because what remains is not the shape.
-    TopoDS_Shape done(BRepAlgoAPI_BooleanOperation& operation, const char* step) const;
-    TopoDS_Shape done(BRepAlgoAPI_BooleanOperation&& operation, const char* step) const { return done(operation, step); }
+    // The result of a boolean (built in the millimetre frame, mm::cut / mm::fuse / mm::common: ABT #3609), or a throw
+    // naming the step: a cut or a union that did not complete is never skipped, because what remains is not the shape.
+    TopoDS_Shape done(const TopoDS_Shape& result, const char* step) const;
 
     int m_corePolygonSegments = DEFAULT_CORE_POLYGON_SEGMENTS;
     mutable std::string m_shapeName = "<unnamed shape>";

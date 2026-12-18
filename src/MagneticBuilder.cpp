@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/DebugFloor.h"
 #include "mvb/Finding.h"
@@ -110,10 +111,7 @@ TopoDS_Shape MagneticBuilder::buildCoreCoatingShell(const TopoDS_Shape& core, do
         if (!mk.IsDone()) return TopoDS_Shape();
         TopoDS_Shape bigger = mk.Shape();
         if (bigger.IsNull()) return TopoDS_Shape();
-        BRepAlgoAPI_Cut cut(bigger, core);            // shell = offset - core
-        if (!cut.IsDone()) return TopoDS_Shape();
-        TopoDS_Shape shell = cut.Shape();
-        return shell.IsNull() ? TopoDS_Shape() : shell;
+        return mm::cut(bigger, core);            // shell = offset - core, in the millimetre frame (ABT #3609)
     } catch (const Standard_Failure&) {
         return TopoDS_Shape();
     }
@@ -647,11 +645,11 @@ static void checkPinRailCollisions(const std::vector<OpenMagnetics::Bobbin::PinR
             Bnd_Box box;
             BRepBndLib::Add(obstacle, box);
             if (railBox.IsOut(box)) continue;
-            BRepAlgoAPI_Common common(rail.shape, obstacle);
-            if (!common.IsDone())
+            const TopoDS_Shape common = mm::common(rail.shape, obstacle);   // ABT #3609: in the millimetre frame
+            if (common.IsNull())
                 throw std::runtime_error("checkPinRailCollisions: boolean common of '" + rail.name + "' and '" + name + "' failed");
             GProp_GProps props;
-            BRepGProp::VolumeProperties(common.Shape(), props);
+            BRepGProp::VolumeProperties(common, props);
             if (props.Mass() > 1e-15)
                 throw std::runtime_error("Pin rail '" + rail.name + "' overlaps '" + name + "' by " +
                                          std::to_string(props.Mass() * 1e9) + " mm^3: MKF's rail geometry and the " +

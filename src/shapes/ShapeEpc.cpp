@@ -89,7 +89,7 @@ TopoDS_Shape ShapeEpc::buildWindingWindow(const std::map<std::string, double>& d
     TopoDS_Shape window = BRepPrimAPI_MakeBox(gp_Pnt(-e / 2.0, -c, zBase), e, 2.0 * c, d).Shape();
     TopoDS_Shape pole = BRepPrimAPI_MakePrism(stadiumFace(f, f2, m_corePolygonSegments), gp_Vec(0.0, 0.0, d)).Shape();
     pole = translate_shape(pole, 0.0, 0.0, zBase);
-    return done(BRepAlgoAPI_Cut(window, pole), "leaving the stadium pole in the winding window");
+    return done(mm::cut(window, pole), "leaving the stadium pole in the winding window");
 }
 
 TopoDS_Shape ShapeEpc::applyExtras(const std::map<std::string, double>& dims,

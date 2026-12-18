@@ -28,9 +28,9 @@ TopoDS_Shape ShapeRod::applyExtras(const std::map<std::string, double>& dims,
         if (!(h < dims.at("A")))
             throw std::runtime_error("ShapeRod: bore H is not smaller than the rod diameter A");
         TopoDS_Shape bore = build_polygon_cylinder(b, h / 2.0, m_corePolygonSegments, /*circumscribed=*/true);
-        BRepAlgoAPI_Cut cutter(result, bore);
-        if (!cutter.IsDone()) throw std::runtime_error("ShapeRod: the bore cut failed (OCCT boolean)");
-        result = cutter.Shape();
+        const TopoDS_Shape cutter = mm::cut(result, bore);
+        if (cutter.IsNull()) throw std::runtime_error("ShapeRod: the bore cut failed (OCCT boolean)");
+        result = cutter;
     }
     // Centred on the origin: after the intrinsic rotation the rod axis lands on Y.
     return translate_shape(result, 0.0, 0.0, -b / 2.0);

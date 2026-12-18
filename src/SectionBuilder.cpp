@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/SectionBuilder.h"
 
 #include <BRepAlgoAPI_Section.hxx>
@@ -86,12 +87,13 @@ std::vector<gp_Pnt> sampleEdge(const TopoDS_Edge& edge,
 TopoDS_Shape SectionBuilder::sectionCore(const TopoDS_Shape& solid,
                                           SectionPlane plane) {
     if (solid.IsNull()) return TopoDS_Shape();
-    BRepAlgoAPI_Section section(solid, planeFor(plane), Standard_False);
-    section.ComputePCurveOn1(Standard_True);
-    section.Approximation(Standard_True);
-    section.Build();
-    if (!section.IsDone()) return TopoDS_Shape();
-    return section.Shape();
+    return mvb::mm::inMillimetres([&](const mvb::mm::Frame& frame) {   // ABT #3609: in the millimetre frame
+        BRepAlgoAPI_Section section(frame(solid), frame.pln(planeFor(plane)), Standard_False);
+        section.ComputePCurveOn1(Standard_True);
+        section.Approximation(Standard_True);
+        section.Build();
+        return section.IsDone() ? section.Shape() : TopoDS_Shape();
+    });
 }
 
 std::string SectionBuilder::edgesToSvg(const TopoDS_Shape& edges,
@@ -212,12 +214,13 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
     // compound merged edges across the unfused gaps and they never closed into faces, so each
     // turn produced 0 cross-sections instead of two (one inner, one outer).
     auto sectionOneSolid = [&pln](const TopoDS_Shape& solid, std::vector<TopoDS_Shape>& children) {
-        BRepAlgoAPI_Section section(solid, pln, Standard_False);
-        section.ComputePCurveOn1(Standard_True);
-        section.Approximation(Standard_True);
-        section.Build();
-        if (!section.IsDone()) return;
-        TopoDS_Shape edgesShape = section.Shape();
+        const TopoDS_Shape edgesShape = mvb::mm::inMillimetres([&](const mvb::mm::Frame& frame) {   // ABT #3609
+            BRepAlgoAPI_Section section(frame(solid), frame.pln(pln), Standard_False);
+            section.ComputePCurveOn1(Standard_True);
+            section.Approximation(Standard_True);
+            section.Build();
+            return section.IsDone() ? section.Shape() : TopoDS_Shape();
+        });
         if (edgesShape.IsNull()) return;
 
         Handle(TopTools_HSequenceOfShape) edgeSeq = new TopTools_HSequenceOfShape();
@@ -277,8 +280,8 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
                     if (j == i || !ok[j] || depth[j] != depth[i] + 1) continue;
                     BRepClass_FaceClassifier cls(face[i], pt[j], 1e-7);
                     if (cls.State() != TopAbs_IN) continue;
-                    BRepAlgoAPI_Cut cut(result, face[j]);
-                    if (cut.IsDone() && !cut.Shape().IsNull()) result = cut.Shape();
+                    const TopoDS_Shape cut = mvb::mm::cut(result, face[j]);   // ABT #3609
+                    if (!cut.IsNull()) result = cut;
                 }
                 children.push_back(result);
             }

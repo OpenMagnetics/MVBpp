@@ -35,7 +35,7 @@ TopoDS_Shape ShapeEr::buildWindingWindow(const std::map<std::string, double>& di
     TopoDS_Shape innerCyl = build_polygon_cylinder(d, f / 2.0, m_corePolygonSegments);
     innerCyl = translate_shape(innerCyl, 0.0, 0.0, zCenter - d / 2.0);
 
-    TopoDS_Shape ww = done(BRepAlgoAPI_Cut(outerCyl, innerCyl), "leaving the round column in the winding window");
+    TopoDS_Shape ww = done(mm::cut(outerCyl, innerCyl), "leaving the round column in the winding window");
 
     // ER/EQ variant: when G > F and C > F, add a rectangular slot of
     // (G × C × D) centred on the column, minus the central column cylinder,
@@ -43,8 +43,8 @@ TopoDS_Shape ShapeEr::buildWindingWindow(const std::map<std::string, double>& di
     if (g > f && c > f) {
         gp_Pnt boxCorner(-g / 2.0, -c / 2.0, zCenter - d / 2.0);
         TopoDS_Shape cube = BRepPrimAPI_MakeBox(boxCorner, g, c, d).Shape();
-        TopoDS_Shape slot = done(BRepAlgoAPI_Cut(cube, innerCyl), "leaving the round column in the G slot");
-        ww = done(BRepAlgoAPI_Fuse(ww, slot), "adding the G slot to the winding window");
+        TopoDS_Shape slot = done(mm::cut(cube, innerCyl), "leaving the round column in the G slot");
+        ww = done(mm::fuse(ww, slot), "adding the G slot to the winding window");
     }
     return ww;
 }
@@ -77,9 +77,9 @@ TopoDS_Shape ShapeEr::applyMachining(const TopoDS_Shape& piece,
                                              yCoord - gapLength / 2.0, 0.0);
         if (tool.IsNull()) return piece;
 
-        BRepAlgoAPI_Cut cutter(piece, tool);
-        if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+        const TopoDS_Shape cutter = mm::cut(piece, tool);
+        if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
     }
 
     // Side columns: use generic rectangular tool from base class

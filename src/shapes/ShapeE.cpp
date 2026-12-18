@@ -118,8 +118,8 @@ TopoDS_Shape ShapeE::buildWindingWindow(const std::map<std::string, double>& dim
             TopoDS_Shape bottomCyl = BRepPrimAPI_MakeCylinder(half_width, d).Shape();
             bottomCyl = translate_shape(bottomCyl, 0.0, -rect_half_length, zCenter - d / 2.0);
 
-            TopoDS_Shape fused = done(BRepAlgoAPI_Fuse(centerRect, topCyl), "joining the stadium column's first end");
-            column = done(BRepAlgoAPI_Fuse(fused, bottomCyl), "joining the stadium column's second end");
+            TopoDS_Shape fused = done(mm::fuse(centerRect, topCyl), "joining the stadium column's first end");
+            column = done(mm::fuse(fused, bottomCyl), "joining the stadium column's second end");
         }
     } else if (oblong && f2 < f) {
         // EFD: leave the WW cut as a plain E × 2C × D box (no column carved
@@ -132,7 +132,7 @@ TopoDS_Shape ShapeE::buildWindingWindow(const std::map<std::string, double>& dim
         column = BRepPrimAPI_MakeBox(ccCorner, f, c, d).Shape();
     }
 
-    return done(BRepAlgoAPI_Cut(wwBox, column), "leaving the centre column in the winding window");
+    return done(mm::cut(wwBox, column), "leaving the centre column in the winding window");
 }
 
 TopoDS_Shape ShapeE::applyExtras(const std::map<std::string, double>& dims,
@@ -164,7 +164,7 @@ TopoDS_Shape ShapeE::applyExtras(const std::map<std::string, double>& dims,
             BRepBuilderAPI_MakeFace face(poly.Wire());
             column = BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, b)).Shape();
         }
-        result = done(BRepAlgoAPI_Fuse(result, column), "adding the EFD centre column");
+        result = done(mm::fuse(result, column), "adding the EFD centre column");
     }
     return translate_shape(result, 0.0, 0.0, -b);
 }

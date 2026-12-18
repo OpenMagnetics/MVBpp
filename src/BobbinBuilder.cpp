@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/BobbinBuilder.h"
 #include "constructive_models/Bobbin.h"
 #include "mvb/Utils.h"
@@ -87,11 +88,11 @@ static TopoDS_Shape makeRoundedRectPrism(double w, double d, double h,
     return translate_shape(prism, 0.0, 0.0, zBottom);
 }
 
-static void checkIsDone(const BRepAlgoAPI_Cut& op, const char* ctx) {
-    if (!op.IsDone()) throw std::runtime_error(std::string("BobbinBuilder: Cut failed: ") + ctx);
-}
-static void checkIsDone(const BRepAlgoAPI_Fuse& op, const char* ctx) {
-    if (!op.IsDone()) throw std::runtime_error(std::string("BobbinBuilder: Fuse failed: ") + ctx);
+// ABT #3609: the bobbin's cuts and fuses are built in the millimetre frame.
+static TopoDS_Shape cutOrThrow(const TopoDS_Shape& argument, const TopoDS_Shape& tool, const char* ctx) {
+    const TopoDS_Shape cut = mm::cut(argument, tool);
+    if (cut.IsNull()) throw std::runtime_error(std::string("BobbinBuilder: Cut failed: ") + ctx);
+    return cut;
 }
 
 std::vector<NamedShape> BobbinBuilder::buildPinRailsNamed(const std::vector<OpenMagnetics::Bobbin::PinRailBlock>& pinRails,
@@ -184,9 +185,8 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             double innerHeight = height * 1.1;
             // The bore faces the core column (make_bore).
             TopoDS_Shape innerCyl = make_bore(innerR, innerHeight, -innerHeight / 2.0);
-            BRepAlgoAPI_Cut cutOp(outerCyl, innerCyl);
-            checkIsDone(cutOp, "round body hollow");
-            body = cutOp.Shape();
+            const TopoDS_Shape cutOp = cutOrThrow(outerCyl, innerCyl, "round body hollow");
+            body = cutOp;
         }
 
         if (hasFlanges) {
@@ -198,15 +198,13 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             // Flange holes face the core column (make_bore); a faceted hole is never inscribed
             // (measured on EP 13: inscribed chords cut 0.42 mm^3 into the EXACT column).
             TopoDS_Shape topHole = make_bore(innerR, holeHeight, height / 2.0 - holeMargin);
-            BRepAlgoAPI_Cut topCut(topFlangeDisc, topHole);
-            checkIsDone(topCut, "round top flange");
+            const TopoDS_Shape topCut = cutOrThrow(topFlangeDisc, topHole, "round top flange");
 
             TopoDS_Shape bottomFlangeDisc = make_cyl(flangeOuterR, flangeThickness,
                                                      -(height / 2.0 + flangeThickness));
             TopoDS_Shape bottomHole = make_bore(innerR, holeHeight,
                                                 -(height / 2.0 + flangeThickness) - holeMargin);
-            BRepAlgoAPI_Cut bottomCut(bottomFlangeDisc, bottomHole);
-            checkIsDone(bottomCut, "round bottom flange");
+            const TopoDS_Shape bottomCut = cutOrThrow(bottomFlangeDisc, bottomHole, "round bottom flange");
 
             // Skip the Fuse: return body + flanges as a compound of 3 solids.
             // Downstream cut_bobbin can then AABB-prefilter tools per solid;
@@ -216,8 +214,8 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
             BRep_Builder bld;
             bld.MakeCompound(comp);
             bld.Add(comp, body);
-            bld.Add(comp, topCut.Shape());
-            bld.Add(comp, bottomCut.Shape());
+            bld.Add(comp, topCut);
+            bld.Add(comp, bottomCut);
             bobbinShape = comp;
         } else {
             bobbinShape = body;
@@ -274,8 +272,7 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
 
         TopoDS_Shape outer = makeRoundedRectPrism(outerWidth, outerDepth, height, rOuter, -height / 2.0);
         TopoDS_Shape central = makeRoundedRectPrism(holeWidth, holeDepth, height + 2.0 * eps, rInner, -height / 2.0 - eps);
-        BRepAlgoAPI_Cut bodyCut(outer, central);
-        checkIsDone(bodyCut, "rect body hollow");
+        const TopoDS_Shape bodyCut = cutOrThrow(outer, central, "rect body hollow");
 
         if (hasFlanges) {
             double flangeWidth = 2.0 * (colWidth + flangeOverhang);
@@ -285,24 +282,22 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
 
             TopoDS_Shape topFlange = makeRoundedRectPrism(flangeWidth, flangeDepth, flangeThickness, rFlange, height / 2.0);
             TopoDS_Shape topHole = makeRoundedRectPrism(holeWidth, holeDepth, flangeThickness + 2.0 * holeEps, rInner, height / 2.0 - holeEps);
-            BRepAlgoAPI_Cut topCut(topFlange, topHole);
-            checkIsDone(topCut, "rect top flange");
+            const TopoDS_Shape topCut = cutOrThrow(topFlange, topHole, "rect top flange");
 
             TopoDS_Shape bottomFlange = makeRoundedRectPrism(flangeWidth, flangeDepth, flangeThickness, rFlange, -(height / 2.0 + flangeThickness));
             TopoDS_Shape bottomHole = makeRoundedRectPrism(holeWidth, holeDepth, flangeThickness + 2.0 * holeEps, rInner, -(height / 2.0 + flangeThickness) - holeEps);
-            BRepAlgoAPI_Cut bottomCut(bottomFlange, bottomHole);
-            checkIsDone(bottomCut, "rect bottom flange");
+            const TopoDS_Shape bottomCut = cutOrThrow(bottomFlange, bottomHole, "rect bottom flange");
 
             // Skip the Fuse: compound body + flanges as 3 solids (see round path).
             TopoDS_Compound comp;
             BRep_Builder bld;
             bld.MakeCompound(comp);
-            bld.Add(comp, bodyCut.Shape());
-            bld.Add(comp, topCut.Shape());
-            bld.Add(comp, bottomCut.Shape());
+            bld.Add(comp, bodyCut);
+            bld.Add(comp, topCut);
+            bld.Add(comp, bottomCut);
             bobbinShape = comp;
         } else {
-            bobbinShape = bodyCut.Shape();
+            bobbinShape = bodyCut;
         }
     }
 
@@ -322,8 +317,7 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
         if (solids.size() != 3)
             throw std::runtime_error("BobbinBuilder: expected body, top flange and bottom flange, got " +
                                      std::to_string(solids.size()) + " solids");
-        TopTools_ListOfShape arguments, tools;
-        arguments.Append(solids[2]);
+        std::vector<TopoDS_Shape> tools;
         for (const auto& rail : pinRails) {
             const double railTop = rail.centre[1] + rail.halfExtents[1];
             if (std::abs(railTop - flangeFace) > 1e-9)
@@ -331,20 +325,17 @@ TopoDS_Shape BobbinBuilder::buildBobbin(const MAS::CoreBobbinProcessedDescriptio
                                             std::to_string(railTop) + " m, not on the drawn bottom flange face y = " +
                                             std::to_string(flangeFace) + " m");
         }
-        for (auto& railShape : buildPinRailsNamed(pinRails, "rail")) tools.Append(railShape.shape);
-        BRepAlgoAPI_Fuse fuse;
-        fuse.SetArguments(arguments);
-        fuse.SetTools(tools);
-        fuse.Build();
-        checkIsDone(fuse, "bottom flange + pin rails");
+        for (auto& railShape : buildPinRailsNamed(pinRails, "rail")) tools.push_back(railShape.shape);
+        const TopoDS_Shape fused = mm::fuse({solids[2]}, tools);   // ABT #3609: in the millimetre frame
+        if (fused.IsNull()) throw std::runtime_error("BobbinBuilder: Fuse failed: bottom flange + pin rails");
         std::size_t fusedSolids = 0;
-        for (TopExp_Explorer exp(fuse.Shape(), TopAbs_SOLID); exp.More(); exp.Next()) ++fusedSolids;
+        for (TopExp_Explorer exp(fused, TopAbs_SOLID); exp.More(); exp.Next()) ++fusedSolids;
         if (fusedSolids != 1)
             throw std::runtime_error("BobbinBuilder: the bottom flange and its " + std::to_string(pinRails.size()) +
                                      " pin rail block(s) fuse into " + std::to_string(fusedSolids) +
                                      " solids; a rail that does not touch its flange would float in the model");
         TopoDS_Shape fusedFlange;
-        for (TopExp_Explorer exp(fuse.Shape(), TopAbs_SOLID); exp.More(); exp.Next()) fusedFlange = exp.Current();
+        for (TopExp_Explorer exp(fused, TopAbs_SOLID); exp.More(); exp.Next()) fusedFlange = exp.Current();
         TopoDS_Compound comp;
         BRep_Builder bld;
         bld.MakeCompound(comp);

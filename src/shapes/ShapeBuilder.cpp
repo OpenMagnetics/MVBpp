@@ -53,11 +53,11 @@ std::optional<double> ShapeBuilder::featureDimension(const std::map<std::string,
     return it->second;
 }
 
-TopoDS_Shape ShapeBuilder::done(BRepAlgoAPI_BooleanOperation& operation, const char* step) const {
-    if (!operation.IsDone() || operation.Shape().IsNull()) {
+TopoDS_Shape ShapeBuilder::done(const TopoDS_Shape& result, const char* step) const {
+    if (result.IsNull()) {
         throw std::runtime_error("shape '" + m_shapeName + "': " + step + " did not complete (OCCT boolean failed)");
     }
-    return operation.Shape();
+    return result;
 }
 
 TopoDS_Shape ShapeBuilder::buildPiece(const MAS::CoreShape& shapeData) const {
@@ -71,7 +71,7 @@ TopoDS_Shape ShapeBuilder::buildPiece(const MAS::CoreShape& shapeData) const {
     // Cut winding window
     TopoDS_Shape window = buildWindingWindow(dims);
     if (!window.IsNull()) {
-        piece = done(BRepAlgoAPI_Cut(piece, window), "cutting the winding window out of the extruded profile");
+        piece = done(mm::cut(piece, window), "cutting the winding window out of the extruded profile");
     }
 
     // Apply extras
@@ -132,23 +132,23 @@ TopoDS_Shape ShapeBuilder::applyMachining(const TopoDS_Shape& piece,
 
         // Avoid cutting into center column (with matching depth)
         TopoDS_Shape centerTool = makeBox(f * 1.001, gapLength, centerColumnDepth * 1.001);
-        BRepAlgoAPI_Cut cutter(tool, centerTool);
-        if (!cutter.IsDone()) throw std::runtime_error("applyMachining: side-column tool minus centre column failed");
-        tool = cutter.Shape();
+        const TopoDS_Shape cutter = mm::cut(tool, centerTool);
+        if (cutter.IsNull()) throw std::runtime_error("applyMachining: side-column tool minus centre column failed");
+        tool = cutter;
     }
 
     tool = translate_shape(tool, 0.0, yCoord, 0.0);
     if (std::getenv("MVB_CORE_DIAG")) {
         Bnd_Box bp, bt; BRepBndLib::Add(piece, bp); BRepBndLib::Add(tool, bt);
         double p0[6], t0[6]; bp.Get(p0[0],p0[1],p0[2],p0[3],p0[4],p0[5]); bt.Get(t0[0],t0[1],t0[2],t0[3],t0[4],t0[5]);
-        BRepAlgoAPI_Common com(piece, tool); GProp_GProps g; if (com.IsDone()) BRepGProp::VolumeProperties(com.Shape(), g);
+        const TopoDS_Shape com = mm::common(piece, tool); GProp_GProps g; if (!com.IsNull()) BRepGProp::VolumeProperties(com, g);
         std::fprintf(stderr, "[machining-tool] x=%.4g y=%.4g: piece x[%.3f,%.3f] y[%.4f,%.4f] z[%.3f,%.3f] mm | tool x[%.3f,%.3f] y[%.4f,%.4f] z[%.3f,%.3f] mm | common %.5f mm3 (done=%d)\n",
             xCoord*1e3, yCoord*1e3, p0[0]*1e3,p0[3]*1e3,p0[1]*1e3,p0[4]*1e3,p0[2]*1e3,p0[5]*1e3,
-            t0[0]*1e3,t0[3]*1e3,t0[1]*1e3,t0[4]*1e3,t0[2]*1e3,t0[5]*1e3, g.Mass()*1e9, (int)com.IsDone());
+            t0[0]*1e3,t0[3]*1e3,t0[1]*1e3,t0[4]*1e3,t0[2]*1e3,t0[5]*1e3, g.Mass()*1e9, (int)!com.IsNull());
     }
-    BRepAlgoAPI_Cut cutter(piece, tool);
-    if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+    const TopoDS_Shape cutter = mm::cut(piece, tool);
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
 }
 
 TopoDS_Shape ShapeBuilder::buildWindingWindow(const std::map<std::string, double>&) const {

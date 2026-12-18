@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/ProjectionDrawing.h"
 
 #include <BRepAlgoAPI_Common.hxx>
@@ -120,9 +121,8 @@ std::string ProjectionDrawing::drawCutawaySection(
                                stroke_width, stroke_color);
     }
 
-    BRepAlgoAPI_Common cut(shape, cutter);
-    cut.Build();
-    TopoDS_Shape far = cut.IsDone() ? cut.Shape() : shape;
+    const TopoDS_Shape common = mm::common(shape, cutter);   // ABT #3609: in the millimetre frame
+    TopoDS_Shape far = !common.IsNull() ? common : shape;
 
     return drawProjection(far, plane, width_px, margin_px,
                            stroke_width, stroke_color);
@@ -145,9 +145,8 @@ std::string ProjectionDrawing::drawCutawaySection(
         if (s.IsNull()) continue;
         TopoDS_Shape cutter = farHalfBox(s, plane, section_offset);
         if (cutter.IsNull()) { cut.push_back(s); continue; }
-        BRepAlgoAPI_Common c(s, cutter);
-        c.Build();
-        cut.push_back(c.IsDone() ? c.Shape() : s);
+        const TopoDS_Shape common = mm::common(s, cutter);   // ABT #3609: in the millimetre frame
+        cut.push_back(!common.IsNull() ? common : s);
     }
     return drawProjection(cut, plane, width_px, margin_px,
                            stroke_width, stroke_color);

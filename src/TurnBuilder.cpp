@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
 #include "mvb/WireAssembler.h"
@@ -64,10 +65,12 @@ static TopoDS_Shape fuse_turn_solids(const TopoDS_Shape& shape) {
     std::vector<TopoDS_Shape> solids;
     for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) solids.push_back(ex.Current());
     if (solids.size() <= 1) return shape;
-    TopoDS_Shape acc = solids[0];
+    // ABT #3609: the parts are welded in the millimetre frame and the turn copied back once.
+    const mm::Frame frame;
+    TopoDS_Shape acc = frame(solids[0]);
     for (std::size_t i = 1; i < solids.size(); ++i) {
         try {
-            BRepAlgoAPI_Fuse f(acc, solids[i]);
+            BRepAlgoAPI_Fuse f(acc, frame(solids[i]));
             if (!f.IsDone()) { std::cerr << "WARN TurnBuilder: turn-part fuse not done; returning unfused compound\n"; return shape; }
             acc = f.Shape();
         } catch (const Standard_Failure& e) {
@@ -75,7 +78,7 @@ static TopoDS_Shape fuse_turn_solids(const TopoDS_Shape& shape) {
             return shape;
         }
     }
-    return acc;
+    return mm::down(acc);
 }
 static inline TopoDS_Shape maybe_fuse_turn(const TopoDS_Shape& s) {
     return s_fuseTurnParts ? fuse_turn_solids(s) : s;

@@ -113,9 +113,9 @@ TopoDS_Shape ShapeU::applyMachining(const TopoDS_Shape& piece,
     TopoDS_Shape tool = makeBox(inWoundLeg ? leg.winding : leg.returning, gapLength, c);
     tool = translate_shape(tool, xCoord, yCoord, 0.0);
 
-    BRepAlgoAPI_Cut cutter(piece, tool);
-    if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+    const TopoDS_Shape cutter = mm::cut(piece, tool);
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
 }
 
 } // namespace shapes

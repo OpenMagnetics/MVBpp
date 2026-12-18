@@ -101,14 +101,14 @@ TopoDS_Shape ShapeRM::buildPiece(const MAS::CoreShape& shapeData) const {
         outerCyl = translate_shape(outerCyl, 0.0, 0.0, b - d);
         TopoDS_Shape innerCyl = BRepPrimAPI_MakeCylinder(f, d).Shape();
         innerCyl = translate_shape(innerCyl, 0.0, 0.0, b - d);
-        TopoDS_Shape donut = done(BRepAlgoAPI_Cut(outerCyl, innerCyl), "leaving the post in the winding window");
-        piece = done(BRepAlgoAPI_Cut(piece, donut), "cutting the winding window");
+        TopoDS_Shape donut = done(mm::cut(outerCyl, innerCyl), "leaving the post in the winding window");
+        piece = done(mm::cut(piece, donut), "cutting the winding window");
     }
 
     // Optional central H hole through the full height
     if (h > 0.0) {
         TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(h, b).Shape();
-        piece = done(BRepAlgoAPI_Cut(piece, hole), "drilling the centre hole");
+        piece = done(mm::cut(piece, hole), "drilling the centre hole");
     }
 
     piece = translate_shape(piece, 0.0, 0.0, -b);

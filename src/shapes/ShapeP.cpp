@@ -41,7 +41,7 @@ TopoDS_Shape ShapeP::buildWindingWindow(const std::map<std::string, double>& dim
     TopoDS_Shape innerCyl = build_polygon_cylinder(d, f / 2.0, m_corePolygonSegments);
     innerCyl = translate_shape(innerCyl, 0.0, 0.0, zCenter - d / 2.0);
 
-    return done(BRepAlgoAPI_Cut(outerCyl, innerCyl), "leaving the centre post in the winding window");
+    return done(mm::cut(outerCyl, innerCyl), "leaving the centre post in the winding window");
 }
 
 TopoDS_Shape ShapeP::applyExtras(const std::map<std::string, double>& dims,
@@ -79,7 +79,7 @@ TopoDS_Shape ShapeP::cutPotOpenings(const std::map<std::string, double>& dims, c
     auto cutBox = [&](double x0, double x1, double halfWidth, double z0, double z1, const char* step) {
         for (const double side : {1.0, -1.0}) {
             const gp_Pnt lo(side > 0 ? x0 : -x1, -halfWidth, z0), hi(side > 0 ? x1 : -x0, halfWidth, z1);
-            result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), step);
+            result = done(mm::cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), step);
         }
     };
     if (subtype == "1" || subtype == "2") {
@@ -106,10 +106,10 @@ TopoDS_Shape ShapeP::cutPotOpenings(const std::map<std::string, double>& dims, c
         const double plate = b - d;
         for (const double side : {1.0, -1.0}) {
             const gp_Pnt lo(side > 0 ? x0 : -x1, -w, -over), hi(side > 0 ? x1 : -x0, w, plate + over);
-            result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), "cutting a back-plate hole");
+            result = done(mm::cut(result, BRepPrimAPI_MakeBox(lo, hi).Shape()), "cutting a back-plate hole");
             for (const double xc : {x0, x1}) {
                 const gp_Ax2 axis(gp_Pnt(side * xc, 0.0, -over), gp_Dir(0, 0, 1));
-                result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeCylinder(axis, w, plate + 2.0 * over).Shape()),
+                result = done(mm::cut(result, BRepPrimAPI_MakeCylinder(axis, w, plate + 2.0 * over).Shape()),
                               "rounding a back-plate hole");
             }
         }
@@ -118,7 +118,7 @@ TopoDS_Shape ShapeP::cutPotOpenings(const std::map<std::string, double>& dims, c
         if (!(*h / 2.0 < f))
             throw std::runtime_error("shape '" + m_shapeName + "' has a centre hole H as wide as its post F");
         const gp_Ax2 axis(gp_Pnt(0.0, 0.0, -over), gp_Dir(0, 0, 1));
-        result = done(BRepAlgoAPI_Cut(result, BRepPrimAPI_MakeCylinder(axis, *h / 2.0, b + 2.0 * over).Shape()),
+        result = done(mm::cut(result, BRepPrimAPI_MakeCylinder(axis, *h / 2.0, b + 2.0 * over).Shape()),
                       "drilling the centre hole");
     }
     return result;
@@ -168,13 +168,13 @@ TopoDS_Shape ShapeP::applyMachining(const TopoDS_Shape& piece,
                                 yCoord + (yCoord > 0 ? -over : over) / 2.0, 0.0);
         gp_Ax2 winAxis(gp_Pnt(0.0, yCoord - gapLength - over, 0.0), gp_Dir(0, 1, 0));
         TopoDS_Shape window = BRepPrimAPI_MakeCylinder(winAxis, e / 2.0, 2.0 * (gapLength + over)).Shape();
-        BRepAlgoAPI_Cut mk(knife, window);
-        if (!mk.IsDone()) throw std::runtime_error("applyMachining: side knife minus window cylinder failed");
-        BRepAlgoAPI_Cut cutter(piece, mk.Shape());
-        if (!cutter.IsDone())
+        const TopoDS_Shape mk = mm::cut(knife, window);
+        if (mk.IsNull()) throw std::runtime_error("applyMachining: side knife minus window cylinder failed");
+        const TopoDS_Shape cutter = mm::cut(piece, mk);
+        if (cutter.IsNull())
             throw std::runtime_error("applyMachining: the side gap cut did not complete (OCCT boolean failed) at x=" +
                                      std::to_string(xCoord) + " y=" + std::to_string(yCoord) + " length=" + std::to_string(gapLength));
-        return cutter.Shape();
+        return cutter;
     }
 
     // Centre-column gap: cylinder along Y (the column axis after the
@@ -185,9 +185,9 @@ TopoDS_Shape ShapeP::applyMachining(const TopoDS_Shape& piece,
     const double f = required(dims, "F");
     gp_Ax2 cylAxis(gp_Pnt(0.0, yCoord - gapLength / 2.0, 0.0), gp_Dir(0, 1, 0));
     TopoDS_Shape tool = BRepPrimAPI_MakeCylinder(cylAxis, f / 2.0, gapLength).Shape();
-    BRepAlgoAPI_Cut cutter(piece, tool);
-    if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+    const TopoDS_Shape cutter = mm::cut(piece, tool);
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
 }
 
 } // namespace shapes

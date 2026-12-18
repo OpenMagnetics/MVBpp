@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/Symmetry.h"
 
 #include <BRepAlgoAPI_Common.hxx>
@@ -138,10 +139,9 @@ double volume_on_side(const std::vector<NamedShape>& shapes,
     double v = 0.0;
     for (const auto& ns : shapes) {
         if (ns.shape.IsNull()) continue;
-        BRepAlgoAPI_Common op(ns.shape, halfspace);
-        op.Build();
-        if (!op.IsDone()) continue;
-        v += shape_volume(op.Shape());
+        const TopoDS_Shape side = mm::common(ns.shape, halfspace);   // ABT #3609: in the millimetre frame
+        if (side.IsNull()) continue;
+        v += shape_volume(side);
     }
     return v;
 }
@@ -234,10 +234,9 @@ SymmetryResult analyze_symmetry(const std::vector<NamedShape>& shapes,
                 pos_halfspace = make_halfspace(p, SymmetryHalf::Positive, bb);
                 pos_halfspace_built = true;
             }
-            BRepAlgoAPI_Common op(*ps.shape, pos_halfspace);
-            op.Build();
-            if (!op.IsDone()) continue;
-            V_pos += shape_volume(op.Shape());
+            const TopoDS_Shape positivePart = mm::common(*ps.shape, pos_halfspace);   // ABT #3609: in the millimetre frame
+            if (positivePart.IsNull()) continue;
+            V_pos += shape_volume(positivePart);
         }
         c.volume_plus  = V_pos;
         c.volume_minus = V_total - V_pos;  // each shape's vol splits into the two halves
@@ -274,10 +273,8 @@ std::vector<NamedShape> cut_half_space(const NamedShape& in,
         // side == 0: shape straddles, fall through to boolean cut
     }
     TopoDS_Shape halfspace = make_halfspace(plane, half, bbox);
-    BRepAlgoAPI_Common op(in.shape, halfspace);
-    op.Build();
-    if (!op.IsDone()) return out;
-    const TopoDS_Shape result = op.Shape();
+    const TopoDS_Shape result = mm::common(in.shape, halfspace);   // ABT #3609: in the millimetre frame
+    if (result.IsNull()) return out;
     const auto solids = flatten_solids(result);
     if (solids.empty()) return out;  // whole shape was on the other side
 

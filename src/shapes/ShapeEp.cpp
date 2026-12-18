@@ -56,13 +56,13 @@ TopoDS_Shape ShapeEp::buildWindingWindow(const std::map<std::string, double>& di
     // Subtract central column
     TopoDS_Shape centralCol = BRepPrimAPI_MakeCylinder(f / 2.0, d).Shape();
     centralCol = translate_shape(centralCol, 0.0, 0.0, zBase);
-    ww = done(BRepAlgoAPI_Cut(ww, centralCol), "leaving the post in the winding window");
+    ww = done(mm::cut(ww, centralCol), "leaving the post in the winding window");
 
     // Top G-cube cutout (above the central column)
     if (g > 0.0) {
         gp_Pnt corner(-g / 2.0, f / 2.0, zBase);
         TopoDS_Shape topCube = BRepPrimAPI_MakeBox(corner, g, c, d).Shape();
-        ww = done(BRepAlgoAPI_Fuse(ww, topCube), "adding the G slot to the winding window");
+        ww = done(mm::fuse(ww, topCube), "adding the G slot to the winding window");
     }
 
     // Bottom rectangle E × C × D, minus central column (stays in WW set)
@@ -72,8 +72,8 @@ TopoDS_Shape ShapeEp::buildWindingWindow(const std::map<std::string, double>& di
         // Cut central column from this bottom box
         TopoDS_Shape centralCol2 = BRepPrimAPI_MakeCylinder(f / 2.0, d).Shape();
         centralCol2 = translate_shape(centralCol2, 0.0, 0.0, zBase);
-        bottomCube = done(BRepAlgoAPI_Cut(bottomCube, centralCol2), "leaving the post in the open side of the window");
-        ww = done(BRepAlgoAPI_Fuse(ww, bottomCube), "adding the open side to the winding window");
+        bottomCube = done(mm::cut(bottomCube, centralCol2), "leaving the post in the open side of the window");
+        ww = done(mm::fuse(ww, bottomCube), "adding the open side to the winding window");
     }
 
     return ww;
@@ -98,9 +98,9 @@ TopoDS_Shape ShapeEp::applyMachining(const TopoDS_Shape& piece,
     const double f = required(dims, "F");
     TopoDS_Shape tool = makeBox(f, gapLength, f);         // F (width) x gap x F (round depth)
     tool = translate_shape(tool, 0.0, coords[1], 0.0);
-    BRepAlgoAPI_Cut cutter(piece, tool);
-    if (!cutter.IsDone()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
-    return cutter.Shape();
+    const TopoDS_Shape cutter = mm::cut(piece, tool);
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    return cutter;
 }
 
 TopoDS_Shape ShapeEp::applyExtras(const std::map<std::string, double>& dims,

@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/BaseBuilder.h"
 #include "mvb/PinBuilder.h"
 
@@ -41,7 +42,7 @@ double volume_of(const TopoDS_Shape& shape) {
     return props.Mass();
 }
 
-std::string mm(double metres) {
+std::string millimetresText(double metres) {
     std::ostringstream s;
     s << metres * 1e3 << " mm";
     return s.str();
@@ -81,8 +82,8 @@ std::vector<NamedShape> BaseBuilder::buildBaseNamed(const MAS::BobbinFunctionalD
     const double height = OpenMagnetics::resolve_dimensional_values(base.get_height());
     const double standoff = OpenMagnetics::resolve_dimensional_values(base.get_standoff());
     if (!(length > 0) || !(width > 0) || !(height > 0))
-        throw std::runtime_error("BaseBuilder: toroid base '" + bobbinName + "' states length " + mm(length) +
-                                 ", width " + mm(width) + ", height " + mm(height) + "; all must be positive.");
+        throw std::runtime_error("BaseBuilder: toroid base '" + bobbinName + "' states length " + millimetresText(length) +
+                                 ", width " + millimetresText(width) + ", height " + millimetresText(height) + "; all must be positive.");
 
     const bool pocketDiameterStated = base.get_pocket_inner_diameter().has_value();
     const bool pocketDepthStated = base.get_pocket_depth().has_value();
@@ -93,16 +94,16 @@ std::vector<NamedShape> BaseBuilder::buildBaseNamed(const MAS::BobbinFunctionalD
     const double pocketDepth = pocketDepthStated ? OpenMagnetics::resolve_dimensional_values(base.get_pocket_depth().value()) : 0.0;
     if (std::abs(height - pocketDepth - standoff) > kRecordAgreement)
         throw std::runtime_error(
-            "BaseBuilder: toroid base '" + bobbinName + "' has height " + mm(height) +
-            (pocketDepthStated ? " minus pocket depth " + mm(pocketDepth) : std::string(" and no pocket")) +
-            ", which does not equal its standoff " + mm(standoff) +
+            "BaseBuilder: toroid base '" + bobbinName + "' has height " + millimetresText(height) +
+            (pocketDepthStated ? " minus pocket depth " + millimetresText(pocketDepth) : std::string(" and no pocket")) +
+            ", which does not equal its standoff " + millimetresText(standoff) +
             ". The base's top face (or pocket floor) is where the wound part rests, so these must agree; "
             "posts, feet or a seat the record does not describe cannot be drawn.");
 
     // The top face is the terminal plane, which lies below the ring's underside.
     if (!(terminalPlaneY < -ringHalfHeight))
-        throw std::runtime_error("BaseBuilder: the toroid terminal plane y = " + mm(terminalPlaneY) +
-                                 " is not below the ring's underside y = " + mm(-ringHalfHeight) +
+        throw std::runtime_error("BaseBuilder: the toroid terminal plane y = " + millimetresText(terminalPlaneY) +
+                                 " is not below the ring's underside y = " + millimetresText(-ringHalfHeight) +
                                  "; the base '" + bobbinName + "' would cut the ring.");
     const double top = terminalPlaneY;
     const double bottom = top - height;
@@ -130,7 +131,7 @@ std::vector<NamedShape> BaseBuilder::buildBaseNamed(const MAS::BobbinFunctionalD
         const double pinTop = (*coordinates)[1] + dimensions[2] / 2.0;
         if (std::abs(pinTop - mkfSeatingPlane) > kRecordAgreement)
             throw std::runtime_error("BaseBuilder: pin '" + pinName + "' of toroid base '" + bobbinName + "' starts at y = " +
-                                     mm(pinTop) + ", not on MKF's seating plane -(C/2 + standoff) = " + mm(mkfSeatingPlane) +
+                                     millimetresText(pinTop) + ", not on MKF's seating plane -(C/2 + standoff) = " + millimetresText(mkfSeatingPlane) +
                                      "; the pins and the base record disagree.");
         // Inside the footprint: width along X, length along Z (see the header).
         const double halfAlongX = dimensions[0] / 2.0;   // PinBuilder: box width along X, or the diameter
@@ -138,9 +139,9 @@ std::vector<NamedShape> BaseBuilder::buildBaseNamed(const MAS::BobbinFunctionalD
         if (std::abs((*coordinates)[0]) + halfAlongX > width / 2.0 + kRecordAgreement ||
             std::abs((*coordinates)[2]) + halfAlongZ > length / 2.0 + kRecordAgreement)
             throw std::runtime_error("BaseBuilder: pin '" + pinName + "' of toroid base '" + bobbinName + "' at (x, z) = (" +
-                                     mm((*coordinates)[0]) + ", " + mm((*coordinates)[2]) +
-                                     ") lies outside the base's footprint (width " + mm(width) + " along X, length " +
-                                     mm(length) + " along Z).");
+                                     millimetresText((*coordinates)[0]) + ", " + millimetresText((*coordinates)[2]) +
+                                     ") lies outside the base's footprint (width " + millimetresText(width) + " along X, length " +
+                                     millimetresText(length) + " along Z).");
         gp_Trsf shift;
         shift.SetTranslation(gp_Vec(0.0, bottom - pinTop, 0.0));
         TopoDS_Shape solid = BRepBuilderAPI_Transform(PinBuilder::buildPin(pin), shift, true).Shape();
@@ -152,14 +153,14 @@ std::vector<NamedShape> BaseBuilder::buildBaseNamed(const MAS::BobbinFunctionalD
         const double pocketDiameter = OpenMagnetics::resolve_dimensional_values(base.get_pocket_inner_diameter().value());
         if (!(pocketDiameter > 0) || !(pocketDepth > 0) || !(pocketDepth < height) || pocketDiameter >= std::min(width, length))
             throw std::runtime_error("BaseBuilder: toroid base '" + bobbinName + "' states a pocket of diameter " +
-                                     mm(pocketDiameter) + " and depth " + mm(pocketDepth) + " that does not fit its " +
-                                     mm(width) + " x " + mm(length) + " x " + mm(height) + " body.");
+                                     millimetresText(pocketDiameter) + " and depth " + millimetresText(pocketDepth) + " that does not fit its " +
+                                     millimetresText(width) + " x " + millimetresText(length) + " x " + millimetresText(height) + " body.");
         TopoDS_Shape pocket = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0.0, top - pocketDepth, 0.0), gp_Dir(0.0, 1.0, 0.0)),
                                                        pocketDiameter / 2.0, pocketDepth).Shape();
-        BRepAlgoAPI_Cut cut(body, pocket);
-        if (!cut.IsDone())
+        const TopoDS_Shape cut = mvb::mm::cut(body, pocket);   // ABT #3609: in the millimetre frame
+        if (cut.IsNull())
             throw std::runtime_error("BaseBuilder: cutting the pocket of toroid base '" + bobbinName + "' failed (OCCT boolean).");
-        body = cut.Shape();
+        body = cut;
     }
     out.emplace_back(body, bobbinName + " base", Role::Base);
     for (auto& p : pinSolids) out.push_back(std::move(p));
@@ -177,11 +178,11 @@ void checkBaseCollisions(const std::vector<NamedShape>& all) {
                 Bnd_Box box;
                 BRepBndLib::Add(ex.Current(), box);
                 if (box.IsOut(baseBox)) continue;
-                BRepAlgoAPI_Common common(base.shape, ex.Current());
-                if (!common.IsDone())
+                const TopoDS_Shape common = mvb::mm::common(base.shape, ex.Current());   // ABT #3609
+                if (common.IsNull())
                     throw std::runtime_error("Base collision gate: could not intersect " + base.name + " with " +
                                              other.name + " (OCCT boolean failed).");
-                const double shared = volume_of(common.Shape());
+                const double shared = volume_of(common);
                 if (shared > kSharedVolumeTolerance) {
                     std::ostringstream msg;
                     msg << "Base collision gate: " << base.name << " intersects " << other.name << " ("

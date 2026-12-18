@@ -277,6 +277,8 @@ add_library(mvb++ ${_mvbpp_lib_kind}
     # ABT #685: the ONE centreline -> copper assembler. Real-winding Coil geometry reaches
     # OCCT only through this TU (Alf's rule); the six chunk primitives emit centrelines.
     src/WireAssembler.cpp
+    # ABT #3609: every sweep and cut is built in millimetres (the conductor weld stays in metres) inside its function.
+    src/MillimetreFrame.cpp
     src/DisplayTube.cpp
     src/BobbinBuilder.cpp
     src/shapes/ShapeBuilder.cpp

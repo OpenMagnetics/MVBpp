@@ -1,3 +1,4 @@
+#include "mvb/MillimetreFrame.h"
 #include "mvb/ShuntBuilder.h"
 
 #include "constructive_models/Magnetic.h"
@@ -177,25 +178,26 @@ void cutByShunts(NamedShape& host, const std::vector<NamedShape>& all) {
         Bnd_Box shuntBox;
         BRepBndLib::Add(shunt.shape, shuntBox);
         if (hostBox.IsOut(shuntBox)) continue;
-        BRepAlgoAPI_Common common(host.shape, shunt.shape);
-        if (!common.IsDone())
+        // ABT #3609: the booleans run in the millimetre frame.
+        const TopoDS_Shape common = mm::common(host.shape, shunt.shape);
+        if (common.IsNull())
             throw std::runtime_error("ShuntBuilder: could not intersect " + shunt.name + " with " +
                                      host.name + " (OCCT boolean failed).");
-        const double shared = volume_of(common.Shape());
+        const double shared = volume_of(common);
         if (shared <= kSharedVolumeTolerance) continue;
         const double before = volume_of(host.shape);
-        BRepAlgoAPI_Cut cut(host.shape, shunt.shape);
-        if (!cut.IsDone() || cut.Shape().IsNull())
+        const TopoDS_Shape cut = mm::cut(host.shape, shunt.shape);
+        if (cut.IsNull())
             throw std::runtime_error("ShuntBuilder: cutting " + shunt.name + " out of " + host.name +
                                      " failed (OCCT boolean).");
-        const double after = volume_of(cut.Shape());
+        const double after = volume_of(cut);
         if (std::fabs(before - shared - after) > 1e-9 * before) {
             std::ostringstream msg;
             msg << "ShuntBuilder: cutting " << shunt.name << " out of " << host.name << " removed "
                 << (before - after) << " m^3 but the two share " << shared << " m^3.";
             throw std::runtime_error(msg.str());
         }
-        host.shape = cut.Shape();
+        host.shape = cut;
     }
 }
 
@@ -242,11 +244,11 @@ void checkShuntCollisions(const std::vector<NamedShape>& all) {
                 Bnd_Box box;
                 BRepBndLib::Add(ex.Current(), box);
                 if (box.IsOut(shuntBox)) continue;
-                BRepAlgoAPI_Common common(shunt.shape, ex.Current());
-                if (!common.IsDone())
+                const TopoDS_Shape common = mm::common(shunt.shape, ex.Current());   // ABT #3609
+                if (common.IsNull())
                     throw std::runtime_error("Shunt collision gate: could not intersect " + shunt.name +
                                              " with " + other.name + " (OCCT boolean failed).");
-                const double shared = volume_of(common.Shape());
+                const double shared = volume_of(common);
                 if (shared > kSharedVolumeTolerance) {
                     std::ostringstream msg;
                     msg << "Shunt collision gate: " << shunt.name << " intersects " << other.name
