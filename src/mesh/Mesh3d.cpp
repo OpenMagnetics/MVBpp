@@ -1846,6 +1846,12 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 if (d < best) { best = d; region = &nv.region; group = nv.group; }
             }
             std::string label; gmsh::model::getEntityName(3, dt.second, label);
+            // The CONDUCTOR's name: a body of a conductor drawn as several bodies is named "<conductor> / <piece>"
+            // (mvb::kPartNameSeparator). Read as its own conductor, each such body was certified disjoint from its
+            // neighbour, never welded to it nor fragmented against it, and the disc where the two abut reached gmsh
+            // twice: "PLC Error: a segment and a facet intersect", then HXT's segfault (the adviser's transformer_P_LITZ,
+            // Secondary parallel 0 drawn as two bodies at its exit lead).
+            label = mvb::conductorOfPartName(label);
             if (region) imps.push_back({dt.second, *region, m, group, label});
             if (std::getenv("OMFEM_MESH_DEBUG"))
                 std::fprintf(stderr, "[mesh3d.dbg] imported vol tag=%d '%s' mass=%.4gmm3 -> region '%s' group %d "

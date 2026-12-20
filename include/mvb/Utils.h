@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <cmath>
 #include <numbers>
 
@@ -24,6 +25,16 @@
 namespace OpenMagnetics { class Magnetic; }
 
 namespace mvb {
+
+// A conductor drawn as MORE THAN ONE BODY names each body "<conductor><kPartNameSeparator><piece>" in the STEP
+// (ConductorBuilder: the weld keeps a piece that will not fuse as a body of its own, abutting its neighbour); a
+// conductor drawn as one body carries its own name. Whoever reads the conductor back from a body (the mesh export)
+// takes the name before the separator.
+inline constexpr std::string_view kPartNameSeparator = " / ";
+inline std::string conductorOfPartName(const std::string& name) {
+    const auto at = name.find(kPartNameSeparator);
+    return at == std::string::npos ? name : name.substr(0, at);
+}
 
 constexpr int DEFAULT_CORE_POLYGON_SEGMENTS = 16;
 // WIRE CROSS-SECTIONS ARE EXACT BY DEFAULT (Alf, 2026-08-23). 0 = the true circle, which sweeps

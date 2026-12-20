@@ -423,6 +423,27 @@ TEST_CASE("Real winding: an entrance lead clears the first wrap of the layer abo
     CHECK(log.findings().empty());
 }
 
+// MKF'S LANES THROUGH A POT CORE'S SLOT ARE NOT AN AZIMUTH FAN (ABT #2904, #2896). The adviser sweep's P 36/22
+// transformer, litz, two parallels per winding: MKF plans its four terminal lanes into the slot in the pot core's wall,
+// x = -1.309 .. +1.681 mm across the face, planes of constant x. The vertical-fan test read those lanes as azimuths at
+// the leads' attach radius (9.4 - 10.8 mm), 17.23 deg, against the slot's 15 deg free arc of radial rays out to the
+// core, and refused the design; at the core the outermost lane is 3.9 deg. With every slot MKF's, the fan's width is a
+// finding (LeadFanWiderThanCoreOpening) and the exact gates decide: the design draws, its enamel gate certified. The
+// fixture is the adviser's design, unchanged (approved as a fixture by Alf, 2026-12-18).
+TEST_CASE("Real winding: MKF's lanes through a pot core's slot are drawn, not refused as a fan (P 36/22, litz)",
+          "[realwinding][fanwidth][abt2896]") {
+    auto magneticJson = loadFixture("sweep_transformer_p3622_litz_slot_lanes.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+    CHECK(log.count(mvb::FindingKind::LeadFanWiderThanCoreOpening) > 0);
+}
+
 // ABT #2645. The solids the mesh export builds: one welded body per conductor, the wire a 12-sided section. On 06_llc,
 // once a return's landing wrap starts on its helix (the fix above), the weld of Primary parallel 1 fused a wrap's bend
 // off its layer with its return's first bend -- two revolves of a 12-gon, 24 cones, radius 0.27 mm -- in metres, and

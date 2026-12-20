@@ -25,7 +25,7 @@
 #include <vector>
 
 TEST_CASE("Every finding kind has one fixed name, and the name gives the kind back", "[findings]") {
-    REQUIRE(mvb::kFindingKindCount == 22);
+    REQUIRE(mvb::kFindingKindCount == 23);
     std::set<std::string> names;
     for (std::size_t i = 0; i < mvb::kFindingKindCount; ++i) {
         const mvb::FindingKind kind = mvb::findingKindAt(i);

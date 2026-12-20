@@ -12699,6 +12699,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // the fan tail, consumed by the emission (see appendRoundWrap's cappedStub).
     std::map<size_t, double> stubCapIn, stubCapOut;
     double fanWidth = 0.0;
+    // Every slot of the window's fan is MKF's (lane, azimuth, pin, plane): the fan placed none itself. Then its width is
+    // read as a finding, not a refusal (see fanWiderThanOpening below).
+    bool fanSlotsAllMkf = false;
     // ABT #685 COMMON SEAM (Alf, 2026-08-16): the lead-aim (core-opening probe) must be computed
     // ONCE for the whole window and shared by every conductor. The fan reserves azimuth slots
     // JOINTLY across all conductors, then each path is rigidly rotated by its seam — if each
@@ -15788,6 +15791,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         double lo = 0.0, hi = 0.0;
         for (double a : az) { lo = std::min(lo, a); hi = std::max(hi, a); }
         fanWidth = hi - lo;
+        fanSlotsAllMkf = !fanPlacedASlot;
         for (size_t k = 0; k < verts.size(); ++k) {
             const double a = kPlaneAz + az[k];
             if (verts[k].kind == 2) {
@@ -21194,24 +21198,38 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             std::cerr << "[lead-aim] gate: effRound=" << effectivelyRound
                       << " obstacles=" << opts.coreObstacles.size() << "\n";
         double freeArc = kTwoPi;   // angular width of the core's opening; kTwoPi = unconstrained
+        // The vertical fan swings with the seam as one rigid piece: if it is wider than the core's free opening, a lead
+        // the FAN placed runs into the core wherever the aim points, so that layout is refused. When every slot is
+        // MKF's, the fan placed nothing and this test is the wrong model for it: MKF's leads run in LANES, planes of
+        // constant x across the face, and its lanes are planned against the core's opening (ABT #2904, a pot core's
+        // slot). The test reads each lane's azimuth at the lead's ATTACH radius against the free arc of RADIAL rays out
+        // to the core, which a parallel-walled slot narrows at its outer radius: on the adviser's transformer_P_LITZ
+        // (P 36/22) MKF's lanes at x = -1.309 .. +1.681 mm read 17.2 deg at r = 9.4 - 10.8 mm against the slot's 15 deg,
+        // while x = 1.681 mm is 3.9 deg at the core (r = 24.8 mm). So, as for the fan's clearance model on MKF's slots
+        // (Alf, 2026-11-15: "Report only"), it is reported and the exact copper-to-core and enamel gates decide.
+        const auto fanWiderThanOpening = [&](double opening) {
+            std::ostringstream m;
+            m << std::setprecision(6) << "the vertical-connection fan (" << fanWidth * 180.0 / kPi
+              << " deg) is wider than the core's free opening (" << opening * 180.0 / kPi << " deg) for " << path.name;
+            if (fanSlotsAllMkf) {
+                auto report = finding(FindingKind::LeadFanWiderThanCoreOpening);
+                report << m.str() << ", on slots that are all MKF's lanes (the exact core and enamel gates decide)";
+                return;
+            }
+            const std::string fanMsg = "ConductorBuilder: " + m.str() + " -- the window's connections cannot all clear the core";
+            // Same diagnostic export mode as the collision gate: emit the copper anyway so the overflow can be SEEN,
+            // loudly labelled. Never a silent fallback.
+            if (std::getenv("MVB_LEAD_NO_VALIDATE")) {
+                std::cerr << "[ConductorBuilder] MVB_LEAD_NO_VALIDATE set: " << fanMsg << " (exporting anyway for inspection)\n";
+            } else {
+                refuseCollision(fanMsg);
+            }
+        };
         if (leadAimFrozen && effectivelyRound) {
             // COMMON SEAM: reuse the window's frozen aim (see the declaration) so every
             // conductor's frame rotates identically and the fan's joint reservation survives.
             freeArc = frozenFreeArc;
-            if (freeArc < kTwoPi && fanWidth > freeArc) {
-                const std::string fanMsg =
-                    "ConductorBuilder: the vertical-connection fan (" +
-                    std::to_string(fanWidth * 180.0 / kPi) + " deg) is wider than the core's "
-                    "free opening (" + std::to_string(freeArc * 180.0 / kPi) + " deg) for " +
-                    path.name + " -- the window's connections cannot all clear the core";
-                if (std::getenv("MVB_LEAD_NO_VALIDATE")) {
-                    std::cerr << "[ConductorBuilder] MVB_LEAD_NO_VALIDATE set: " << fanMsg
-                              << " (exporting anyway for inspection)\n";
-                }
-                else {
-                    refuseCollision(fanMsg);
-                }
-            }
+            if (freeArc < kTwoPi && fanWidth > freeArc) fanWiderThanOpening(freeArc);
             if (!std::isnan(frozenExitAz)) seamAngle += frozenExitAz - kPlaneAz;
         }
         else if (effectivelyRound && (!opts.coreObstacles.empty() || !std::isnan(opts.leadExitAzimuth))) {
@@ -21344,22 +21362,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             // The vertical fan swings with the seam as one rigid piece: if it is wider than the
             // core's free opening, some lead necessarily runs into the core no matter where the
             // aim points -- refuse loudly rather than export copper through a core plate.
-            if (freeArc < kTwoPi && fanWidth > freeArc) {
-                const std::string fanMsg =
-                    "ConductorBuilder: the vertical-connection fan (" +
-                    std::to_string(fanWidth * 180.0 / kPi) + " deg) is wider than the core's "
-                    "free opening (" + std::to_string(freeArc * 180.0 / kPi) + " deg) for " +
-                    path.name + " -- the window's connections cannot all clear the core";
-                // Same diagnostic export mode as the collision gate: emit the copper anyway so
-                // the overflow can be SEEN, loudly labelled. Never a silent fallback.
-                if (std::getenv("MVB_LEAD_NO_VALIDATE")) {
-                    std::cerr << "[ConductorBuilder] MVB_LEAD_NO_VALIDATE set: " << fanMsg
-                              << " (exporting anyway for inspection)\n";
-                }
-                else {
-                    refuseCollision(fanMsg);
-                }
-            }
+            if (freeArc < kTwoPi && fanWidth > freeArc) fanWiderThanOpening(freeArc);
             if (!std::isnan(exitAz)) seamAngle += exitAz - kPlaneAz;
             frozenExitAz = exitAz;
             frozenFreeArc = freeArc;
@@ -22610,7 +22613,7 @@ smoothLinksOf(p, pi);
                         if (d < bestD) { bestD = d; best = k; }
                     }
                 }
-                partNames.push_back(p.name + " / " + primLabel[best]);
+                partNames.push_back(p.name + std::string(kPartNameSeparator) + primLabel[best]);
             }
             // UNIQUE names (ABT #685, Alf 2026-08-16). A primitive's label is not unique on its
             // own: a wrap that rides over a return is emitted as arc / riser / arc / riser / arc,

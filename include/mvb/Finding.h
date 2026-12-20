@@ -56,6 +56,7 @@ enum class FindingKind {
     LeadJunctionDoesNotClear,        // a junction reaches other copper round and sharp alike
     CornersKeptWithCollision,        // no corner drawing clears: the first one is kept, with its collision witness
     LeadFanModelClearance,           // the lead fan's own clearance model reports violations on MKF's slots
+    LeadFanWiderThanCoreOpening,     // the vertical fan reads wider than the core's opening, on slots all MKF's lanes
     RealWindingLayoutOutsideWindow,  // MKF's real-winding layout leaves its window: drawn to be seen, refused by the mesh export
 
     // THE DEBUG DRAWING (the collision debug switch). Each of these is a REFUSAL of the product drawing, drawn so that
@@ -71,7 +72,7 @@ enum class FindingKind {
 };
 
 namespace detail {
-inline constexpr std::array<std::pair<FindingKind, std::string_view>, 22> kFindingKindNames{{
+inline constexpr std::array<std::pair<FindingKind, std::string_view>, 23> kFindingKindNames{{
     {FindingKind::SharpCornerBendDoesNotFit, "SharpCornerBendDoesNotFit"},
     {FindingKind::SharpCornerBendBelowWireRadius, "SharpCornerBendBelowWireRadius"},
     {FindingKind::SharpCornerNoBendPlanned, "SharpCornerNoBendPlanned"},
@@ -85,6 +86,7 @@ inline constexpr std::array<std::pair<FindingKind, std::string_view>, 22> kFindi
     {FindingKind::LeadJunctionDoesNotClear, "LeadJunctionDoesNotClear"},
     {FindingKind::CornersKeptWithCollision, "CornersKeptWithCollision"},
     {FindingKind::LeadFanModelClearance, "LeadFanModelClearance"},
+    {FindingKind::LeadFanWiderThanCoreOpening, "LeadFanWiderThanCoreOpening"},
     {FindingKind::RealWindingLayoutOutsideWindow, "RealWindingLayoutOutsideWindow"},
     {FindingKind::DebugCollisionDrawn, "DebugCollisionDrawn"},
     {FindingKind::DebugClearanceNotProven, "DebugClearanceNotProven"},
