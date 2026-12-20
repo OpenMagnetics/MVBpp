@@ -11290,9 +11290,11 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         }
     }
     std::map<std::pair<std::string, std::string>, OpenMagnetics::ConnectionKind> connectionKindOf;
+    std::map<std::pair<std::string, std::string>, const OpenMagnetics::ConnectionRoute*> routeOf;
     for (const auto& route : connectionLayout.routes) {
         if (route.fromTurn.empty() || route.toTurn.empty()) continue;   // a terminal
         connectionKindOf[{route.fromTurn, route.toTurn}] = route.kind;
+        routeOf[{route.fromTurn, route.toTurn}] = &route;
     }
     // ABT #3594 (Alf, 2026-12-13): the turns that start on the row of the link they continue (ConnectionRoute::landingRow).
     // Such a link runs straight out on its row and lays no lane; the turn's own first wrap slopes to its next crossing.
@@ -11365,6 +11367,17 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             return fallback;
         }
         if (landingRowOfTurn.count(toTurn)) return false;   // the link into it stays on its row
+        // ABT #3536 / #2274 ("MKF: level step, no lane"): an edge run over other layers that MKF judges ONE RADIAL STEP
+        // at the crossing (Coil::links_stepping_without_lane) lays no lane, and MKF says so by placing none
+        // (ConnectionRoute::laneAzimuth empty; an outside link, exitSlot, is the other lane-less edge run and is not
+        // this). Nothing climbs or drops at any azimuth and no turn rides over it: it is drawn as a link, not a return
+        // (transformer_RM_LITZ, Secondary turn 1 -> 2: a 2.19 mm step out at one row).
+        if (found->second == OpenMagnetics::ConnectionKind::EDGE_CONTINUATION) {
+            const auto route = routeOf.find({fromTurn, toTurn});
+            if (route != routeOf.end() && !route->second->laneAzimuth && !route->second->exitSlot &&
+                !route->second->toroidal)
+                return false;
+        }
         return found->second == OpenMagnetics::ConnectionKind::Z_DRAGBACK ||
                found->second == OpenMagnetics::ConnectionKind::EDGE_CONTINUATION;
     };

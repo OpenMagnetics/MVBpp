@@ -444,6 +444,25 @@ TEST_CASE("Real winding: MKF's lanes through a pot core's slot are drawn, not re
     CHECK(log.count(mvb::FindingKind::LeadFanWiderThanCoreOpening) > 0);
 }
 
+// AN EDGE RUN MKF LAYS NO LANE FOR IS A LINK, NOT A RETURN (ABT #3536). The adviser sweep's RM 12 transformer, litz: MKF
+// takes the Secondary from turn 1 to turn 2 in ONE RADIAL STEP at one row (8.72 -> 10.92 mm on the connection face), an
+// edge run it deliberately lays no lane for (Coil::links_stepping_without_lane: ConnectionRoute::laneAzimuth empty). MVB++
+// read every edge run as a return that lays a lane and refused the design for lack of one. Drawn as a layer link, the
+// design draws with its enamel gate certified. The fixture is the adviser's design, unchanged (approved as a fixture by
+// Alf, 2026-12-20).
+TEST_CASE("Real winding: an edge run MKF lays no lane for is drawn as a link (RM 12, litz)",
+          "[realwinding][onestep][abt3536]") {
+    auto magneticJson = loadFixture("sweep_transformer_rm12_litz_one_radial_step.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+}
+
 // ABT #2645. The solids the mesh export builds: one welded body per conductor, the wire a 12-sided section. On 06_llc,
 // once a return's landing wrap starts on its helix (the fix above), the weld of Primary parallel 1 fused a wrap's bend
 // off its layer with its return's first bend -- two revolves of a 12-gon, 24 cones, radius 0.27 mm -- in metres, and
