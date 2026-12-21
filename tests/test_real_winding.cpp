@@ -442,6 +442,10 @@ TEST_CASE("Real winding: MKF's lanes through a pot core's slot are drawn, not re
     REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
     CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
     CHECK(log.count(mvb::FindingKind::LeadFanWiderThanCoreOpening) > 0);
+    // The Secondary's exit lead turns 0.217 deg at its corner 1: a bend of MKF's 0.606 mm on the 0.588 mm copper would
+    // have a 66 nm inner side, below what the weld can tell apart, and drawn round it left the conductor two bodies in
+    // the FEM build. It is drawn sharp (1 nm off the bend) with the finding every other bend under that floor has.
+    CHECK(log.count(mvb::FindingKind::SharpCornerBendNotBuildable) > 0);
 }
 
 // AN EDGE RUN MKF LAYS NO LANE FOR IS A LINK, NOT A RETURN (ABT #3536). The adviser sweep's RM 12 transformer, litz: MKF

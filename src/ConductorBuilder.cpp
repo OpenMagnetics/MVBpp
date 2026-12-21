@@ -7252,6 +7252,29 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
         // A kink whose fillet would leave the straight by less than OCCT's confusion tolerance has no arc
         // OCCT can build or sweep (a few tens of nanometres on a compressed litz dragback): no corner.
         if (bTarget * t < Precision::Confusion()) continue;
+        // The floor every other bend has (filletLeadJunctions, ABT #2527; row kinks, ABT #2910): a bend whose inner side
+        // is shorter than the distance at which OCCT's boolean engine takes two vertices for one (each vertex's tolerance
+        // and the engine's fuzzy value, Precision::Confusion() apiece) is a self-interfering solid the weld cannot hold.
+        // transformer_P_LITZ's Secondary parallel 0 'exit lead corner 1' turns 0.219 deg at MKF's 0.6058 mm on a
+        // 0.5883 mm copper radius: a 2.3 um piece whose inner edges are 0.13 um, BOPAlgo_ArgumentAnalyzer SelfIntersect,
+        // and the conductor left two bodies. Such a kink is drawn sharp ONLY where the sharp corner is the bend to within
+        // OCCT's confusion tolerance (its apex stands off the bend's arc by less than Precision::Confusion()): there the
+        // mitre IS the bend as the kernel sees it (P_LITZ: 1.1 nm), so no copper moves. A full bend whose radius only
+        // grazes the wire's (flyback_transformer_complete's 90 deg dragback corners: a 34 nm inner side, the apex 0.23 mm
+        // off the arc) is a different solid, which OCCT builds and welds; it keeps its round. A bend at the wire's own
+        // radius has no inner side (an apex) and is not this case; a display drawing is not welded.
+        const double innerSide = (bTarget - wireRadius) * std::acos(cosT);
+        const double apexOffArc = bTarget * (1.0 / std::cos(0.5 * std::acos(cosT)) - 1.0);
+        if (!tlsDisplayOnly && innerSide > 0.0 && innerSide < 3.0 * Precision::Confusion() &&
+            apexOffArc < Precision::Confusion()) {
+            finding(FindingKind::SharpCornerBendNotBuildable, owner.empty() ? labelPrefix : owner)
+                << "corner " << i << " of '" << labelPrefix << "' (at " << p[i].X() << ", " << p[i].Y() << ", " << p[i].Z()
+                << " m) turns " << std::acos(cosT) * 180.0 / kPi << " deg: its bend of " << bTarget
+                << " m would have an inner side of " << innerSide << " m, below what the weld can tell apart ("
+                << 3.0 * Precision::Confusion() << " m), and its sharp corner stands " << apexOffArc
+                << " m off the bend, within the kernel's tolerance; it is drawn sharp (bisection mitre)\n";
+            continue;
+        }
         halfTan[i] = t;
     }
     // ABT #2274 (Alf, 2026-11-13: "use round corners everywhere!"; agent 44): THE ALLOTTED-SPACE RULE, no leg
