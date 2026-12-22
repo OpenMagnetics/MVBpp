@@ -2328,9 +2328,6 @@
      "numberParallels": 8,
      "numberTurns": 2,
      "wire": {
-      "conductingHeight": {
-       "maximum": 0.025934999999999996
-      },
       "conductingWidth": {
        "nominal": 0.0002
       },
