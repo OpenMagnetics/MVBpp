@@ -394,6 +394,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             std::fprintf(stderr, "[mesh] rotated geometry so %s cross-section lands in XY\n", secpl.c_str());
         }
     }
+    bool planar_half = false;   // the planar section was cut at x = 0 and only its +X half is meshed
     if (opt.planar) {
         // Planar (E-type) model: section at the mid-depth XY plane, solved as 2D Cartesian
         // with the core depth out-of-plane. HALF-SYMMETRY: if the solids are mirror-
@@ -414,6 +415,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
                 if (pl == mvb::SymmetryPlane::YZ) { half = true; break; }
         }
         if (half) {
+            planar_half = true;
             step("half-symmetry: cut YZ (+X half)");
             named = mvb::cut_to_region(named, {{mvb::SymmetryPlane::YZ, mvb::SymmetryHalf::Positive}},
                                        mvb::aggregate_bbox(named));
@@ -616,7 +618,10 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         xmin=std::min(xmin,a); ymin=std::min(ymin,b); xmax=std::max(xmax,d); ymax=std::max(ymax,e);} }
     const double cx=0.5*(xmin+xmax), cy=0.5*(ymin+ymax);
     const double hx=0.5*(xmax-xmin)*opt.air_margin, hy=0.5*(ymax-ymin)*opt.air_margin;
-    const double x_lo = opt.axisymmetric ? std::max(0.0, cx-hx) : (cx-hx);
+    // A half section's air starts AT the symmetry plane. Air beyond it would be a region the real part does not have: the
+    // plane has no curve inside a centre-leg gap, A = 0 is not imposed there, and the gap flux closes through that air
+    // (L +8 % and core loss +23 % on an E138 inductor, ABT #3918).
+    const double x_lo = opt.axisymmetric ? std::max(0.0, cx-hx) : planar_half ? 0.0 : (cx-hx);
     const int air_tag = gmsh::model::occ::addRectangle(x_lo, cy-hy, 0, (cx+hx)-x_lo, 2*hy);
     gmsh::model::occ::synchronize();
 
