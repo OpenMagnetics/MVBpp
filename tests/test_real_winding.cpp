@@ -467,6 +467,24 @@ TEST_CASE("Real winding: an edge run MKF lays no lane for is drawn as a link (RM
     CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
 }
 
+// ABT #3735. A flat lead of the winding's own wire leaves an RS set's slab opening by its turn's axial height, not by the
+// wire's wide side. An RS 42/29 inductor of 4 turns of edge-wound 7.10 x 1.40 mm wire with a 9.5 mm bottom margin (the
+// adviser sweep's RS rectangular inductor made buildable; approved by Alf 21 Dec 2026, the same file as MKF's [abt3735]):
+// its leads leave on rows 8.11 and 1.39 mm of the 0 to 10.21 mm opening. Before MKF measured the lead by its turn, both
+// leads were refused as standing in the core's wall.
+TEST_CASE("Real winding: an RS set's flat leads leave its opening by their turns' height (RS 42/29, edge-wound)",
+          "[realwinding][rsflat][abt3735]") {
+    auto magneticJson = loadFixture("realwinding_rs4229_rect_edgewound_4t.json");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    mvb::DrawConfig cfg{"step", /*includeBobbin=*/true, /*scale=*/1.0, /*symmetryPlanes=*/0};   // the CLI's own path
+    cfg.useRealWindingGeometry = true;
+    cfg.paintCoating = false;   // copper: the drawing the gate judges
+    mvb::FindingLog log;
+    REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
+    CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
+}
+
 // ABT #2645. The solids the mesh export builds: one welded body per conductor, the wire a 12-sided section. On 06_llc,
 // once a return's landing wrap starts on its helix (the fix above), the weld of Primary parallel 1 fused a wrap's bend
 // off its layer with its return's first bend -- two revolves of a 12-gon, 24 cones, radius 0.27 mm -- in metres, and
