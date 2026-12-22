@@ -240,7 +240,7 @@ TEST_CASE("No shape builder reads an absent dimension as zero", "[shapes][abt114
         {"epc", {"A", "B", "C", "D", "E", "F", "F2"}},
         {"lp", {"A", "B", "C", "D", "E", "F"}},
         {"p", {"A", "B", "D", "E", "F"}},
-        {"pm", {"A", "B", "C", "D", "E", "F", "alpha"}},
+        {"pm", {"A", "B", "D", "E", "F", "G", "alpha"}},
         {"pq", {"A", "B", "C", "D", "E", "F", "G"}},
         {"pqi", {"A", "B", "C", "D", "E", "F", "G"}},
         {"rm", {"A", "B", "C", "D", "E", "F", "G", "J"}},
@@ -606,13 +606,15 @@ TEST_CASE("A pot core without a notch distance keeps its back plate whole", "[sh
 }
 
 // ABT #2702. An assembled core built its pieces with an empty subtype, so a PM piece of subtype 1 (PM 50/39) got
-// subtype 2's openings: the assembly's half was not the piece the record describes.
+// subtype 2's openings: the assembly's half was not the piece the record describes. Since ABT #3617 (Alf, 2026-12-22)
+// both PM subtypes cut the same openings, so the two pieces no longer differ; what is guarded is that the subtype the
+// assembly hands the piece builder is the record's own (shapes::pieceSubtypeOf, which every record path uses), and
+// that the assembled half is the piece built from the record.
 TEST_CASE("A PM core of subtype 1 is assembled from subtype 1 pieces", "[shapes][abt2702]") {
     const MAS::CoreShape shape = shape_of(catalogue_shape("PM 50/39"));
     REQUIRE(shape.get_family_subtype().value_or("") == "1");
+    CHECK(mvb::shapes::pieceSubtypeOf(shape) == "1");
     const double asRecord = volume_of(mvb::shapes::createShapeBuilder(shape.get_family(), "1")->buildPiece(shape));
-    const double asSubtype2 = volume_of(mvb::shapes::createShapeBuilder(shape.get_family(), "2")->buildPiece(shape));
-    REQUIRE(std::abs(asRecord - asSubtype2) > 1e-3 * asRecord);   // the two subtypes are different pieces
 
     MAS::CoreGeometricalDescriptionElement half;
     half.set_type(MAS::CoreGeometricalDescriptionElementType::HALF_SET);
@@ -626,4 +628,42 @@ TEST_CASE("A PM core of subtype 1 is assembled from subtype 1 pieces", "[shapes]
     const auto pieces = builder.buildCoreNamed(core);
     REQUIRE(pieces.size() == 1);
     CHECK(volume_of(pieces[0].shape) == Catch::Approx(asRecord).epsilon(1e-9));
+}
+
+// ABT #3617 (Alf, 2026-12-22, "alpha + G"). A PM core's wire openings are wedges of angle alpha whose straight width at
+// the outer wall's inner diameter E is G (Ferroxcube's D2: PM 50/39 23.4 mm min, PM 87/70 41.0 +- 1.5 mm; MKF's leg area
+// uses the same chord). They were drawn from C/2 (subtype 2: from the post's edge to a 1.5 A/2 cutting tool) and missed
+// it: 19.7 mm on PM 50/39, 43.6 mm on PM 87/70. Walked around the wall at mid-height, just outside the bore and a quarter
+// of the wall further out, the piece is open over two arcs exactly as wide as the chord G and the angle alpha make them.
+TEST_CASE("A PM core's wire openings are G wide at the bore, at the angle alpha", "[shapes][abt3617]") {
+    for (const std::string name : {"PM 50/39", "PM 87/70"}) {
+        DYNAMIC_SECTION(name) {
+            const json record = catalogue_shape(name);
+            const auto dims = dimensions_of(record);
+            const double a = dims.at("A") / 2, b = dims.at("B"), e = dims.at("E") / 2, g = dims.at("G") / 2;
+            const double tanHalf = std::tan(dims.at("alpha") / 2 * std::numbers::pi / 180);
+            const double yApex = std::sqrt(e * e - g * g) - g / tanHalf;
+            const TopoDS_Shape piece = piece_of(record);
+            for (const double r : {e + 1e-3 * (a - e), e + 0.25 * (a - e)}) {
+                // The edge x = (y - yApex) tan(alpha/2) meets the circle of radius r at phi off the wedge's axis:
+                // r sin(phi) = (r cos(phi) - yApex) tan(alpha/2).
+                double lo = 0, hi = std::numbers::pi / 2;
+                for (int i = 0; i < 200; ++i) {
+                    const double phi = (lo + hi) / 2;
+                    (r * std::sin(phi) < (r * std::cos(phi) - yApex) * tanHalf ? lo : hi) = phi;
+                }
+                if (r < e + 0.1 * (a - e)) {
+                    CHECK(r * std::sin(lo) == Catch::Approx(g * r / e).epsilon(1e-3));   // the chord G at the bore
+                }
+                // The piece's plan is (x, z) about its axis y (as the pot core tests above read it); count where it is open.
+                const int samples = 1440;
+                int open = 0;
+                for (int k = 0; k < samples; ++k) {
+                    const double t = 2 * std::numbers::pi * k / samples;
+                    open += is_core(piece, r * std::cos(t), -b / 2, r * std::sin(t)) ? 0 : 1;
+                }
+                CHECK(open == Catch::Approx(samples * 2 * (2 * lo) / (2 * std::numbers::pi)).margin(4));
+            }
+        }
+    }
 }

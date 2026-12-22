@@ -26,6 +26,10 @@
 namespace mvb {
 namespace shapes {
 
+std::string pieceSubtypeOf(const MAS::CoreShape& shape) {
+    return shape.get_family_subtype().value_or("");
+}
+
 std::unique_ptr<ShapeBuilder> createShapeBuilder(MAS::CoreShapeFamily family,
                                                   const std::string& subtype,
                                                   int corePolygonSegments) {
@@ -75,7 +79,7 @@ std::unique_ptr<ShapeBuilder> createShapeBuilder(MAS::CoreShapeFamily family,
         case MAS::CoreShapeFamily::P:
             builder = std::make_unique<ShapeP>(subtype); break;
         case MAS::CoreShapeFamily::PM:
-            builder = std::make_unique<ShapePm>(subtype); break;
+            builder = std::make_unique<ShapePm>(); break;
         case MAS::CoreShapeFamily::EPC:  // an E-like core with a stadium pole, not an EP pot (ABT #2586)
             builder = std::make_unique<ShapeEpc>(); break;
         case MAS::CoreShapeFamily::EP:

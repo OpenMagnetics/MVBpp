@@ -92,6 +92,10 @@ std::unique_ptr<ShapeBuilder> createShapeBuilder(MAS::CoreShapeFamily family,
                                                    const std::string& subtype = "",
                                                    int corePolygonSegments = DEFAULT_CORE_POLYGON_SEGMENTS);
 
+// The subtype a core shape's record gives the builder of its pieces (ABT #2700, #2702): its familySubtype, "" when the
+// record has none. Every path that builds a piece from a record takes it from here.
+std::string pieceSubtypeOf(const MAS::CoreShape& shape);
+
 // Return all shape family strings that have a registered builder.
 std::vector<std::string> getSupportedShapeFamilies();
 

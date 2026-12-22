@@ -446,7 +446,7 @@ std::vector<TopoDS_Shape> buildCoreShapes_impl(const MAS::MagneticCore& core,
         const std::string familyName = nlohmann::json(shapeData->get_family()).get<std::string>();
         // The record's own subtype goes to the builder (ABT #2700, #2702). This call used to pass "", so in every assembled
         // core a PM piece of subtype 1 was cut with subtype 2's openings, and a pot core had no subtype to cut its by.
-        auto builder = shapes::createShapeBuilder(shapeData->get_family(), shapeData->get_family_subtype().value_or(""),
+        auto builder = shapes::createShapeBuilder(shapeData->get_family(), shapes::pieceSubtypeOf(*shapeData),
                                                   corePolygonSegments);
         if (!builder)
             throw std::runtime_error("buildCoreShapes: no 3D geometry builder for core family '" +
@@ -1734,8 +1734,7 @@ NamedShape MagneticBuilder::buildCorePieceNamed(const MAS::CoreShape& shape,
     }
 
     auto family = shape.get_family();
-    std::string subtype = shape.get_family_subtype().value_or("");
-    auto builder = shapes::createShapeBuilder(family, subtype, corePolygonSegments);
+    auto builder = shapes::createShapeBuilder(family, shapes::pieceSubtypeOf(shape), corePolygonSegments);
     if (!builder) {
         throw std::runtime_error(
             "buildCorePieceNamed: no geometry builder for family '"
