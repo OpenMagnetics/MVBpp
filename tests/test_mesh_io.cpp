@@ -38,6 +38,7 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <TopExp_Explorer.hxx>
+#include <chrono>
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -1117,4 +1118,54 @@ TEST_CASE("A turn resting on the bobbin sits in a 1 um seat; a turn near it is n
     BRepExtrema_DistShapeShape gapB(seated, near);
     REQUIRE(gapB.IsDone());
     CHECK(gapB.Value() == Catch::Approx(1e-4 - seat).margin(1e-8));
+}
+
+// A closed-turn ring faceted in lockstep with a 128-sector core has ~6000 vertices. Measured between the SOLIDS,
+// OCCT classified every one of them against the bobbin (active_clamp_forward: 56 rings, over 85 minutes, 2026-12-22);
+// the seat now measures between the two surfaces. The answer must not change: a ring resting on a flange is seated,
+// a ring 0.1 mm above it is not.
+TEST_CASE("A faceted closed-turn ring resting on a bobbin flange is seated; one above it is not", "[mesh-io][contact-seat][closed-ring]") {
+    const double R = 6.0e-3, r = 0.32e-3, seat = 1e-6;
+    const TopoDS_Shape onIt = mvb::build_polygon_ring(R, r, 0.0, 48, 128);
+    const TopoDS_Shape above = mvb::build_polygon_ring(R + 3.0 * r, r, 1e-4, 48, 128);
+    Bnd_Box rb; BRepBndLib::Add(onIt, rb);
+    double x0, y0, z0, x1, y1, z1; rb.Get(x0, y0, z0, x1, y1, z1);
+    // The flange's top face at the ring's lowest point (the box carries ~0.1 um of tolerance, well inside the seat).
+    const double top = y0, half = R + 5.0 * r;
+    const TopoDS_Shape flange = BRepPrimAPI_MakeBox(gp_Pnt(-half, top - 1e-3, -half), gp_Pnt(half, top, half)).Shape();
+    std::vector<mvb::NamedShape> named;
+    named.emplace_back(flange, "Bobbin", mvb::Role::Bobbin);
+    named.emplace_back(onIt, "turn_on", mvb::Role::Turn);
+    named.emplace_back(above, "turn_above", mvb::Role::Turn);
+    const auto t0 = std::chrono::steady_clock::now();
+    const int seated = mvb::mesh::seat_turns_on_bobbin(named, seat);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    WARN("seat_turns_on_bobbin on two 48x128 rings: " << seconds << " s");
+    CHECK(seated == 1);
+}
+
+// The cost itself, on the design that hung: active_clamp_forward's closed-turn build at the mesher's faceting (48-sided
+// wire, 128-sided core and bobbin). Between solids, OCCT classified every vertex of each ring against the faceted bobbin:
+// ~1.5 min a ring, over 85 minutes for the 56 rings (2026-12-22). Two first-layer rings must take seconds.
+TEST_CASE("Seating closed-turn rings on a faceted bobbin takes seconds, not minutes", "[mesh-io][contact-seat][closed-ring]") {
+    std::ifstream f(MAS_COMPLETE_DIR "/active_clamp_forward_transformer_complete.json");
+    REQUIRE(f);
+    const auto mas = nlohmann::json::parse(f);
+    const auto enriched = mvb::magnetic_autocomplete_safe(mas.at("magnetic"));   // per-turn (closed) layout
+    mvb::MagneticBuilder builder;
+    auto all = builder.buildAllNamed(enriched, /*includeBobbin=*/true, /*symmetryPlanes=*/0,
+                                     /*wirePolygonSegments=*/48, /*corePolygonSegments=*/128);
+    std::vector<mvb::NamedShape> named;
+    int turns = 0;
+    for (auto& ns : all) {
+        if (ns.role == mvb::Role::Bobbin || ns.role == mvb::Role::Core) named.push_back(ns);
+        else if (ns.role == mvb::Role::Turn && turns < 2) { named.push_back(ns); ++turns; }
+    }
+    REQUIRE(turns == 2);
+    REQUIRE(std::count_if(named.begin(), named.end(), [](const auto& ns) { return ns.role == mvb::Role::Bobbin; }) > 0);
+    const auto t0 = std::chrono::steady_clock::now();
+    const int seated = mvb::mesh::seat_turns_on_bobbin(named, 1e-6);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    WARN("seat_turns_on_bobbin, 2 rings on the ACF bobbin: " << seconds << " s, " << seated << " seated");
+    CHECK(seconds < 30.0);
 }

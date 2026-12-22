@@ -636,7 +636,17 @@ int seat_turns_on_bobbin(std::vector<mvb::NamedShape>& named, double seat) {
             auto consider = [&](std::size_t k, bool isSeat) {
                 Bnd_Box tb = boxOf(named[k].shape);
                 if (tb.IsOut(sb)) return;
-                BRepExtrema_DistShapeShape d(solid, named[k].shape);
+                // Boundary to boundary: on SOLIDS, OCCT's SolidTreatment classifies every vertex of each shape against the
+                // other solid, O(vertices x faces). A closed-turn ring faceted in lockstep with a 128-sector core has ~6000
+                // vertices; active_clamp_forward's 56 rings sat in it for over 85 minutes (2026-12-22). The question here is
+                // whether a turn's surface comes within `seat` of the bobbin's surface, and a turn is never inside the bobbin,
+                // so the two face sets give the same answer.
+                auto facesOf = [](const TopoDS_Shape& sh) {
+                    TopoDS_Compound c; BRep_Builder fb; fb.MakeCompound(c);
+                    for (TopExp_Explorer fx(sh, TopAbs_FACE); fx.More(); fx.Next()) fb.Add(c, fx.Current());
+                    return c;
+                };
+                BRepExtrema_DistShapeShape d(facesOf(solid), facesOf(named[k].shape));
                 if (!d.IsDone())
                     throw std::runtime_error("mesh3d contact strip: no distance between '" + named[bi].name + "' and '" +
                                              named[k].name + "'");

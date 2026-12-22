@@ -1105,8 +1105,18 @@ TopoDS_Shape buildWoundLegBobbins(const CoilT& coil, const MAS::MagneticCore& co
 // inside outer); the downstream mesher fragments them into a copper volume + the enamel annulus, so
 // a thermal FEA gets the real low-k wire coating between turns. Reuses buildTurn(), so it works for
 // every column shape (round/rect/oblong/toroidal) and wire type (round/rect/litz) unchanged.
+// Azimuthal sectors of a faceted per-turn ring (closed turns). A ring is a planar loft INSCRIBED in its circle, so mid-sector
+// its inner face sits turn_radius * (1 - cos(pi / N)) nearer the axis: with the fixed 12 sectors that is 46 um on a 1.36 mm
+// ring, which put every first-layer ring of smd_drum_5848 ~12 um INTO its 1.200 mm column (the mesher refused it: "a segment
+// and a facet intersect", 2026-12-21). The wire and the core facet in LOCKSTEP (the same rule as --segments): a faceted build
+// gives the ring at least the core's sector count, so ring and column bulge by the same angle and keep MKF's clearance.
+static int ringRevolutionSegments(int wirePolygonSegments, int corePolygonSegments) {
+    if (wirePolygonSegments <= 0 || corePolygonSegments <= 0) return DEFAULT_WIRE_REVOLUTION_SEGMENTS;
+    return std::max(DEFAULT_WIRE_REVOLUTION_SEGMENTS, corePolygonSegments);
+}
+
 template<typename CoilT, typename WireT>
-std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticCore& core, std::vector<std::string>* outNames, int wirePolygonSegments = DEFAULT_WIRE_POLYGON_SEGMENTS, bool paintCoating = true, bool emitCoatingShells = false) {
+std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticCore& core, std::vector<std::string>* outNames, int wirePolygonSegments = DEFAULT_WIRE_POLYGON_SEGMENTS, bool paintCoating = true, bool emitCoatingShells = false, int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS) {
     std::vector<TopoDS_Shape> result;
     auto turnsOpt = coil.get_turns_description();
     if (!turnsOpt || turnsOpt->empty()) return result;
@@ -1143,7 +1153,7 @@ std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticC
         const auto woundColumn = woundColumns.resolve(turn.get_section(), turn.get_winding(), baseName);
         auto emit = [&](bool coat, const std::string& suffix) {
             TopoDS_Shape t = TurnBuilder::buildTurn(turn, wire, bobbinPd, toroidal, wirePolygonSegments,
-                                                    DEFAULT_WIRE_REVOLUTION_SEGMENTS, coat, woundColumn);
+                                                    wireRevolutionSegments, coat, woundColumn);
             if (!t.IsNull()) {
                 result.push_back(t);
                 if (outNames) outNames->push_back(baseName + suffix);
@@ -1367,7 +1377,8 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const MAS::Magnetic& magn
 
         std::vector<std::string> turnNames;
         auto turnShapes = buildTurnsImpl<MAS::Coil, MAS::Wire>(
-            coil, core, &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells);
+            coil, core, &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells,
+            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments));
 
         if (includeBobbin) {
             auto bobbin = buildBobbinNamed(coil, core, corePolygonSegments);
@@ -1522,7 +1533,8 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const OpenMagnetics::Magn
         }
     } else {
         turnShapes = buildTurnsImpl<OpenMagnetics::Coil, OpenMagnetics::Wire>(
-            magnetic.get_coil(), magnetic.get_core(), &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells);
+            magnetic.get_coil(), magnetic.get_core(), &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells,
+            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments));
         // Per-turn loops carry no role of their own; the " coating" suffix is the one distinction.
         for (std::size_t i = 0; i < turnShapes.size(); ++i)
             turnRoles.push_back(turn_role_for(i < turnNames.size() ? turnNames[i] : std::string()));
