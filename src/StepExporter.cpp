@@ -1,5 +1,6 @@
 #include "mvb/StepExporter.h"
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -10,6 +11,7 @@
 #include <BRepCheck_Result.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_Modification.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <algorithm>
 #include <vector>
@@ -295,6 +297,79 @@ TopoDS_Shape nurbsConvertOneSolid(const TopoDS_Shape& solid, const std::string& 
     say(threw.empty() ? "cones revolved through their own apex, and faces whose converted wire no longer reads valid"
                       : "cones revolved through their own apex; the whole solid's conversion threw");
     return retried;
+}
+
+// AN EDGE THAT IS A POINT TO THE MODEL IS WRITTEN AS ONE (ABT #3786). A faceted bend whose radius is the wire's to
+// within the model's resolution leaves a hole of tens of nanometres round its axis, and the polygon corner beside the
+// axis runs round that hole in an arc shorter than the vertex tolerance: the weld takes the arc's two ends for one
+// vertex and the solid stays valid, because the whole arc lies inside that vertex's tolerance. A STEP edge has no
+// tolerance and no parameter range, only its curve and its two vertices, and an arc whose two vertices are one is read
+// as the FULL circle. flyback_transformer_complete's Primary (an 84 nm arc of a 55 nm radius between two cones) came
+// back with that edge open, so as a loose shell and not a solid, and gmsh, which imports solids, meshed the design
+// without its Primary. Such an edge is replaced on each of its faces by what it is there: a degenerated edge at the
+// vertex, which STEP leaves out and a reader puts back at a surface's singularity. No point of the model moves.
+// Only an edge that would be misread is touched: both ends one vertex, a curve that does not close, and no point of
+// it outside the vertex's tolerance (a point of the curve is within half its length of one of its ends).
+TopoDS_Shape pointEdgesDegenerated(const TopoDS_Shape& shapeMm, const std::string& name) {
+    TopTools_IndexedMapOfShape edges, faces;
+    TopExp::MapShapes(shapeMm, TopAbs_EDGE, edges);
+    TopTools_MapOfShape points;   // the edges without their placement: a shape's faces are rebuilt in their own frame
+    double longest = 0.0;
+    for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge edge = TopoDS::Edge(edges(i));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        TopoDS_Vertex first, last;
+        TopExp::Vertices(edge, first, last);
+        if (first.IsNull() || !first.IsSame(last)) continue;
+        const BRepAdaptor_Curve curve(edge);
+        const gp_Pnt a = curve.Value(curve.FirstParameter()), b = curve.Value(curve.LastParameter());
+        if (a.Distance(b) <= Precision::Confusion()) continue;   // a closed curve: read back as it is
+        const gp_Pnt v = BRep_Tool::Pnt(first);
+        GProp_GProps length;
+        BRepGProp::LinearProperties(edge, length);
+        if (std::max(v.Distance(a), v.Distance(b)) + 0.5 * length.Mass() > BRep_Tool::Tolerance(first)) continue;
+        points.Add(edge.Located(TopLoc_Location()));
+        longest = std::max(longest, length.Mass());
+    }
+    if (points.IsEmpty()) return shapeMm;
+
+    BRep_Builder builder;
+    Handle(BRepTools_ReShape) solids = new BRepTools_ReShape;
+    TopExp::MapShapes(shapeMm, TopAbs_FACE, faces);
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+        const TopoDS_Face face = TopoDS::Face(faces(i).Located(TopLoc_Location()).Oriented(TopAbs_FORWARD));
+        Handle(BRepTools_ReShape) onFace;   // its own: the same edge is another degenerated edge on each face
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+            const TopoDS_Edge edge = TopoDS::Edge(ex.Current().Oriented(TopAbs_FORWARD));
+            if (!points.Contains(edge.Located(TopLoc_Location()))) continue;
+            double from, to;
+            const Handle(Geom2d_Curve) onSurface = BRep_Tool::CurveOnSurface(edge, face, from, to);
+            if (onSurface.IsNull())
+                throw std::runtime_error("exportSTEP: an edge of '" + name + "' that lies inside its vertex's tolerance has no curve on its face");
+            TopLoc_Location place;
+            const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, place);
+            TopoDS_Vertex vertex, same;
+            TopExp::Vertices(edge, vertex, same);
+            TopoDS_Edge point;
+            builder.MakeEdge(point);
+            point.Location(edge.Location());
+            builder.UpdateEdge(point, onSurface, surface, place, BRep_Tool::Tolerance(vertex));
+            builder.Add(point, vertex.Oriented(TopAbs_FORWARD));
+            builder.Add(point, vertex.Oriented(TopAbs_REVERSED));
+            builder.Range(point, from, to);
+            builder.Degenerated(point, Standard_True);
+            if (onFace.IsNull()) onFace = new BRepTools_ReShape;
+            onFace->Replace(edge, point);
+        }
+        if (!onFace.IsNull()) solids->Replace(face, onFace->Apply(face));
+    }
+    const TopoDS_Shape out = solids->Apply(shapeMm);
+    if (out.IsNull() || (BRepCheck_Analyzer(shapeMm).IsValid() && !BRepCheck_Analyzer(out).IsValid()))
+        throw std::runtime_error("exportSTEP: writing " + std::to_string(points.Extent()) + " edge(s) of '" + name +
+                                 "' that lie inside their vertex's tolerance as points gave an invalid shape");
+    std::cerr << "[step] '" << name << "': " << points.Extent() << " edge(s), the longest " << longest
+              << " mm, lie inside their one vertex's tolerance and are written as that point\n";
+    return out;
 }
 }   // namespace
 
@@ -694,6 +769,7 @@ bool exportSTEP(const std::vector<NamedShape>& shapes,
         }
         TopoDS_Shape shapeMm =
             BRepBuilderAPI_Transform(ns.shape, metresToMillimetres).Shape();
+        shapeMm = pointEdgesDegenerated(shapeMm, ns.name);
         // Deliberately NOT applied to the drawing product: exact analytic surfaces are smaller
         // and render better, and a viewer never meets gmsh. MVB_NO_NURBS=1 disables it for
         // comparison.

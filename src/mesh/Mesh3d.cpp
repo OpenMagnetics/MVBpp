@@ -1739,11 +1739,17 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // NOT exported — they are already faces of the winding SOLID; a standalone duplicate would confuse
     // the import/fragment. We tag them post-mesh from the collected centres (termFaces) instead.
     const std::string step_path = opt.out_msh + ".step";
+    std::vector<std::pair<std::string, size_t>> solidsWritten;   // named shape -> its solids, held against the import below
     {
         std::vector<mvb::NamedShape> forStep;
         forStep.reserve(named.size());
         for (const auto& ns : named)
             if (ns.name.find(" terminal ") == std::string::npos) forStep.push_back(ns);
+        for (const auto& ns : forStep) {
+            size_t solids = 0;
+            for (TopExp_Explorer ex(ns.shape, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+            solidsWritten.push_back({ns.name, solids});
+        }
         std::ostringstream sink;
         std::streambuf* old = std::cout.rdbuf(sink.rdbuf());
         // The FEM product's periodic-face -> B-spline pass runs inside the exporter, on the mm
@@ -1872,6 +1878,32 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     }
     if (imps.empty()) { if (own_init) gmsh::finalize(); throw std::runtime_error("mesh3d_from_mas: no volumes classified"); }
     std::fprintf(stderr, "[mesh3d] imported %zu solids\n", imps.size());
+    // EVERY SOLID WRITTEN COMES BACK, or there is no mesh (ABT #3786). A solid whose shell reads back open is a loose
+    // shell to OCCT, and gmsh imports solids only: flyback_transformer_complete's Primary was dropped that way, its
+    // ports were re-centred onto the Secondary's copper, and the mesh was returned as good with no Primary in it.
+    {
+        size_t written = 0;
+        for (const auto& [name, solids] : solidsWritten) written += solids;
+        if (imps.size() != written) {
+            std::ostringstream m;
+            m << "mesh3d_from_mas: " << written << " solids were written to the mesher's STEP and " << imps.size()
+              << " came back from it; the mesh would not be of this part. Conductors that did not come back:";
+            bool anyNamed = false;
+            for (const auto& [name, solids] : solidsWritten) {
+                std::string winding;
+                int index = 0;
+                const std::string role = classify(name, winding, index, nctx3d);
+                if (role != "winding" && role != "turn") continue;
+                const std::string product = "Shapes/" + mvb::conductorOfPartName(name);
+                if (std::any_of(imps.begin(), imps.end(), [&](const Imp& im) { return im.label == product; })) continue;
+                m << (anyNamed ? ", '" : " '") << name << "'";
+                anyNamed = true;
+            }
+            if (!anyNamed) m << " none by name";
+            if (own_init) gmsh::finalize();
+            throw std::runtime_error(m.str());
+        }
+    }
 
     // Union OVERLAPPING same-region solids. A winding's parallel strands (allowed to overlap now that
     // same-net envelope overlaps are permitted, ConductorBuilder) arrive as separate solids whose
@@ -2557,6 +2589,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         // "mesh-degenerate turn" hours later with no hint of the cause (buck_inductor_complete:
         // 2 of 3 strands, ABT #1155). Report every cap that found no face of its own.
         std::map<int,int> faceOwner;   // meshed face -> how many caps call it their nearest
+        std::string portFault;   // the first port that is not one: refused below, once every port has been reported
         for (const auto& tf : termFaces) {
             double best = 1e30; int bf = -1;
             for (auto& dt : f2) {
@@ -2569,12 +2602,16 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                          "%.4g mm%s\n", tf.idx, tf.cx*1e3, tf.cy*1e3, tf.cz*1e3, bf, best*1e3,
                          best >= ttol ? "  *** BEYOND TOL, no terminal for this parallel ***" : "");
             if (best < ttol) faceOwner[bf]++;
+            else if (portFault.empty()) portFault = "'" + tf.name + "' has no meshed port face";
         }
         for (const auto& [fid, n] : faceOwner)
             if (n > 1)
                 std::fprintf(stderr, "[mesh3d] WARN meshed face %d is the nearest face for %d caps -- "
                              "those parallels collapse onto ONE terminal, so all but one are left "
                              "with no conducting path (Gd = 0)\n", fid, n);
+        for (const auto& [fid, n] : faceOwner)
+            if (n > 1 && portFault.empty())
+                portFault = "meshed face " + std::to_string(fid) + " is the port of " + std::to_string(n) + " conductor ends";
         // A port with NO matched face is fatal for the eddy/full-wave solvers -- say WHERE the
         // cap was expected and how close the nearest meshed face came, or the failure surfaces
         // hours later as an inscrutable femready NOT_READY.
@@ -2599,7 +2636,13 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                              "(%.4f, %.4f, %.4f) mm, nearest meshed face %.4g mm away "
                              "(tol %.4g mm)\n", tf.idx, tf.cx*1e3, tf.cy*1e3, tf.cz*1e3,
                              best*1e3, ttol*1e3);
+                if (portFault.empty()) portFault = "port term" + std::to_string(tf.idx) + " ('" + tf.name + "') has no meshed face";
             }
+        // A conductor end without a port face of its own carries no current in the solve: not a mesh of this part.
+        if (!portFault.empty()) {
+            if (own_init) gmsh::finalize();
+            throw std::runtime_error("mesh3d_from_mas: " + portFault);
+        }
     }
 
     // ---- ANISOTROPIC winding mesh (OMFEM_ANISO): fine ACROSS each wire, coarse ALONG it.

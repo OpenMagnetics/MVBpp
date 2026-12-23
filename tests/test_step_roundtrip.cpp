@@ -332,6 +332,44 @@ TEST_CASE("STEP round trip keeps every solid valid: isolated buck-boost (faceted
     requireStepRoundTripValid(design, built);
 }
 
+// ABT #3786: the flyback's Primary, welded as the mesher welds it, is one closed solid in memory, and its STEP read back
+// as a loose shell: an 84 nm arc beside the axis of its lead bend has one vertex at both ends (it lies inside that
+// vertex's tolerance), and a STEP reader takes such an arc for the full circle. gmsh imports solids only, so the design
+// was meshed without its Primary. Every conductor solid must come back, in the drawing's file and in the mesher's.
+TEST_CASE("STEP round trip loses no solid: the flyback's welded Primary (faceted)", "[stepvalidity][slow][abt3786]") {
+    ScopedEnv plane("MVB_FAN_TERMINALS_ON_PLANE", "1");
+    ScopedEnv weld("MVB_WELD_ALL", "1");
+    const auto solidsOf = [](const std::vector<mvb::NamedShape>& shapes) {
+        size_t n = 0;
+        for (const auto& ns : shapes)
+            for (TopExp_Explorer e(ns.shape, TopAbs_SOLID); e.More(); e.Next()) ++n;
+        return n;
+    };
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path(ec) / "mvb_stepvalidity";
+    std::filesystem::create_directories(dir, ec);
+    size_t conductors = 0;
+    for (const auto& ns : buildFemProduct("flyback_transformer_complete.json", 12)) {
+        if (ns.role != mvb::Role::Turn || solidsOf({ns}) == 0) continue;
+        ++conductors;
+        const auto [vInM, errIn] = totalVolume({ns});
+        for (const bool forMesher : {false, true}) {
+            INFO("'" << ns.name << "' in " << (forMesher ? "the mesher's file" : "the drawing's file"));
+            mvb::StepExportOptions opts;
+            opts.nurbsPeriodicSolids = opts.keepShapeNesting = forMesher;
+            if (forMesher) opts.planarFacesStayPlanarIn = {ns.name};
+            const std::string path = (dir / (std::string("abt3786_") + (forMesher ? "mesher" : "drawing") + ".step")).string();
+            REQUIRE(mvb::exportSTEP({ns}, path, opts));
+            const auto readBack = mvb::importSTEP(path);
+            REQUIRE(solidsOf(readBack) == solidsOf({ns}));
+            const auto [vOut, errOut] = totalVolume(readBack);
+            // the noise floor of requireStepRoundTripValid, for the same reasons
+            CHECK(std::abs(vOut - vInM * 1e9) <= std::max({errIn * 1e9 + errOut, brepNoise(readBack), 1e-5 * vInM * 1e9}));
+        }
+    }
+    CHECK(conductors >= 2);   // the Primary and the Secondary were there to be judged
+}
+
 // ABT #1403: THE REAL-WINDING FIXTURES whose conductors the rect-column corner question concerns,
 // plus the two-switch forward, built as the FEM product (exact geometry), their COPPER held to
 // requireSoundSolids -- self-intersection is not checked in the draw, so it is checked here.
