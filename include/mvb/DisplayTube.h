@@ -27,6 +27,14 @@ struct TubePiece {
     bool upright = false;
 };
 
+// A path piece at its parameter t in [0, 1]: the point, the unit tangent, and the derivative by t.
+struct PathStation {
+    gp_XYZ point;
+    gp_XYZ tangent;
+    gp_XYZ rate;
+};
+PathStation pathStation(const Primitive& piece, double t);
+
 // The outline of a round wire of `radius` [m]: a regular polygon whose sides span `angularStep` [rad].
 std::vector<gp_XY> roundTubeOutline(double radius, double angularStep);
 // The outline of a `width` x `height` [m] wire with corners of `cornerRadius` [m] (0: sharp), width first: the same

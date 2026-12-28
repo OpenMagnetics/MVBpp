@@ -17,17 +17,11 @@
 #include <string>
 
 namespace mvb {
-namespace {
-
-struct Station {
-    gp_XYZ point;
-    gp_XYZ tangent;   // unit
-};
 
 // The point and the unit tangent of a path piece at its parameter t in [0, 1]. The same closed forms the assembler
 // sweeps and the certifier measures (cert::evalPrim); the spiral's profile comes from its one definition.
-Station stationOf(const Primitive& pr, double t) {
-    Station s;
+PathStation pathStation(const Primitive& pr, double t) {
+    PathStation s;
     gp_XYZ rate;
     switch (pr.kind) {
         case Primitive::SEG: {
@@ -63,14 +57,17 @@ Station stationOf(const Primitive& pr, double t) {
             break;
         }
         default:
-            throw std::runtime_error("displayTube: unsupported path piece kind");
+            throw std::runtime_error("pathStation: unsupported path piece kind");
     }
     const double speed = rate.Modulus();
     if (!(speed > 0.0))
-        throw std::runtime_error("displayTube: the path piece '" + pr.label + "' has no direction at t = " + std::to_string(t));
+        throw std::runtime_error("pathStation: the path piece '" + pr.label + "' has no direction at t = " + std::to_string(t));
+    s.rate = rate;
     s.tangent = rate / speed;
     return s;
 }
+
+namespace {
 
 // How many chords a piece is drawn with: its turning angle over the angular step, as a tessellator would choose.
 int chordsOf(const Primitive& pr, double angularStep) {
@@ -149,7 +146,7 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
 
     // The frame (normal, tangent x normal) is carried along the whole conductor, so that consecutive pieces share
     // their junction ring. An oriented piece sets it at every station; the carried one settles its sign.
-    Station first = stationOf(path.front().prim, 0.0);
+    PathStation first = pathStation(path.front().prim, 0.0);
     gp_XYZ normal = std::abs(first.tangent.Y()) < 0.9 ? gp_XYZ(0, 1, 0) : gp_XYZ(1, 0, 0);
     normal = normal - first.tangent * normal.Dot(first.tangent);
     normal.Normalize();
@@ -159,7 +156,7 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
     // The section's width axis where the piece says how its section lies: tangent x axial, as rectProfileWire has it.
     // Where the path runs along the axial direction itself there is no such axis and the carried frame stands.
     gp_XYZ height;   // the direction the outline's second coordinate runs along at the current station
-    const auto orient = [&](const TubePiece& piece, double t, const Station& s) {
+    const auto orient = [&](const TubePiece& piece, double t, const PathStation& s) {
         height = s.tangent.Crossed(normal);
         if (!piece.oriented) return;
         const gp_XYZ along = piece.axialStart * (1.0 - t) + piece.axialEnd * t;
@@ -174,7 +171,7 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
         // Upright: the height stays on the axial direction itself, on the side the square one points to.
         if (piece.upright) height = along / along.Modulus() * (along.Dot(height) < 0.0 ? -1.0 : 1.0);
     };
-    const auto ringAt = [&](const Station& s) {
+    const auto ringAt = [&](const PathStation& s) {
         std::vector<gp_XYZ> ring(around);
         for (int k = 0; k < around; ++k) ring[k] = s.point + normal * outline[k].X() + height * outline[k].Y();
         return ring;
@@ -191,7 +188,7 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
         rings.reserve(chords + 1);
         for (int c = 0; c <= chords; ++c) {
             const double t = static_cast<double>(c) / chords;
-            const Station s = stationOf(pr, t);
+            const PathStation s = pathStation(pr, t);
             normal = carried(normal, previousTangent, s.tangent);
             normal = normal - s.tangent * normal.Dot(s.tangent);
             normal.Normalize();
@@ -204,8 +201,8 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
         // Where the next piece leaves in another direction, this one ends on the plane that bisects the corner: every
         // generator of the tube is run on to that plane, and the next piece starts from the same points.
         if (i + 1 < path.size()) {
-            const Station end = stationOf(pr, 1.0);
-            const Station next = stationOf(path[i + 1].prim, 0.0);
+            const PathStation end = pathStation(pr, 1.0);
+            const PathStation next = pathStation(path[i + 1].prim, 0.0);
             gp_XYZ bisector = end.tangent + next.tangent;
             const double size = bisector.Modulus();
             if (size < 0.4)
@@ -231,11 +228,11 @@ TopoDS_Shape displayTube(const std::vector<TubePiece>& path, const std::vector<g
                 mesh->SetTriangle(++triangle, Poly_Triangle(at(c, k), at(c + 1, k + 1), at(c + 1, k)));
             }
         if (capStart) {
-            mesh->SetNode(++node, gp_Pnt(stationOf(pr, 0.0).point));
+            mesh->SetNode(++node, gp_Pnt(pathStation(pr, 0.0).point));
             for (int k = 0; k < around; ++k) mesh->SetTriangle(++triangle, Poly_Triangle(node, at(0, k + 1), at(0, k)));
         }
         if (capEnd) {
-            mesh->SetNode(++node, gp_Pnt(stationOf(pr, 1.0).point));
+            mesh->SetNode(++node, gp_Pnt(pathStation(pr, 1.0).point));
             for (int k = 0; k < around; ++k) mesh->SetTriangle(++triangle, Poly_Triangle(node, at(chords, k), at(chords, k + 1)));
         }
         // The chord sag of a tube of this size at this step: what a tessellator would call its deflection.

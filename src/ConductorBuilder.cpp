@@ -2,6 +2,7 @@
 #include "mvb/ConductorBuilder.h"
 #include "mvb/WireAssembler.h"   // ABT #685: the centreline vocabulary + THE assembler
 #include "mvb/DisplayTube.h"
+#include "mvb/SectionClearance.h"
 #include "mvb/PortPlane.h"      // ABT #1400: the port-plane rule shared with OMFEM
 #include <mvb/TerminalFillet.h>
 #include "mvb/TurnBuilder.h"
@@ -927,10 +928,16 @@ struct ConductorPath {
     // radius: on a bare-copper drawing wireRadius is the copper's, and judging the enamel there certified
     // 32 um of copper gap against 34 um of enamel (ABT #2274, 06_llc: Primary p2's entrance bend in p1's dragback).
     double coatedRadius = 0.0;
+    // A flat wire's section over its coating, and the corner radii of the copper's and the coated section (ABT #3794).
+    double coatedWidth = 0.0, coatedHeight = 0.0, condCornerRadius = 0.0, coatedCornerRadius = 0.0;
     // Seam rotation this path was rigidly rotated by about the column axis (windings/parallels are
     // staggered so leads don't collide) — deferred Z end-run planning attaches at this azimuth.
     double seamRot = 0.0;
+    // The column it is wound on (x of its axis), and whether it was built in its mirrored frame (MKF wrapDirection +1).
+    double axisX = 0.0;
+    bool mirrored = false;
     std::vector<Primitive> prims;
+    std::vector<double> turnRows;   // MKF's height of each turn where it crosses the connection plane [m], by turn ordinal
     // Whether this winding may be emitted as ONE swept solid (see emitConductor). True only for
     // ROUND and OBLONG concentric columns, whose centerlines MakePipeShell sweeps with the section
     // centered on the spine, honoring the MKF crossings. Excluded:
@@ -1148,6 +1155,42 @@ void translatePathX(ConductorPath& path, double dx) {
     }
 }
 
+// The mirror x -> -x of a finished path (leg frame): points and an arc's start vector are polar, an arc's rotation axis
+// is a pseudo-vector ((ax, -ay, -az): the same sweep traces the mirrored arc), a blend's tangent is polar, a spiral
+// keeps r and y and maps cx -> -cx, az -> pi - az.
+void mirrorPathX(ConductorPath& path) {
+    auto mirror = [](gp_Pnt& q) { q.SetX(-q.X()); };
+    for (auto& pr : path.prims) {
+        switch (pr.kind) {
+            case Primitive::SEG:
+                mirror(pr.seg.a);
+                mirror(pr.seg.b);
+                break;
+            case Primitive::ARC3:
+                mirror(pr.arc.c);
+                pr.arc.v0.SetX(-pr.arc.v0.X());
+                pr.arc.axis = gp_XYZ(pr.arc.axis.X(), -pr.arc.axis.Y(), -pr.arc.axis.Z());
+                break;
+            case Primitive::BLEND:
+                mirror(pr.blendc.a);
+                mirror(pr.blendc.b);
+                pr.blendc.u.SetX(-pr.blendc.u.X());
+                break;
+            case Primitive::SPIRAL:
+                // P(az) = (cx + r cos az, y, cz - r sin az) (azPointC). Its mirror (-cx - r cos az, y, cz - r sin az) is
+                // the same piece about -cx at azimuth pi - az: r, y and every profile fraction in t are unchanged.
+                pr.spiral.cx = -pr.spiral.cx;
+                pr.spiral.az0 = std::numbers::pi - pr.spiral.az0;
+                pr.spiral.az1 = std::numbers::pi - pr.spiral.az1;
+                break;
+        }
+    }
+    if (path.hasWeldStrip) {
+        mirror(path.weldCornerA);
+        mirror(path.weldCornerB);
+    }
+}
+
 // COPPER AGAINST THE BOBBIN'S FLANGES (boost_inductor_complete, 2026-09-02). Every primitive's
 // coated envelope, wherever it lies within the flanges' radial reach, must stay inside the
 // winding window's axial extent. MKF's stations do (turn 0 sits one coated radius above the
@@ -1221,6 +1264,22 @@ double coatedRadiusOf(const ConductorPath& p) {
 }
 
 EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& paths);
+std::vector<TubePiece> displayPiecesOf(const ConductorPath& path);
+// A path as sectionClearance reads it: its pieces laid as the solids lay them, in its copper or in its coating.
+static SectionWire sectionWireOf(const ConductorPath& p, bool coated) {
+    SectionWire w;
+    w.round = !p.isRectangular;
+    if (w.round) {
+        w.radius = coated ? coatedRadiusOf(p) : p.condRadius;
+        for (const auto& pr : p.prims) w.pieces.push_back({pr});
+        return w;
+    }
+    w.pieces = displayPiecesOf(p);
+    w.width = coated ? p.coatedWidth : p.condWidth;
+    w.height = coated ? p.coatedHeight : p.condHeight;
+    w.cornerRadius = coated ? p.coatedCornerRadius : p.condCornerRadius;
+    return w;
+}
 // The mitred corners behind the corner capsules checkCollisions adds, by capsule (valid during one gate call).
 static thread_local std::map<const Primitive*, cert::MitreCorner> tlsMitreCornerOf;
 // ...and the joint each of them sits at: the index, in its path, of the piece that ENDS at the corner (ABT #2100: a
@@ -1481,6 +1540,60 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
             const auto& A = paths[ci];
             const auto& B = paths[cj];
             const bool rectPair = A.isRectangular || B.isRectangular;
+            // A FLAT WIRE IS JUDGED ON ITS SECTIONS (ABT #3794): the distance between two centrelines says nothing of a
+            // rectangle, whichever way it lies. Its copper and its enamel are each proven clear or shown to overlap
+            // (sectionClearance), against every other wire and against itself. Until 2026-12 the copper was compared as
+            // a box at the nearest pair of samples, within half the reach two edges need to meet, and the enamel not at
+            // all, under the same CERTIFIED line.
+            if (rectPair) {
+                // As for a round wire (ABT #2100): less than half a turn of the tightest bend apart is one stretch of wire.
+                const double alongExempt = kPi * coatedRadiusOf(A);
+                // Work allowed per pair of wires. Every design measured needs under 100 000 comparisons (0.02 s).
+                constexpr size_t kAllowed = 2000000;
+                const auto judge = [&](const SectionWire& a, const SectionWire& b, double contact) {
+                    return ci == cj ? sectionClearanceToItself(a, alongExempt, contact, kAllowed) : sectionClearance(a, b, contact, kAllowed);
+                };
+                // A foil sheet and its own lead wires are soldered together: their enamels do not part them.
+                const bool soldered = ci != cj && A.isFoil && B.isFoil && A.winding == B.winding && A.parallel == B.parallel;
+                for (const bool coated : {false, true}) {
+                    if (coated && soldered) continue;
+                    const SectionWire a = sectionWireOf(A, coated), b = sectionWireOf(B, coated);
+                    SectionClearanceResult found = judge(a, b, cert::kCoordinateGridHalf);
+                    if (found.verdict == SectionClearance::Clear) continue;
+                    const auto where = [&](const SectionClearanceResult& r) {
+                        std::ostringstream o;
+                        o << A.name << " [" << a.pieces[r.pieceA].prim.label << "] and " << B.name << " [" << b.pieces[r.pieceB].prim.label
+                          << "] at (" << r.at.X() * 1e3 << ", " << r.at.Y() * 1e3 << ", " << r.at.Z() * 1e3 << ") mm";
+                        return o.str();
+                    };
+                    if (found.verdict == SectionClearance::Undecided)
+                        throw std::runtime_error("ConductorBuilder: the " + std::string(coated ? "enamel" : "copper") + " between " + where(found) +
+                                                 " could not be proven clear or overlapping in " + std::to_string(kAllowed) + " comparisons");
+                    // How deep: the least contact allowance under which the pair is clear, to 10 nm.
+                    double lo = 0.0, hi = coatedRadiusOf(A) + coatedRadiusOf(B);
+                    while (hi - lo > 10e-9) {
+                        const double contact = 0.5 * (lo + hi);
+                        const SectionClearanceResult r = judge(a, b, contact);
+                        if (r.verdict == SectionClearance::Clear) hi = contact;
+                        else lo = contact;
+                        if (r.verdict == SectionClearance::Overlap) found = r;
+                    }
+                    if (!coated) {
+                        std::ostringstream m;
+                        m << "ConductorBuilder: collision between " << where(found) << ": their copper overlaps by " << hi
+                          << " m. Turn positions are never moved; fix the winding data or the MKF blocking (see MKF ABT #187).";
+                        refuseCollision(m.str());
+                        break;   // enamel round copper that overlaps says nothing more
+                    }
+                    ++coatedIntrusions;
+                    if (-hi < worstCoatedGap) {
+                        worstCoatedGap = -hi;
+                        worstCoatedEnvelope = 0.0;
+                        worstCoatedWhere = where(found) + "; flat wire, judged on its coated sections";
+                    }
+                }
+                continue;
+            }
             // MVB_GATE_CLOSEST: report the tightest inter-conductor pairs REGARDLESS of the
             // threshold. The gate itself only speaks when copper overlap is certain; a graze that
             // an OCCT boolean still measures as common volume sits below that and was invisible.
@@ -1594,7 +1707,7 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
                             samplingSag(A.wireRadius) + samplingSag(B.wireRadius);
                         const bool vouchedBySampling =
                             d - documentedSag >= coatedEnvelope - kCertEpsilon;
-                        if (!vouchedBySampling && !rectPair) {
+                        if (!vouchedBySampling) {
                             // Every kind, BLEND included, has an exact evalPrim and an exact
                             // max |p''| (cert::maxSecondDerivative), so every pair is PROVEN.
                             {
@@ -1720,100 +1833,7 @@ EnamelGateVerdict checkCollisionsOfCapsules(const std::vector<ConductorPath>& pa
                             ba.X()*1e3, ba.Y()*1e3, ba.Z()*1e3, std::hypot(ba.X(), ba.Z())*1e3,
                             bb.X()*1e3, bb.Y()*1e3, bb.Z()*1e3, std::hypot(bb.X(), bb.Z())*1e3);
                     }
-                    // Rectangular wire: the round capsule is wrong -- the section is width(radial) x
-                    // height(axial). Decompose the closest-approach vector into its AXIAL and in-
-                    // plane (radial/tangential) parts and require the section boxes to overlap in
-                    // BOTH. The axial axis is the column Y for concentric windings, or the toroid's
-                    // AZIMUTHAL tangent (the direction adjacent turns are spaced) at the contact.
-                    // (Approximate: the in-plane part lumps radial with tangential; round pairs keep
-                    // the exact capsule test above unchanged.)
-                    // ABT #1907: a ROUND straight against a RECTANGULAR straight on a concentric
-                    // column is measured EXACTLY: the rectangle's straight is a box (along the
-                    // segment, its width across it in the plane normal to the column axis, its
-                    // height along the axis), and the round one overlaps it iff the distance from
-                    // its centreline to that box is below its copper radius. That distance is
-                    // convex along the round centreline, so a golden-section search finds its
-                    // minimum. The lumped test below rounds the box's flat end by its half-width,
-                    // which reads a foil's axial lead lying past the next sheet's leading edge
-                    // (17 um clear) as 55 um inside it.
-                    const bool exactBoxPair =
-                        rectPair && A.isRectangular != B.isRectangular && !A.toroidal && !B.toroidal &&
-                        pa.kind == Primitive::SEG && pb.kind == Primitive::SEG;
-                    bool boxMeasured = false;
-                    if (exactBoxPair) {
-                        const ConductorPath& R = A.isRectangular ? A : B;
-                        const ConductorPath& C = A.isRectangular ? B : A;
-                        const Primitive& pr = A.isRectangular ? pa : pb;
-                        const Primitive& pc = A.isRectangular ? pb : pa;
-                        const gp_XYZ ra = pr.seg.a.XYZ(), rb = pr.seg.b.XYZ();
-                        gp_XYZ u = rb - ra;
-                        const double len = u.Modulus();
-                        const gp_XYZ axialY(0, 1, 0);
-                        gp_XYZ w = u.Crossed(axialY);
-                        if (len > 1e-12 && w.Modulus() > 1e-9 * len) {
-                            u /= len;
-                            w /= w.Modulus();
-                            const gp_XYZ mid = (ra + rb) * 0.5;
-                            const double hu = 0.5 * len, hw = 0.5 * R.condWidth, hy = 0.5 * R.condHeight;
-                            auto distToBox = [&](const gp_XYZ& p) {
-                                const gp_XYZ q = p - mid;
-                                const double su = q.Dot(u), sw = q.Dot(w), sy = q.Dot(axialY);
-                                const double eu = std::max(0.0, std::abs(su) - hu);
-                                const double ew = std::max(0.0, std::abs(sw) - hw);
-                                const double ey = std::max(0.0, std::abs(sy) - hy);
-                                return std::sqrt(eu * eu + ew * ew + ey * ey);
-                            };
-                            const gp_XYZ c0 = pc.seg.a.XYZ(), c1 = pc.seg.b.XYZ();
-                            auto f = [&](double t) { return distToBox(c0 + (c1 - c0) * t); };
-                            double lo = 0.0, hi = 1.0;
-                            const double g = 0.5 * (std::sqrt(5.0) - 1.0);
-                            double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-                            double f1 = f(x1), f2 = f(x2);
-                            for (int it = 0; it < 200 && hi - lo > 1e-15; ++it) {
-                                if (f1 <= f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - g * (hi - lo); f1 = f(x1); }
-                                else          { lo = x1; x1 = x2; f1 = f2; x2 = lo + g * (hi - lo); f2 = f(x2); }
-                            }
-                            const double dBox = std::min({f(0.0), f(1.0), f1, f2});
-                            if (dBox >= C.condRadius - cert::kCoordinateGridHalf) continue;
-                            d = dBox;
-                            boxMeasured = true;
-                        }
-                        // A straight along the column axis has no box frame here: the lumped test.
-                    }
-                    if (boxMeasured) {
-                        // overlap measured exactly above: report it
-                    } else if (rectPair && d < 0.5 * std::hypot(A.condWidth + A.condHeight,
-                                                         B.condWidth + B.condHeight)) {
-                        gp_Pnt ca, cb;
-                        double best = std::numeric_limits<double>::max();
-                        for (const auto& va : polys[ci][i])
-                            for (const auto& vb : polys[cj][j]) {
-                                double dd = va.SquareDistance(vb);
-                                if (dd < best) { best = dd; ca = va; cb = vb; }
-                            }
-                        gp_XYZ sep = cb.XYZ() - ca.XYZ();
-                        gp_XYZ axialDir(0, 1, 0);
-                        if (A.toroidal || B.toroidal) {
-                            gp_XYZ mid = (ca.XYZ() + cb.XYZ()) * 0.5;
-                            gp_XYZ az(-mid.Z(), 0.0, mid.X());  // azimuthal tangent (ring in XZ)
-                            if (az.Modulus() > 1e-9) axialDir = az / az.Modulus();
-                        }
-                        double axialSep = std::abs(sep.Dot(axialDir));
-                        double inPlaneSep =
-                            std::sqrt(std::max(0.0, sep.SquareModulus() - axialSep * axialSep));
-                        double axA = A.isRectangular ? A.condHeight / 2.0 : A.condRadius;
-                        double axB = B.isRectangular ? B.condHeight / 2.0 : B.condRadius;
-                        double ipA = A.isRectangular ? A.condWidth / 2.0 : A.condRadius;
-                        double ipB = B.isRectangular ? B.condWidth / 2.0 : B.condRadius;
-                        const double sagAB =
-                            samplingSag(A.wireRadius) + samplingSag(B.wireRadius);
-                        bool overlap = axialSep < (axA + axB - sagAB) &&
-                                       inPlaneSep < (ipA + ipB - sagAB);
-                        if (!overlap) continue;
-                        d = std::min(axialSep, inPlaneSep);  // report the tighter gap
-                    } else if (rectPair) {
-                        continue;  // beyond the loosest rectangle reach -> no overlap
-                    } else if (d >= minGap) {
+                    if (d >= minGap) {
                         continue;
                     } else if (mitreCornerClears(pa, A.condRadius, pb, B.condRadius, A.condRadius + B.condRadius)) {
                         continue;   // the capsule's overshoot; the mitred corner itself clears the copper
@@ -7420,6 +7440,299 @@ static bool capAlongAnAxis(const gp_XYZ& u) {
     return std::max({std::abs(u.X()), std::abs(u.Y()), std::abs(u.Z())}) > 0.99;
 }
 
+// FLAT TURNS LIE LEVEL WHERE THE LEADS LEAVE (ABT #3794; Alf, 2026-12-23: "Yes, all flat coils"). A flat lead is level and
+// as wide as its wire, so on a round column it covers a stretch of azimuth to either side of the connection plane, and a
+// turn that climbs evenly through that stretch comes down on one half of it: 28 um into the enamel on 03_buck, 70 um on an
+// EQ core. So every flat turn runs level, at the height MKF gives it, across the azimuth the leads and the layer links
+// cover, eases into its climb, and climbs to the next turn's height over the rest of the lap. All the turns of a column
+// take the same shape, so neighbours keep MKF's spacing all the way round. A lead that rises off its turn along the column
+// leaves it level too, one bend before its lane. A column this cannot be done on is left as it was, all of it, and
+// reported: turns of two shapes side by side would not keep their spacing.
+struct FlatRun {                       // a layer's turns, one after another at one radius
+    size_t begin = 0, end = 0;         // indices into prims
+    double radius = 0.0, first = 0.0, last = 0.0;   // azimuth where it starts and ends, running on through its laps
+    int station = 0;                   // the connection-plane crossing nearest its start, counted in laps
+    std::vector<double> rows;          // the height at each crossing
+};
+
+static bool isFlatCoil(const ConductorPath& p) { return p.isRectangular && !p.isFoil && !p.useRectSolids && !p.toroidal && !p.prims.empty(); }
+
+// One column's flat conductors, in the frame they were built in: axis at the origin, leads on the connection plane (-Z).
+static void levelFlatColumn(std::vector<ConductorPath>& paths) {
+    const auto flat = isFlatCoil;
+    const auto isWrap = [](const Primitive& pr) {
+        return pr.kind == Primitive::SPIRAL && !pr.isLead && std::abs(pr.spiral.cx) < 1e-12 && std::abs(pr.spiral.cz) < 1e-12;
+    };
+    const auto isLevelRun = [](const Primitive& pr) { return pr.kind == Primitive::SEG && std::abs(pr.seg.a.Y() - pr.seg.b.Y()) < 1e-12; };
+    std::vector<std::vector<FlatRun>> runs(paths.size());
+    std::string why;
+    std::string whose;
+    const auto cannot = [&](const ConductorPath& p, const std::string& reason) {
+        if (why.empty()) { why = reason; whose = p.name; }
+    };
+    // 1. Each conductor as layers of turns and what joins them.
+    for (size_t pi = 0; pi < paths.size(); ++pi) {
+        const ConductorPath& p = paths[pi];
+        if (!flat(p)) continue;
+        for (size_t i = 0; i < p.prims.size();) {
+            if (!isWrap(p.prims[i])) { ++i; continue; }
+            FlatRun run;
+            run.begin = i;
+            run.radius = p.prims[i].spiral.r0;
+            run.first = run.last = p.prims[i].spiral.az0;
+            std::vector<size_t> ordinals;
+            for (; i < p.prims.size() && isWrap(p.prims[i]); ++i) {
+                const Spiral& s = p.prims[i].spiral;
+                if (s.blend || std::abs(s.r0 - run.radius) > 1e-12 || std::abs(s.r1 - run.radius) > 1e-12 || !(s.az1 > s.az0))
+                    cannot(p, "'" + p.prims[i].label + "' does not stay at one radius");
+                run.last += s.az1 - s.az0;
+                if (ordinals.empty() || ordinals.back() != p.prims[i].turnOrdinal) ordinals.push_back(p.prims[i].turnOrdinal);
+            }
+            run.end = i;
+            run.station = static_cast<int>(std::lround((run.first - kPlaneAz) / kTwoPi));
+            const long laps = std::lround((run.last - kPlaneAz) / kTwoPi) - run.station;
+            if (laps < 1 || ordinals.size() != static_cast<size_t>(laps) || ordinals.back() + 1 >= p.turnRows.size()) {
+                cannot(p, "its turns do not run from one crossing of the connection plane to another");
+                continue;
+            }
+            for (long k = 0; k <= laps; ++k) run.rows.push_back(p.turnRows.at(ordinals.front() + static_cast<size_t>(k)));
+            runs[pi].push_back(run);
+        }
+        if (runs[pi].empty()) cannot(p, "it has no turns about the column");
+    }
+    // 2. What joins them: a level lead or link, whose row is the turn's height there, or a riser off the turn.
+    struct Riser { size_t path = 0; bool exit = false; double azimuth = 0.0; std::array<Primitive, 4> prims; };
+    std::vector<Riser> risers;
+    for (size_t pi = 0; pi < paths.size() && why.empty(); ++pi) {
+        const ConductorPath& p = paths[pi];
+        for (size_t k = 0; flat(p) && k <= runs[pi].size(); ++k) {
+            const size_t b = k == 0 ? 0 : runs[pi][k - 1].end, e = k == runs[pi].size() ? p.prims.size() : runs[pi][k].begin;
+            const bool exit = k == runs[pi].size();
+            if (e - b == 4 && (k == 0 || exit) && p.prims[exit ? b + 1 : b + 2].flatRiser) {
+                Riser riser;
+                riser.path = pi;
+                riser.exit = exit;
+                FlatRun& run = exit ? runs[pi].back() : runs[pi].front();
+                // Path order for an exit: bend off the turn, riser, bend onto the run, run. An entrance runs the other way.
+                const auto piece = [&](size_t n) { return p.prims[exit ? b + n : e - 1 - n]; };
+                Primitive offTurn = piece(0), up = piece(1), ontoRun = piece(2), out = piece(3);
+                const double bend = offTurn.arc.v0.Modulus(), lane = up.seg.a.X();
+                const double side = exit ? 1.0 : -1.0;   // the way the wire leaves, along rising azimuth or against it
+                const double dir = (exit ? up.seg.b.Y() - up.seg.a.Y() : up.seg.a.Y() - up.seg.b.Y()) > 0.0 ? 1.0 : -1.0;
+                const double row = out.seg.a.Y(), tip = exit ? out.seg.b.Z() : out.seg.a.Z(), y = exit ? run.rows.back() : run.rows.front();
+                const double reach = std::hypot(run.radius, bend);
+                if (!(std::abs(lane) < reach)) { cannot(p, "its lane is beyond its turn"); break; }
+                const double az = std::acos(lane / reach) - side * std::atan2(bend, run.radius);
+                const gp_XYZ from = azPointC(0, 0, run.radius, y, az).XYZ(), leave(-side * std::sin(az), 0.0, -side * std::cos(az)), rise(0, dir, 0);
+                const gp_XYZ c1 = from + rise * bend, low = c1 + leave * bend, high(low.X(), row - dir * bend, low.Z());
+                const gp_XYZ c2(low.X(), high.Y(), low.Z() - bend), start(low.X(), row, low.Z() - bend);
+                if (std::abs(low.X() - lane) > 1e-9) throw std::logic_error("ConductorBuilder: the riser of " + p.name + " does not stand on its lane");
+                if (!((high.Y() - low.Y()) * dir > 1e-9) || !(tip < start.Z())) { cannot(p, "its lead has no room to rise off a level turn"); break; }
+                const auto arc = [](Primitive& a, const gp_XYZ& c, const gp_XYZ& begin, const gp_XYZ& along) {
+                    a.arc.c = gp_Pnt(c);
+                    a.arc.v0 = begin - c;
+                    a.arc.axis = a.arc.v0.Crossed(along);
+                    a.arc.axis.Normalize();
+                    a.arc.sweep = 0.5 * kPi;
+                };
+                const gp_Pnt mouth(start.X(), row, tip);
+                if (exit) {
+                    arc(offTurn, c1, from, leave);
+                    up.seg = {gp_Pnt(low), gp_Pnt(high)};
+                    arc(ontoRun, c2, high, rise);
+                    out.seg = {gp_Pnt(start), mouth};
+                    riser.prims = {offTurn, up, ontoRun, out};
+                    run.last = kPlaneAz + kTwoPi * (run.station + static_cast<double>(run.rows.size()) - 1.0) + (az - kPlaneAz);
+                } else {
+                    out.seg = {mouth, gp_Pnt(start)};
+                    arc(ontoRun, c2, start, gp_XYZ(0, 0, 1));
+                    up.seg = {gp_Pnt(high), gp_Pnt(low)};
+                    arc(offTurn, c1, low, rise * -1.0);
+                    riser.prims = {out, ontoRun, up, offTurn};
+                    run.first = kPlaneAz + kTwoPi * run.station + (az - kPlaneAz);
+                }
+                riser.azimuth = az;
+                risers.push_back(riser);
+                continue;
+            }
+            double row = std::numeric_limits<double>::quiet_NaN();
+            bool level = e > b;
+            for (size_t i = b; i < e; ++i) {
+                if (isLevelRun(p.prims[i])) {
+                    if (!std::isnan(row) && std::abs(row - p.prims[i].seg.a.Y()) > 1e-9) level = false;
+                    row = p.prims[i].seg.a.Y();
+                } else if (p.prims[i].kind != Primitive::SPIRAL) level = false;
+            }
+            if (!level || std::isnan(row)) { cannot(p, "what joins its turns is neither a level run nor a riser off the turn"); break; }
+            if (k > 0) runs[pi][k - 1].rows.back() = row;
+            if (k < runs[pi].size()) runs[pi][k].rows.front() = row;
+        }
+    }
+    // 3. The azimuth they cover, before and after the connection plane, inside any layer's ring.
+    double before = 0.0, after = 0.0, ease = 0.0;
+    for (size_t pi = 0; pi < paths.size(); ++pi)
+        for (const FlatRun& run : runs[pi]) ease = std::max(ease, 2.0 * paths[pi].wireRadius / run.radius);   // easeHelixKink's span: one wire diameter of travel
+    const auto cover = [&](double x, double z) {
+        const double rho = std::hypot(x, z);
+        for (size_t pi = 0; pi < paths.size(); ++pi)
+            for (const FlatRun& run : runs[pi]) {
+                if (std::abs(rho - run.radius) > 0.5 * paths[pi].coatedWidth + 1e-9) continue;
+                const double off = std::atan2(-x, -z);   // from the connection plane (-Z), positive ahead
+                after = std::max(after, off);
+                before = std::max(before, -off);
+                return;
+            }
+    };
+    const auto coverPiece = [&](const Primitive& pr, double half) {
+        const bool upright = pr.kind == Primitive::ARC3 || pr.flatRiser;   // it turns about its own line: all round
+        for (int i = 0; i <= 500; ++i) {
+            const double t = i / 500.0;
+            const gp_Pnt c = cert::evalPrim(pr, t);
+            gp_XYZ across(1, 0, 0);
+            if (pr.kind == Primitive::SPIRAL) {
+                const double az = pr.spiral.az0 + (pr.spiral.az1 - pr.spiral.az0) * t;
+                across = gp_XYZ(std::cos(az), 0.0, -std::sin(az));
+            } else if (!upright) {
+                const gp_XYZ along = pr.seg.b.XYZ() - pr.seg.a.XYZ();
+                across = gp_XYZ(along.Z(), 0.0, -along.X()) / std::hypot(along.X(), along.Z());
+            }
+            for (int j = -20; j <= 20; ++j) {
+                cover(c.X() + across.X() * half * j / 20.0, c.Z() + across.Z() * half * j / 20.0);
+                if (upright) cover(c.X(), c.Z() + half * j / 20.0);
+            }
+        }
+    };
+    for (size_t pi = 0; pi < paths.size() && why.empty(); ++pi) {
+        const ConductorPath& p = paths[pi];
+        if (!flat(p)) continue;
+        for (const auto& pr : p.prims) if (!isWrap(pr) && pr.kind != Primitive::ARC3 && !pr.flatRiser) coverPiece(pr, 0.5 * p.coatedWidth);
+    }
+    for (const auto& r : risers) {
+        for (const auto& pr : r.prims) coverPiece(pr, 0.5 * paths[r.path].coatedWidth);
+        after = std::max(after, r.azimuth - kPlaneAz);
+        before = std::max(before, kPlaneAz - r.azimuth);
+    }
+    const double rise = kTwoPi - after - before;
+    for (size_t pi = 0; pi < paths.size() && why.empty(); ++pi) {
+        for (const FlatRun& run : runs[pi]) {
+            const double lastStation = kPlaneAz + kTwoPi * (run.station + static_cast<double>(run.rows.size()) - 1.0);
+            if (run.first < kPlaneAz + kTwoPi * run.station - before - 1e-9 || run.first > kPlaneAz + kTwoPi * run.station + after + 1e-9 ||
+                run.last < lastStation - before - 1e-9 || run.last > lastStation + after + 1e-9)
+                cannot(paths[pi], "a layer of it ends away from the leads");
+        }
+        if (!runs[pi].empty() && !(rise > 2.0 * ease)) cannot(paths[pi], "its leads leave it no azimuth to climb in");
+    }
+    if (!why.empty()) {
+        finding(FindingKind::FlatTurnsNotLevelled, whose)
+            << "the flat turns climb evenly under their leads instead of lying level there: " << why << "\n";
+        return;
+    }
+    // 4. The turns, lap by lap: level, ease, climb, ease, level.
+    const std::array<double, 6> knots{0.0, after, after + ease, kTwoPi - before - ease, kTwoPi - before, kTwoPi};
+    for (size_t pi = 0; pi < paths.size(); ++pi) {
+        ConductorPath& p = paths[pi];
+        if (runs[pi].empty()) continue;
+        std::vector<Primitive> prims;
+        for (size_t k = 0; k <= runs[pi].size(); ++k) {
+            const size_t b = k == 0 ? 0 : runs[pi][k - 1].end, e = k == runs[pi].size() ? p.prims.size() : runs[pi][k].begin;
+            const auto riser = std::find_if(risers.begin(), risers.end(), [&](const Riser& r) {
+                return r.path == pi && ((k == 0 && !r.exit) || (k == runs[pi].size() && r.exit));
+            });
+            if (riser != risers.end()) prims.insert(prims.end(), riser->prims.begin(), riser->prims.end());
+            else for (size_t i = b; i < e; ++i) {
+                Primitive pr = p.prims[i];
+                if (pr.kind == Primitive::SPIRAL) {
+                    pr.spiral.y0 = pr.spiral.y1 = k == 0 ? runs[pi][0].rows.front() : runs[pi][k - 1].rows.back();
+                    pr.spiral.levelOut = false;
+                    pr.spiral.easeEndRate = Spiral{}.easeEndRate;
+                }
+                prims.push_back(std::move(pr));
+            }
+            if (k == runs[pi].size()) break;
+            const FlatRun& run = runs[pi][k];
+            const size_t firstOrdinal = p.prims[run.begin].turnOrdinal, before0 = prims.size();
+            for (size_t lap = 0; lap + 1 < run.rows.size(); ++lap) {
+                const double start = kPlaneAz + kTwoPi * (run.station + static_cast<double>(lap));
+                // The lap's own piece of the path: its name and its ordinal.
+                const Primitive* own = nullptr;
+                for (size_t i = run.begin; i < run.end; ++i) {
+                    const Primitive& w = p.prims[i];
+                    if (w.turnOrdinal == firstOrdinal + lap && !w.spiral.levelOut &&
+                        (!own || w.spiral.az1 - w.spiral.az0 > own->spiral.az1 - own->spiral.az0)) own = &w;
+                }
+                if (!own) throw std::logic_error("ConductorBuilder: a lap of " + p.name + " has no piece of its own");
+                const double climb = run.rows[lap + 1] - run.rows[lap], slope = climb / (rise - ease);
+                const std::array<double, 6> y{run.rows[lap], run.rows[lap], run.rows[lap] + 0.5 * slope * ease,
+                                              run.rows[lap + 1] - 0.5 * slope * ease, run.rows[lap + 1], run.rows[lap + 1]};
+                for (size_t j = 0; j < 5; ++j) {
+                    // The first lap may start before its station and the last end after it: level there.
+                    double from = start + knots[j], to = start + knots[j + 1];
+                    if (lap == 0 && j == 0) from = run.first;
+                    if (lap + 2 == run.rows.size() && j == 4) to = run.last;
+                    if (to - from < 1e-9) continue;
+                    if (j == 0 && prims.size() > before0) { prims.back().spiral.az1 += to - from; continue; }   // one level piece across the station
+                    Primitive pr = *own;
+                    pr.spiral = Spiral{};
+                    pr.spiral.r0 = pr.spiral.r1 = run.radius;
+                    pr.spiral.az0 = from - kTwoPi * (run.station + static_cast<double>(lap));
+                    pr.spiral.az1 = to - kTwoPi * (run.station + static_cast<double>(lap));
+                    pr.spiral.y0 = y[j];
+                    pr.spiral.y1 = y[j + 1];
+                    if ((j == 1 || j == 3) && climb != 0.0) {
+                        pr.spiral.levelOut = true;
+                        pr.spiral.easeEndRate = j == 1 ? 2.0 : 0.0;
+                    }
+                    prims.push_back(std::move(pr));
+                }
+            }
+        }
+        for (size_t i = 0; i + 1 < prims.size(); ++i) {
+            const double gap = primEndpoints(prims[i]).second.Distance(primEndpoints(prims[i + 1]).first);
+            if (gap > 1e-9)
+                throw std::logic_error("ConductorBuilder: the levelled turns of " + p.name + " do not join at '" + prims[i].label + "' -> '" +
+                                       prims[i + 1].label + "' (" + std::to_string(gap * 1e3) + " mm)");
+        }
+        p.prims = std::move(prims);
+        if (std::getenv("MVB_LEAD_DIAG"))
+            std::fprintf(stderr, "[level] %s: level %.3f deg before and %.3f deg after the connection plane, eased over %.3f deg\n", p.name.c_str(),
+                         before * 180 / kPi, after * 180 / kPi, ease * 180 / kPi);
+    }
+}
+
+static void levelFlatTurns(std::vector<ConductorPath>& paths) {
+    std::map<double, std::vector<size_t>> columns;
+    for (size_t pi = 0; pi < paths.size(); ++pi)
+        if (isFlatCoil(paths[pi])) columns[paths[pi].axisX].push_back(pi);
+    for (const auto& [axisX, members] : columns) {
+        const ConductorPath& first = paths[members.front()];
+        const auto odd = std::find_if(members.begin(), members.end(), [&](size_t pi) {
+            return paths[pi].mirrored != first.mirrored || std::abs(paths[pi].seamRot - first.seamRot) > 1e-12;
+        });
+        if (odd != members.end()) {
+            finding(FindingKind::FlatTurnsNotLevelled, paths[*odd].name)
+                << "the flat turns climb evenly under their leads instead of lying level there: its leads leave the column on another side than those of "
+                << first.name << "\n";
+            continue;
+        }
+        std::vector<ConductorPath> column;
+        for (const size_t pi : members) {
+            ConductorPath p = paths[pi];
+            if (axisX != 0.0) translatePathX(p, -axisX);
+            if (p.mirrored) mirrorPathX(p);
+            if (p.seamRot != 0.0) rotatePathAboutY(p, -p.seamRot);
+            column.push_back(std::move(p));
+        }
+        levelFlatColumn(column);
+        for (size_t k = 0; k < members.size(); ++k) {
+            ConductorPath& p = column[k];
+            if (p.seamRot != 0.0) rotatePathAboutY(p, p.seamRot);
+            if (p.mirrored) mirrorPathX(p);
+            if (axisX != 0.0) translatePathX(p, axisX);
+            paths[members[k]].prims = std::move(p.prims);
+        }
+    }
+}
+
 // THE PITCH KINK OF A RE-SLOPED ROUND WRAP IS EASED (ABT #2450). MKF's round row end / row start re-slopes a turn's
 // last / first wrap uniformly onto its row, so that wrap meets the helix beside it on the same cylinder at the same
 // point but at another pitch: a kink of a fraction of a degree (11_pushpull 0.16 deg). Bridged and welded, it left a
@@ -10884,42 +11197,6 @@ static OpenMagnetics::ConnectionLayout mirrorHandedLayout(const OpenMagnetics::C
     return out;
 }
 
-// The mirror x -> -x of a finished path (leg frame): points and an arc's start vector are polar, an arc's rotation axis
-// is a pseudo-vector ((ax, -ay, -az): the same sweep traces the mirrored arc), a blend's tangent is polar, a spiral
-// keeps r and y and maps cx -> -cx, az -> pi - az.
-static void mirrorPathX(ConductorPath& path) {
-    auto mirror = [](gp_Pnt& q) { q.SetX(-q.X()); };
-    for (auto& pr : path.prims) {
-        switch (pr.kind) {
-            case Primitive::SEG:
-                mirror(pr.seg.a);
-                mirror(pr.seg.b);
-                break;
-            case Primitive::ARC3:
-                mirror(pr.arc.c);
-                pr.arc.v0.SetX(-pr.arc.v0.X());
-                pr.arc.axis = gp_XYZ(pr.arc.axis.X(), -pr.arc.axis.Y(), -pr.arc.axis.Z());
-                break;
-            case Primitive::BLEND:
-                mirror(pr.blendc.a);
-                mirror(pr.blendc.b);
-                pr.blendc.u.SetX(-pr.blendc.u.X());
-                break;
-            case Primitive::SPIRAL:
-                // P(az) = (cx + r cos az, y, cz - r sin az) (azPointC). Its mirror (-cx - r cos az, y, cz - r sin az) is
-                // the same piece about -cx at azimuth pi - az: r, y and every profile fraction in t are unchanged.
-                pr.spiral.cx = -pr.spiral.cx;
-                pr.spiral.az0 = std::numbers::pi - pr.spiral.az0;
-                pr.spiral.az1 = std::numbers::pi - pr.spiral.az1;
-                break;
-        }
-    }
-    if (path.hasWeldStrip) {
-        mirror(path.weldCornerA);
-        mirror(path.weldCornerB);
-    }
-}
-
 // ABT #2274 (Alf, 2026-11-08, after agent 24): the exit route whose turn MKF ends ON its crossing row at its lane
 // (ConnectionRoute::rowEndX / rowEndHeight / rowEndFromX / rowEndFromHeight), or null.
 static const OpenMagnetics::ConnectionRoute* mkfRowEndRoute(const OpenMagnetics::ConnectionLayout& layout,
@@ -11809,9 +12086,24 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         auto [ww, wh] = TurnBuilder::wireDimensions(w, *c.turns.front(), /*withCoating=*/true);
         return foil ? 0.5 * ww : (rect ? 0.5 * std::hypot(ww, wh) : std::min(ww, wh) / 2.0);
     };
+    // ABT #3794: A FLAT LEAD TURNS ITS SECTION BELOW THE WINDING, NOT BESIDE IT. It leaves the bore with its width along the
+    // turn's radius and must reach its elbow with its width along `down`. Spread over the whole axial leg, that twist was
+    // all but complete where the next turn's corner passes (54.7 um of enamel on realwinding_toroid_rect, 19 degrees). So
+    // the leg keeps the turn's section down to the face envelope, twists over one coated wire width (the shortest piece
+    // that is swept and glued cleanly, as easeHelixKink's), and only then bends. What that takes beyond the envelope, up to
+    // the elbow; 0 for a round wire, and for a flat one whose turn already faces `down`.
+    const auto leadTwistRun = [&](const ConductorTurns& c, bool isExit) {
+        const MAS::Wire& w = wireMap.at(c.winding);
+        if (w.get_type() == MAS::WireType::FOIL || !TurnBuilder::rectangularSection(w, *c.turns.front())) return 0.0;
+        const auto& xy = (isExit ? c.turns.back() : c.turns.front())->get_coordinates();
+        const gp_XY radius(xy[0], xy[1]), down(opts.toroidMounting->down[0], opts.toroidMounting->down[2]);
+        if (std::abs(radius.Crossed(down)) <= 1e-9 * radius.Modulus() * down.Modulus()) return 0.0;
+        const auto [ww, wh] = TurnBuilder::wireDimensions(w, *c.turns.front(), /*withCoating=*/true);
+        return std::max(ww, wh) + std::max(opts.effectiveBend(wireBendOf(c.winding)), 0.5 * std::max(ww, wh));
+    };
     if (isToroidal && opts.toroidMounting->mounting == ConductorBuilder::ToroidMounting::Vertical) {
         const gp_XY downXZ(opts.toroidMounting->down[0], opts.toroidMounting->down[2]);
-        struct LeadSlot { std::string name; bool isExit; double height; double radius; };
+        struct LeadSlot { std::string name; bool isExit; double height; double radius; double twist; };
         std::vector<LeadSlot> slots;
         for (const auto& c : conductors) {
             const double r = conductorEnvelopeRadius(c);
@@ -11819,7 +12111,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             for (bool isExit : {false, true}) {
                 const auto& xy = (isExit ? c.turns.back() : c.turns.front())->get_coordinates();
                 // Height in the exported frame (Y) of the crossing: minus its depth along down.
-                slots.push_back({name, isExit, -(xy[0] * downXZ.X() + xy[1] * downXZ.Y()), r});
+                slots.push_back({name, isExit, -(xy[0] * downXZ.X() + xy[1] * downXZ.Y()), r, leadTwistRun(c, isExit)});
             }
         }
         for (bool face : {false, true}) {
@@ -11830,7 +12122,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                              [](const LeadSlot* a, const LeadSlot* b) { return a->height < b->height; });
             double envelope = face ? toroLeadEnvelopeTop : toroLeadEnvelopeBot;
             for (const LeadSlot* sl : onFace) {
-                const double level = envelope + sl->radius;
+                const double level = envelope + std::max(sl->radius, sl->twist);
                 envelope = level + sl->radius;
                 verticalLeadLevel[{sl->name, sl->isExit}] = face ? level : -level;
             }
@@ -16431,6 +16723,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             auto [cotW, cotH] = TurnBuilder::wireDimensions(wire, *ct.turns.front(), /*paintCoating=*/true);
             path.coatedRadius = foilWire ? 0.5 * cotW
                                          : (rectWire ? 0.5 * std::hypot(cotW, cotH) : std::min(cotW, cotH) / 2.0);
+            path.coatedWidth = cotW;
+            path.coatedHeight = cotH;
+            path.condCornerRadius = TurnBuilder::sectionCornerRadius(wire, *ct.turns.front(), /*paintCoating=*/false);
+            path.coatedCornerRadius = TurnBuilder::sectionCornerRadius(wire, *ct.turns.front(), /*paintCoating=*/true);
         }
         path.condWidth = copW; path.condHeight = copH;
         path.isRectangular = rectWire;
@@ -17267,12 +17563,17 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     }
                     if (path.isRectangular || noValidateEarly) {
                         // Same sharp-corner emission as the rectangular classic route below.
+                        // A flat lead that has to turn its section does it on its own piece, past the winding.
+                        const double twist = path.isRectangular ? leadTwistRun(ct, isExit) : 0.0;
+                        const gp_Pnt turnsAt(elbowA.X(), elbowA.Y() - std::copysign(twist, elbowA.Y()), elbowA.Z());
                         if (isExit) {
-                            pushStraightLeadSeg(pCross, elbowA, "lead axial");
+                            pushStraightLeadSeg(pCross, turnsAt, "lead axial");
+                            pushStraightLeadSeg(turnsAt, elbowA, "lead axial twist");
                             pushStraightLeadSeg(elbowA, tipV, "lead drop");
                         } else {
                             pushStraightLeadSeg(tipV, elbowA, "lead drop");
-                            pushStraightLeadSeg(elbowA, pCross, "lead axial");
+                            pushStraightLeadSeg(elbowA, turnsAt, "lead axial twist");
+                            pushStraightLeadSeg(turnsAt, pCross, "lead axial");
                         }
                         return;
                     }
@@ -19247,6 +19548,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // consuming the run row MKF computed for the true last turn, which drove the exit lead
         // straight down through a dozen of its own turns.
         const size_t nEmit = turns.size();
+        for (const auto* turn : turns) path.turnRows.push_back(station(turn).y);
         // Wraps between consecutive crossings. Z-returns are only RECORDED here (the connecting
         // end-run is planned after every conductor is built, against the full obstacle field —
         // see planZEndRuns); ordinary wraps and serpentine links are appended directly.
@@ -21451,6 +21753,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 throw std::runtime_error("ConductorBuilder: the mirror-handed conductor " + path.name + " carries a seam rotation of " +
                                          std::to_string(path.seamRot) + " rad, which its mirror does not define");
             mirrorPathX(path);
+            path.mirrored = true;
             if (std::getenv("MVB_LEAD_DIAG"))
                 std::cerr << "[mirror-handed] " << path.name << ": built clockwise in its mirrored frame, mirrored x -> -x (MKF wrapDirection +1)\n";
         }
@@ -21461,6 +21764,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                                          "pin run starts at the main column's front face, so no "
                                          "route to the pin exists");
             translatePathX(path, conductorAxisX[ci]);
+            path.axisX = conductorAxisX[ci];
         }
         paths.push_back(std::move(path));
     }
@@ -22172,12 +22476,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             i += 3;
         }
     };
+    // The flat wires first, turns and all: the round ones are fitted against their neighbours' final copper.
+    for (auto& p : paths)
+        if (p.isRectangular) roundFlatLinks(p);
+    levelFlatTurns(paths);
     for (size_t pi = 0; pi < paths.size(); ++pi) {
         auto& p = paths[pi];
-        if (p.isRectangular) {
-            roundFlatLinks(p);
-            continue;
-        }
+        if (p.isRectangular) continue;   // drawn above
         if (!leadCornersRound(p.winding, p.parallel)) {
             // Sharp lead corners (Options::roundedLeadCorners, or no bend from MKF): no terminal fillet, so the layer
             // links are smoothed as before and the terminal corners stay the crossing vertex.

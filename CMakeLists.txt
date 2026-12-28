@@ -280,6 +280,7 @@ add_library(mvb++ ${_mvbpp_lib_kind}
     # ABT #3609: every sweep and cut is built in millimetres (the conductor weld stays in metres) inside its function.
     src/MillimetreFrame.cpp
     src/DisplayTube.cpp
+    src/SectionClearance.cpp
     src/BobbinBuilder.cpp
     src/shapes/ShapeBuilder.cpp
     src/shapes/ShapeDrum.cpp
@@ -373,6 +374,7 @@ add_executable(mvb_tests
     tests/test_conducting_default.cpp
     tests/test_closed_ring_lockstep.cpp
     tests/test_enamel_gate_verdict.cpp
+    tests/test_section_clearance.cpp
     tests/test_toroid_base.cpp
     tests/test_step_roundtrip.cpp
     tests/test_sleeves.cpp
