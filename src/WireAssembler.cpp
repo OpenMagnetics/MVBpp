@@ -3060,25 +3060,27 @@ static TopoDS_Shape localMitreTrim(const TopoDS_Shape& solid, const gp_Pnt& P, c
 //
 // That is not assumed here, it is MEASURED on the solids as built. capDiscAt reads the planar
 // boundary faces a solid actually presents in the junction plane and requires them to add up to
-// the whole nominal disc: same plane to 0.1 nm, total area pi*r^2 to a rim of Precision::Confusion(), area-
-// weighted centroid on the junction point to 1e-6 r. An exact revolve or prism passes; a sweep
+// the whole nominal disc: one plane as far as the gate could tell, total area pi*r^2 to a rim of Precision::Confusion(), area-
+// weighted centroid on the junction point to the same. An exact revolve or prism passes; a sweep
 // whose cap landed where MakePipeShell transported it does not (the [pipe-cap] probe has
 // measured 0.13 r off nominal), and keeps its booleans. So the exemption follows the geometry,
 // never the primitive kind.
 //
-// The residual is bounded, not hand-waved: two caps whose planes are within 1e-10 m can enclose
-// at most pi*r^2 * 2e-10 m^3 -- 6e-7 mm^3 even for a 1 mm wire radius, below the gate's own
-// 1e-6 mm^3 floor, and 1.6e-9 mm^3 on this design's 50 um wire. What is NOT re-proved is a
+// The residual is bounded, not hand-waved: the limits on a cap's distance and tilt are what keeps the volume two such caps
+// can enclose below the gate's own floor (kAbutOverlapFloor), for this wire's radius. What is NOT re-proved is a
 // piece looping back onto its immediate neighbour far from the shared cap; the faceted
 // exemption does not test for that either, and the per-solid interpenetration sweep
 // (MVB_MITRE_INTERPEN) is where that question lives.
-static bool capDiscAt(const TopoDS_Shape& s, const gp_Pnt& j, const gp_Dir& n, double r,
+bool capDiscAt(const TopoDS_Shape& s, const gp_Pnt& j, const gp_Dir& n, double r,
                       double* areaOut, double* planeOffOut) {
     if (areaOut) *areaOut = 0.0;
     if (planeOffOut) *planeOffOut = -1.0;
     if (s.IsNull() || !(r > 0.0)) return false;
-    const double kCapPlaneTol = 1e-10;   // metres between the two cap planes
-    const double kCapNormalTol = 1e-9;   // radians
+    // A cap `off` from the junction plane and tilted by `tilt` can share at most pi r^2 off + 2/3 r^3 tilt with its neighbour. Each of
+    // the two caps may take half of what the gate reports, half of that by either cause: beyond, the booleans answer. The bends
+    // over returns climb, and MakePipeShell leaves their caps up to 3e-6 rad off: 309 joints of 06_llc went to the booleans, 3 s each.
+    const double kCapPlaneTol = 0.25 * kAbutOverlapFloor / (kPi * r * r);          // metres
+    const double kCapNormalTol = 0.25 * kAbutOverlapFloor * 1.5 / (r * r * r);   // radians
     double area = 0.0, worstOff = 0.0;
     gp_XYZ moment(0.0, 0.0, 0.0);
     int nf = 0;
@@ -3112,7 +3114,8 @@ static bool capDiscAt(const TopoDS_Shape& s, const gp_Pnt& j, const gp_Dir& n, d
     // above rests on the plane test, which is unchanged.
     const double want = kPi * r * r;
     if (std::abs(area - want) > 2.0 * kPi * r * Precision::Confusion()) return false;
-    return gp_Pnt(moment / area).Distance(j) <= 1e-6 * r;    // and centred on the junction
+    // and centred on the junction, as far as such a rim can move it: aside in one plane, two caps still share nothing
+    return gp_Pnt(moment / area).Distance(j) <= Precision::Confusion();
 }
 
 double junctionAngle(const Primitive& before, const Primitive& after, double wireRadius) {
@@ -3698,7 +3701,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
         }
         if (worst < 0.0) { ++abutNoVerdict; return; }   // no frame produced a valid answer
         ++abutChecked;
-        if (worst > 1e-6) {
+        if (worst > kAbutOverlapFloor * 1e9) {
             std::ostringstream where;
             where << joint << " overlaps by " << worst << " mm^3";
             if (!worstBox.IsVoid()) {

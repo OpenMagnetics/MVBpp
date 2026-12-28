@@ -5,6 +5,9 @@
 // 0.1835 mm leg), which is less than the round-off of a length taken between two such coordinates: on
 // realwinding_interleaved_full_section_e16 four of the Secondary's corners missed it by 3.5e-19 and 7.0e-19 m and were
 // drawn sharp (bisection mitre) where MKF had planned them round.
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <Precision.hxx>
+#include <gp_Ax2.hxx>
 #include <catch2/catch_test_macros.hpp>
 #include "mvb/TerminalFillet.h"
 #include "mvb/WireAssembler.h"
@@ -114,4 +117,37 @@ TEST_CASE("The bend of a level turn onto its return is tangent to the return's n
         }
     }
     CHECK(met == 60);   // the premise: the two bends do meet, every time
+}
+
+// A JOINT WHOSE TWO CAPS ARE ONE DISC NEEDS NO BOOLEAN (ABT #4076). The abutment gate reports an overlap from kAbutOverlapFloor up.
+// A cap that lies off the junction plane or tilted encloses a known volume with its neighbour's, so up to half the floor per piece
+// the gate has nothing to find. The limits stood at 0.1 nm and 1e-9 rad and the climbing bends over returns, 0.3 nm and 3e-6 rad
+// off, went to the booleans: 06_llc drew 4.6 times slower than with the displaced half turn.
+TEST_CASE("A piece's cap spares its joint the booleans exactly as far as they could find nothing", "[cornerfit][abt4076]") {
+    for (const double r : {50e-6, 250e-6, 1e-3, 3e-3}) {
+        const gp_Pnt j(1e-3, -2e-3, 3e-3);
+        const gp_Dir n(0.0, 0.6, 0.8);
+        const auto accepted = [&](double off, double tilt, double aside = 0.0, double radius = 1.0) {
+            const gp_Ax2 at(j, n);
+            const gp_Dir along(n.XYZ() * std::cos(tilt) + at.XDirection().XYZ() * std::sin(tilt));
+            const gp_Pnt foot(j.XYZ() + n.XYZ() * off + at.YDirection().XYZ() * aside);
+            double area = 0.0, plane = 0.0;
+            return mvb::capDiscAt(BRepPrimAPI_MakeCylinder(gp_Ax2(foot, along), radius * r, 10.0 * r).Shape(), j, n, r, &area, &plane);
+        };
+        // what the piece can share with one that ends exactly on the plane: a slab, and the wedge over half the disc
+        const auto slab = [&](double off) { return std::numbers::pi * r * r * off; };
+        const auto wedge = [&](double tilt) { return 2.0 / 3.0 * r * r * r * std::tan(tilt); };
+        const double off = 0.25 * mvb::kAbutOverlapFloor / (std::numbers::pi * r * r);
+        const double tilt = 0.25 * mvb::kAbutOverlapFloor * 1.5 / (r * r * r);
+        INFO("wire radius " << r * 1e3 << " mm: " << off * 1e9 << " nm, " << tilt << " rad");
+        CHECK(accepted(0.0, 0.0));
+        CHECK(accepted(0.9 * off, 0.0));
+        CHECK(accepted(0.0, 0.9 * tilt));
+        CHECK(accepted(0.0, 0.0, 0.9 * Precision::Confusion()));   // aside in the plane: nothing to share
+        CHECK_FALSE(accepted(1.1 * off, 0.0));
+        CHECK_FALSE(accepted(0.0, 1.1 * tilt));
+        CHECK_FALSE(accepted(0.0, 0.0, 1.1 * Precision::Confusion()));
+        CHECK_FALSE(accepted(0.0, 0.0, 0.0, 0.99));   // not the whole section
+        CHECK(2.0 * (slab(off) + wedge(tilt)) <= mvb::kAbutOverlapFloor * 1.01);   // two such caps, both causes at their most
+    }
 }

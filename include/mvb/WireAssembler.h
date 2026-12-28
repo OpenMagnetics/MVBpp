@@ -291,6 +291,12 @@ enum class CornerStyle {
 TopoDS_Shape loftRuledPrism(const std::vector<gp_Pnt>& start, const std::vector<gp_Pnt>& end,
                             std::string* why = nullptr);
 
+// m^3, a cube of 10 um: the least overlap of two joined pieces the abutment gate reports.
+constexpr double kAbutOverlapFloor = 1e-15;
+// Whether piece `s` ends at `j`, square to `n`, in the whole round section of radius `r`, so nearly that two such pieces cannot
+// share a volume the abutment gate would report: that joint needs no boolean. `areaOut`: m^2 found; `planeOffOut`: m, -1 for none.
+bool capDiscAt(const TopoDS_Shape& s, const gp_Pnt& j, const gp_Dir& n, double r, double* areaOut, double* planeOffOut);
+
 // `conductorName` names the conductor in the manifold gate's error (ABT #1403): every finished
 // (welded) conductor is checked ONCE, at the end, for every non-degenerate edge being used by
 // exactly two faces, and a failure THROWS naming the conductor and the centreline piece the
