@@ -83,6 +83,19 @@
 using json = nlohmann::json;
 
 namespace {
+// The ride over a Z return a test asks MKF for (ABT #4076): the displaced half turn or the local bump. Put back at its end.
+struct RideSetting {
+    const RideShape was = OpenMagnetics::Settings::GetInstance().get_coil_ride_shape();
+    explicit RideSetting(RideShape ride) { OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(ride); }
+    ~RideSetting() { OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(was); }
+    RideSetting(const RideSetting&) = delete;
+    RideSetting& operator=(const RideSetting&) = delete;
+};
+// How far past the connection plane a point of a wrap laid along MKF's outline stands, as an angle: its share of the lap.
+double pastThePlaneAlong(const OpenMagnetics::RideOutline& outline, double x) {
+    const double lap = outline.length();
+    return 2.0 * std::numbers::pi * std::remainder(outline.at_x(0.0).along - outline.at_x(x).along, lap) / lap;
+}
 
 // Every artifact a test writes goes to <repo>/output, never the working directory: run from the
 // build tree or the repo root, the STEPs land in one place and the project root stays clean
@@ -432,6 +445,10 @@ TEST_CASE("Real winding: an entrance lead clears the first wrap of the layer abo
 // fixture is the adviser's design, unchanged (approved as a fixture by Alf, 2026-12-18).
 TEST_CASE("Real winding: MKF's lanes through a pot core's slot are drawn, not refused as a fan (P 36/22, litz)",
           "[realwinding][fanwidth][abt2896]") {
+    // Both rides over the Primary's returns (ABT #4076; Alf, 2026-12-26): the displaced half turn and the local bump.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    CAPTURE(ride == RideShape::LOCAL_BUMP);
+    const RideSetting setting(ride);
     auto magneticJson = loadFixture("sweep_transformer_p3622_litz_slot_lanes.json");
     auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
     mvb::MagneticBuilder builder;
@@ -442,10 +459,11 @@ TEST_CASE("Real winding: MKF's lanes through a pot core's slot are drawn, not re
     REQUIRE_NOTHROW(builder.drawMagnetic(enriched, outputPath(""), cfg));
     CHECK(log.gateVerdict() == mvb::EnamelGateVerdict::Certified);
     CHECK(log.count(mvb::FindingKind::LeadFanWiderThanCoreOpening) > 0);
-    // The Secondary's exit lead turns 0.217 deg at its corner 1: a bend of MKF's 0.606 mm on the 0.588 mm copper would
+    // On the displaced half turn the Secondary's exit lead turns 0.217 deg at its corner 1: a bend of MKF's 0.606 mm on the 0.588 mm copper would
     // have a 66 nm inner side, below what the weld can tell apart, and drawn round it left the conductor two bodies in
-    // the FEM build. It is drawn sharp (1 nm off the bend) with the finding every other bend under that floor has.
-    CHECK(log.count(mvb::FindingKind::SharpCornerBendNotBuildable) > 0);
+    // the FEM build. It is drawn sharp (1 nm off the bend) with the finding every other bend under that floor has. On the local bump the
+    // lead leaves the turn elsewhere and has no such corner.
+    CHECK((log.count(mvb::FindingKind::SharpCornerBendNotBuildable) > 0) == (ride == RideShape::HALF_TURN));
 }
 
 // AN EDGE RUN MKF LAYS NO LANE FOR IS A LINK, NOT A RETURN (ABT #3536). The adviser sweep's RM 12 transformer, litz: MKF
@@ -3159,6 +3177,126 @@ TEST_CASE("Assembler: a faceted bend is revolved exactly at every phase of its s
     REQUIRE(built == 12);
 }
 
+// WHAT A CORNER LEAVES OF A TURN'S STRAIGHT OVER RETURNS IS NO STRAIGHT (ABT #4076). MKF keeps a turn's outline level beside
+// its lead's or its return's corner for exactly the bend radius. The wire climbs along that stretch, so the bend's tangent
+// stopped 1.7 nm to 2.6 um short of the outline's own bend and a ring that wide stood between the two (0.07 to 0.98 um on
+// 06_llc). The outline's bend is drawn to meet the corner's, and every joint with a bend
+// on either side stays exactly tangent.
+TEST_CASE("Real winding: a turn over returns has no sliver of straight beside its corners, and only tangent joints -- "
+          "06_llc (ABT #4076)",
+          "[realwinding][abt4076]") {
+    std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    auto magneticJson = j.contains("magnetic") ? j.at("magnetic") : j;
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    const auto paths = builder.buildRealWindingPaths(enriched);
+    REQUIRE_FALSE(paths.empty());
+    const auto overReturns = [](const std::string& label) { return label.find("(over dragback)") != std::string::npos; };
+    size_t straights = 0, joints = 0, bendMeetsBend = 0;
+    for (const auto& path : paths)
+        for (size_t k = 0; k < path.junctions.size(); ++k) {
+            const auto& here = path.junctions[k];
+            if (overReturns(here.toLabel) || overReturns(here.fromLabel)) {
+                INFO(path.name << ": '" << here.fromLabel << "' | '" << here.toLabel << "' turns " << here.angle << " rad");
+                if (here.fromKind == mvb::Primitive::SEG && here.toKind == mvb::Primitive::SEG) {
+                    // two straights: the connection plane, where MKF's climb goes from one lap's slope to the next (1.6 deg
+                    // at most here, onto the level run to a return: its point stands 26 nm off MKF's bend)
+                    CHECK(here.angle < 0.03);
+                } else {
+                    ++joints;
+                    CHECK(here.angle <= 1e-12);
+                }
+                bendMeetsBend += here.fromKind == mvb::Primitive::ARC3 && here.toKind == mvb::Primitive::SPIRAL;
+            }
+            if (k + 1 == path.junctions.size() || here.toKind != mvb::Primitive::SEG || !overReturns(here.toLabel)) continue;
+            const auto& a = here.at;
+            const auto& b = path.junctions[k + 1].at;
+            const double length = std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            ++straights;
+            INFO(path.name << ": '" << here.toLabel << "' is " << length * 1e6 << " um long");
+            CHECK(length > 0.05 * path.wireRadius);   // slivers: below 0.004 r; the shortest straight drawn on purpose: over 0.1 r
+        }
+    CHECK(straights > 0);        // the premise: turns ride over returns here,
+    CHECK(joints > 0);
+    CHECK(bendMeetsBend > 0);    // and somewhere a corner's bend hands over to the outline's
+}
+
+// NOR DOES A TURN OVER FOUR RETURNS SIDE BY SIDE (ABT #4076). The four parallels' returns stand 1.1155 mm apart, a hair over
+// the wire they lift, so MKF's outline bends twice at each and has 3.65 um of straight between the two. The two are drawn as one bend.
+// The rule went by the coating's thickness alone, and this wire is unserved litz: 0.04 um. The three slivers a turn put 485
+// flat tetrahedra into the mesh.
+TEST_CASE("Real winding: litz without a serving has no sliver of straight between two bends over returns -- "
+          "flyback_transformer_complete (ABT #4076)",
+          "[realwinding][abt4076]") {
+    std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/complete/flyback_transformer_complete.json");
+    REQUIRE(f.good());
+    json j = json::parse(f);
+    auto magneticJson = j.contains("magnetic") ? j.at("magnetic") : j;
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    mvb::MagneticBuilder builder;
+    const auto paths = builder.buildRealWindingPaths(enriched);
+    REQUIRE_FALSE(paths.empty());
+    const auto overReturns = [](const std::string& label) { return label.find("(over dragback)") != std::string::npos; };
+    size_t straights = 0;
+    for (const auto& path : paths)
+        for (size_t k = 0; k + 1 < path.junctions.size(); ++k) {
+            const auto &here = path.junctions[k], &next = path.junctions[k + 1];
+            if (here.toKind != mvb::Primitive::SEG || !overReturns(here.toLabel)) continue;
+            if (here.fromKind == mvb::Primitive::SEG || next.toKind == mvb::Primitive::SEG) continue;   // between two bends
+            const double length = std::hypot(here.at[0] - next.at[0], here.at[1] - next.at[1], here.at[2] - next.at[2]);
+            ++straights;
+            INFO(path.name << ": '" << here.toLabel << "' is " << length * 1e6 << " um long");
+            CHECK(length > 0.05 * path.wireRadius);
+        }
+    CHECK(straights > 0);   // the premise: turns bend, run straight and bend again over returns here
+}
+
+// THE SIDES OF A TURN OVER RETURNS RUN ON THROUGH ITS JOINTS (ABT #4076). At a tangent joint into a long straight the
+// assembler turns a faceted wire's sides by half a facet (04_forward's 12 mm runs need it), which puts a ring of 24 corners
+// there. A turn laid on MKF's outline over the returns has two such joints at every bend, and 13_current_sense's mesh had 66
+// flat tetrahedra about them. The same three pieces are welded as part of such a turn and as any other wire: the ring's
+// short edges stand only in the second.
+TEST_CASE("Assembler: the sides of a turn over returns run on through its tangent joints (ABT #4076)",
+          "[realwinding][abt4076]") {
+    ScopedEnv1403 weld("MVB_WELD_ALL", "1");
+    const double rw = 50e-6, bend = 400e-6, leg = 2e-3, turn = 0.5;
+    const int segments = 12;
+    const auto shortEdges = [&](bool overReturns) {
+        mvb::Primitive in, arc, out;
+        in.kind = mvb::Primitive::SEG;
+        in.seg = {gp_Pnt(-leg, 0.0, bend), gp_Pnt(0.0, 0.0, bend)};
+        in.label = "test straight in";
+        arc.kind = mvb::Primitive::ARC3;
+        arc.arc.c = gp_Pnt(0.0, 0.0, 0.0);
+        arc.arc.axis = gp_XYZ(0.0, 1.0, 0.0);
+        arc.arc.v0 = gp_XYZ(0.0, 0.0, bend);
+        arc.arc.sweep = turn;
+        arc.label = "test bend";
+        const gp_XYZ end(bend * std::sin(turn), 0.0, bend * std::cos(turn)), away(std::cos(turn), 0.0, -std::sin(turn));
+        out.kind = mvb::Primitive::SEG;
+        out.seg = {gp_Pnt(end), gp_Pnt(end + away * leg)};
+        out.label = "test straight out";
+        in.overReturns = arc.overReturns = out.overReturns = overReturns;
+        const std::vector<const mvb::Primitive*> chain{&in, &arc, &out};
+        const TopoDS_Shape wire = mvb::assembleWire(chain, rw, segments, mvb::CornerStyle::BisectionMitre, nullptr, false,
+                                                    "test conductor");
+        REQUIRE_FALSE(wire.IsNull());
+        CHECK(BRepCheck_Analyzer(wire).IsValid());
+        const double facet = 2.0 * rw * std::sin(std::numbers::pi / segments);
+        size_t n = 0;
+        for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+            GProp_GProps length;
+            BRepGProp::LinearProperties(e.Current(), length);
+            n += length.Mass() < 0.9 * facet;
+        }
+        return n;
+    };
+    CHECK(shortEdges(true) == 0);
+    CHECK(shortEdges(false) > 0);   // the premise: the half-facet turn does cut its ring
+}
+
 // ABT #1278. A layer change's radial step of one wire diameter, bent at half a diameter at both ends, is all bend: on
 // a flat face its two bends would meet. On the wrap's circle the end fillet stops the circle's sagitta short, and that
 // residue used to stand as a straight between the two bends -- 0.59 to 0.69 um long on 13_current_sense's four layer
@@ -3167,6 +3305,11 @@ TEST_CASE("Assembler: a faceted bend is revolved exactly at every phase of its s
 TEST_CASE("Real winding: a layer change that is all bend has no straight between its end fillet and its corner -- "
           "13_current_sense (ABT #1278)",
           "[realwinding][abt1278]") {
+    // Both rides (ABT #4076; Alf, 2026-12-27): the displaced half turn as it was, and the local bump.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    const bool local = ride == RideShape::LOCAL_BUMP;
+    CAPTURE(local);
+    const RideSetting setting(ride);
     std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/13_current_sense_er95_n87.json");
     REQUIRE(f.good());
     json j = json::parse(f);
@@ -3175,9 +3318,12 @@ TEST_CASE("Real winding: a layer change that is all bend has no straight between
     mvb::MagneticBuilder builder;
     const auto paths = builder.buildRealWindingPaths(enriched);
     REQUIRE_FALSE(paths.empty());
-    const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    const auto labelledDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    // On the local bump the bend between a turn over returns and a return is the return's piece: "(dragback) seg N junction fillet".
+    const auto endFillet = [&](const std::string& label) { return local && label.find("junction fillet") != std::string::npos; };
+    const auto ofDragback = [&](const std::string& label) { return labelledDragback(label) && !endFillet(label); };
     const auto wrapFillet = [&](const std::string& label) {
-        return label.find("fillet arc") != std::string::npos && !ofDragback(label);
+        return (label.find("fillet arc") != std::string::npos && !labelledDragback(label)) || endFillet(label);
     };
     size_t starts = 0, ends = 0, straightStarts = 0, straightEnds = 0;
     std::ostringstream straights;
@@ -3215,6 +3361,11 @@ TEST_CASE("Real winding: a layer change that is all bend has no straight between
 TEST_CASE("Real winding: the two bends of a one-diameter layer step share the radius at which they meet -- 06_llc "
           "(ABT #2474)",
           "[realwinding][abt2474]") {
+    // Both rides (ABT #4076; Alf, 2026-12-27): the displaced half turn as it was, and the local bump.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    const bool local = ride == RideShape::LOCAL_BUMP;
+    CAPTURE(local);
+    const RideSetting setting(ride);
     std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
     REQUIRE(f.good());
     json j = json::parse(f);
@@ -3223,7 +3374,10 @@ TEST_CASE("Real winding: the two bends of a one-diameter layer step share the ra
     mvb::MagneticBuilder builder;
     const auto paths = builder.buildRealWindingPaths(enriched);
     REQUIRE_FALSE(paths.empty());
-    const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    const auto labelledDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
+    // On the local bump the bend between a turn over returns and a return is the return's piece: "(dragback) seg N junction fillet".
+    const auto endFillet = [&](const std::string& label) { return local && label.find("junction fillet") != std::string::npos; };
+    const auto ofDragback = [&](const std::string& label) { return labelledDragback(label) && !endFillet(label); };
     const auto wrapFillet = [&](const std::string& label, int kind) {
         return kind == mvb::Primitive::ARC3 && label.find("fillet") != std::string::npos && !ofDragback(label);
     };
@@ -3273,6 +3427,11 @@ TEST_CASE("Real winding: the two bends of a one-diameter layer step share the ra
 // the point it starts at.
 TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -- 06_llc (ABT #2645)",
           "[realwinding][landinghelix][abt2645]") {
+    // Both rides (ABT #4076; Alf, 2026-12-27): the displaced half turn as it was, and the local bump.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    const bool local = ride == RideShape::LOCAL_BUMP;
+    CAPTURE(local);
+    const RideSetting setting(ride);
     std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
     REQUIRE(f.good());
     json j = json::parse(f);
@@ -3287,6 +3446,13 @@ TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -
     for (size_t t = 0; t < turns.size(); ++t) turnByName[turns[t].get_name()] = t;
     const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
     const double pi = std::numbers::pi;
+    auto coil = enriched.get_coil();
+    const auto layout = coil.get_connection_layout();
+    const auto outlineOf = [&](const std::string& conductor, double radius) -> const OpenMagnetics::RideOutline& {
+        for (const auto& route : layout.routes)
+            if (route.winding + " parallel " + std::to_string(route.parallel) == conductor) return layout.rideOutlines.at(route.side).at(radius);
+        throw std::runtime_error("MKF routes nothing for " + conductor);
+    };
     size_t landings = 0;
     double worst = 0.0, widestOffLane = 0.0;
     std::ostringstream table;
@@ -3294,9 +3460,11 @@ TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -
     for (const auto& path : paths) {
         for (size_t k = 0; k + 1 < path.junctions.size(); ++k) {
             const auto& stepIn = path.junctions[k];         // the return's last piece -> the landing wrap's first
-            const auto& onHelix = path.junctions[k + 1];    // that first piece (the bend) -> the wrap's helix
             if (!ofDragback(stepIn.fromLabel) || ofDragback(stepIn.toLabel)) continue;
-            if (onHelix.toKind != mvb::Primitive::SPIRAL || ofDragback(onHelix.toLabel)) continue;
+            // that first piece (the bend) -> the wrap's helix; on the local bump the bend is the return's own last piece
+            const bool ownBend = local && stepIn.toLabel.find("fillet") == std::string::npos;
+            const auto& onHelix = ownBend ? stepIn : path.junctions[k + 1];
+            if ((!ownBend && onHelix.toKind != mvb::Primitive::SPIRAL) || ofDragback(onHelix.toLabel)) continue;
             // "wrap 'A' -> 'B'...": the landing turn A and the turn B its wrap climbs to
             const std::string& label = onHelix.toLabel;
             const size_t a0 = label.find('\''), a1 = label.find('\'', a0 + 1);
@@ -3313,7 +3481,9 @@ TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -
             // (x = r cos(az), the plane at 90 degrees, wraps towards larger azimuth).
             REQUIRE(onHelix.at[2] < 0.0);
             REQUIRE(std::abs(onHelix.at[0]) < landing.at(0));
-            const double azimuth = std::acos(onHelix.at[0] / landing.at(0));
+            // On the local bump MKF plans the climb by the share of the turn's outline.
+            const double azimuth = local ? pi / 2 + pastThePlaneAlong(outlineOf(path.name, landing.at(0)), onHelix.at[0])
+                                         : std::acos(onHelix.at[0] / landing.at(0));
             const double onPlane = landing.at(1) + (next.at(1) - landing.at(1)) * (azimuth - pi / 2) / (2 * pi);
             ++landings;
             worst = std::max(worst, std::abs(onHelix.at[1] - onPlane));
@@ -3341,6 +3511,11 @@ TEST_CASE("Real winding: the wrap a return lands on starts on its turn's helix -
 TEST_CASE("Real winding: a wire travels from its station to its return's lane gaining what MKF states -- 06_llc "
           "(ABT #2645)",
           "[realwinding][climbtolane][abt2645]") {
+    // Both rides (ABT #4076; Alf, 2026-12-27): the displaced half turn as it was, and the local bump.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    const bool local = ride == RideShape::LOCAL_BUMP;
+    CAPTURE(local);
+    const RideSetting setting(ride);
     std::ifstream f(std::string(MAS_EXAMPLES_DIR) + "/06_llc_xfmr_eq4128_3c97.json");
     REQUIRE(f.good());
     json j = json::parse(f);
@@ -3355,6 +3530,11 @@ TEST_CASE("Real winding: a wire travels from its station to its return's lane ga
     std::map<std::string, size_t> turnByName;
     for (size_t t = 0; t < turns.size(); ++t) turnByName[turns[t].get_name()] = t;
     const auto layout = coil.get_connection_layout();
+    const auto outlineOf = [&](const std::string& conductor, double radius) -> const OpenMagnetics::RideOutline& {
+        for (const auto& route : layout.routes)
+            if (route.winding + " parallel " + std::to_string(route.parallel) == conductor) return layout.rideOutlines.at(route.side).at(radius);
+        throw std::runtime_error("MKF routes nothing for " + conductor);
+    };
     const auto ofDragback = [](const std::string& label) { return label.find("(dragback) ") != std::string::npos; };
     const double pi = std::numbers::pi;
     size_t offPlane = 0, climbing = 0, level = 0, pastThePlane = 0;
@@ -3394,13 +3574,29 @@ TEST_CASE("Real winding: a wire travels from its station to its return's lane ga
         bool found = false;
         for (const auto& path : paths) {
             if (path.name != conductor) continue;
-            for (const auto& joint : path.junctions) {
+            const auto pastPlane = [&](const auto& joint) {   // along the wrap: on the local bump, along its outline
+                return local ? pastThePlaneAlong(outlineOf(conductor, radius), joint.at[0]) : std::acos(joint.at[0] / radius) - pi / 2;
+            };
+            // On the local bump the wrap's first pieces end past the plane too, a lap before: its travel to the lane is what
+            // follows its last joint on the near side of the plane.
+            size_t travel = 0;
+            for (size_t k = 0; local && k < path.junctions.size(); ++k) {
+                const auto& joint = path.junctions[k];
                 if (joint.fromLabel.rfind(wrapLabel, 0) != 0 || ofDragback(joint.fromLabel)) continue;
-                if (joint.fromKind != mvb::Primitive::SPIRAL) continue;   // the wrap's bend off its layer is not on the layer
+                if (joint.at[2] < 0.0 && std::abs(joint.at[0]) < radius && pastPlane(joint) <= 1e-9) travel = k + 1;
+            }
+            for (size_t k = travel; k < path.junctions.size(); ++k) {
+                const auto& joint = path.junctions[k];
+                if (joint.fromLabel.rfind(wrapLabel, 0) != 0 || ofDragback(joint.fromLabel)) continue;
+                // the wrap's bend off its layer is not on the layer
+                if (local ? joint.fromKind == mvb::Primitive::ARC3 : joint.fromKind != mvb::Primitive::SPIRAL) continue;
                 if (!(joint.at[2] < 0.0) || !(std::abs(joint.at[0]) < radius)) continue;   // on the connection face
-                const double past = std::acos(joint.at[0] / radius) - pi / 2;   // of the plane, along the wrap
+                const double past = pastPlane(joint);
                 if (!(past > 1e-9)) continue;
-                const double expected = station + route.laneClimb.value() * std::min(1.0, past / route.laneAzimuth.value());
+                const double lane = local ? pastThePlaneAlong(outlineOf(conductor, radius),
+                                                              layout.rideOutlines.at(route.side).leaving(route.rideReturn.value()).x)
+                                          : route.laneAzimuth.value();
+                const double expected = station + route.laneClimb.value() * std::min(1.0, past / lane);
                 found = true;
                 ++pastThePlane;
                 worst = std::max(worst, std::abs(joint.at[1] - expected));

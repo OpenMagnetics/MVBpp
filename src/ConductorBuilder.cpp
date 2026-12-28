@@ -1287,12 +1287,28 @@ static thread_local std::map<const Primitive*, cert::MitreCorner> tlsMitreCorner
 static thread_local std::map<const Primitive*, size_t> tlsMitreJointOf;
 // A pair that failed with a corner capsule in it, judged against the corner itself: true when the corner (at
 // radius rCorner) is proven at least `threshold` from the other piece's centreline.
+// A curved leg grown to the mitre plane, judged as its tangent's straight leg, which the plane does cut: the copper of the one is
+// within `sag` of the other's, and within twice that where the plane cuts it. As its own continuation it is judged with the round
+// end that runs on past the plane, which two wires bent alike side by side do not clear.
+struct StraightenedCorner { cert::MitreCorner corner; double sag = 0.0; };
+static StraightenedCorner straightened(const cert::MitreCorner& k) {
+    StraightenedCorner s{k, 0.0};
+    for (auto* ext : {&s.corner.extA, &s.corner.extB})
+        if (ext->has_value()) {
+            s.sag = std::max(s.sag, cert::maxSecondDerivative(**ext));   // twice the most it leaves its tangent, M / 2
+            ext->reset();
+        }
+    return s;
+}
+
 static bool mitreCornerClears(const Primitive& pa, double ra, const Primitive& pb, double rb, double envelope) {
     const auto ia = tlsMitreCornerOf.find(&pa), ib = tlsMitreCornerOf.find(&pb);
     if (ia == tlsMitreCornerOf.end() && ib == tlsMitreCornerOf.end()) return false;
     if (ia != tlsMitreCornerOf.end() && ib != tlsMitreCornerOf.end()) {   // corner against corner
         const cert::MitreCorner& kA = ia->second;
         const cert::MitreCorner& kB = ib->second;
+        const auto sA = straightened(kA), sB = straightened(kB);
+        if (cert::cornersLowerBound(sA.corner, ra, sB.corner, rb) - sA.sag - sB.sag >= envelope - ra - rb - cert::kCoordinateGridHalf) return true;
         // each corner's curved continuations against the whole other corner
         for (const auto* ext : {&kB.extA, &kB.extB})
             if (ext->has_value() &&
@@ -1311,7 +1327,12 @@ static bool mitreCornerClears(const Primitive& pa, double ra, const Primitive& p
     const cert::MitreCorner& k = aIsCorner ? ia->second : ib->second;
     const Primitive& other = aIsCorner ? pb : pa;
     const double rCorner = aIsCorner ? ra : rb;
-    const auto v = cert::proveCornerClears(k, rCorner, other, envelope - rCorner - cert::kCoordinateGridHalf);
+    auto v = cert::proveCornerClears(k, rCorner, other, envelope - rCorner - cert::kCoordinateGridHalf);
+    if (!v.clears && (k.extA || k.extB)) {
+        const auto s = straightened(k);
+        const auto w = cert::proveCornerClears(s.corner, rCorner, other, envelope - rCorner - cert::kCoordinateGridHalf + s.sag);
+        if (w.clears) v = w;
+    }
     if (!v.clears && std::getenv("MVB_ENAMEL_LIST")) {
         const gp_Pnt q = cert::evalPrim(other, v.tB);
         std::fprintf(stderr, "[corner-refused] corner '%s' V=(%.6f,%.6f,%.6f) a=(%.4f,%.4f,%.4f) b=(%.4f,%.4f,%.4f) r=%.6f "
@@ -8242,15 +8263,19 @@ size_t filletLeadJunctions(std::vector<Primitive>& prims, std::optional<double> 
         // 0.2335 um; BOPAlgo_ArgumentAnalyzer: SelfIntersect on its two vertices). Such a corner is the mitre it
         // is to within the bend's own sagitta (radius (sec(turn / 2) - 1): 7 nm there). A bend at the wire's own
         // radius has no inner side at all (an apex), and is not this case.
+        // As in appendFilletedPolyline, only where the mitre IS the bend to within OCCT's confusion tolerance: a full bend
+        // whose radius only grazes the wire's (a 90 deg corner with a 34 nm inner side, its apex 0.13 mm off the arc) is a
+        // solid OCCT builds and welds, and keeps its round (ABT #4076).
         const double innerSide = (radius - wireRadius) * std::acos(cosT);
-        if (innerSide > 0.0 && innerSide < 3.0 * Precision::Confusion()) {
+        const double apexOffArc = radius * (1.0 / std::cos(0.5 * std::acos(cosT)) - 1.0);
+        if (innerSide > 0.0 && innerSide < 3.0 * Precision::Confusion() && apexOffArc < Precision::Confusion()) {
             std::ostringstream m;
             m.precision(9);
             m << "the corner of '" << who << "' between '" << a.label << "' and '" << b.label << "' (at " << a.seg.b.X()
               << ", " << a.seg.b.Y() << ", " << a.seg.b.Z() << " m) turns " << std::acos(cosT) * 180.0 / kPi
               << " deg: its bend of " << radius << " m would have an inner side of " << innerSide
               << " m, below what the weld can tell apart (" << 3.0 * Precision::Confusion() << " m), and stands "
-              << radius * (1.0 / std::cos(0.5 * std::acos(cosT)) - 1.0) << " m off the corner";
+              << apexOffArc << " m off the corner";
             finding(FindingKind::SharpCornerBendNotBuildable, who)
                 << m.str() << "; it is drawn sharp (bisection mitre)\n";
             continue;
@@ -8636,6 +8661,552 @@ void appendZDragback(ConductorPath& path, const PlanePt& s, const PlanePt& n, do
                            /*rounded=*/g_roundedLeadCorners || path.isRectangular,
                            /*bendRadius=*/dragbackBendOf(path.winding, path.parallel),
                            std::nullopt, std::nullopt, /*deferDragbackCorners=*/g_roundedLeadCorners && !path.isRectangular);
+}
+
+// ABT #4076: A TURN OVER A RETURN, on a round column (MKF RideShape::LOCAL_BUMP). MKF lays every layer over the returns
+// beneath it and states each as an outline (ConnectionLayout::rideOutlines): circle arcs and straights, tangent to each other,
+// seen along the column axis. MVB++ draws it, and computes no ride of its own. The turns were drawn by the wrap code with their
+// face half displaced (the only shape there was), which gives every place and height MKF states except this one curve; the turns
+// a return lifts are laid again here on their outline, and the returns between the outlines of the two layers they join.
+//
+// The curve as the wire travels it (azimuth growing, x falling on the connection face): RideOutline runs the other way. `s` is
+// the length from its seam, which lies on the column's own circle behind the returns, at x = -r where they leave that free.
+struct RidePiece {
+    bool arc = false;
+    double cx = 0, cz = 0, r = 0;   // of an arc
+    double az0 = 0, az1 = 0;        // the outward normal's azimuth at each end; one value on a straight
+    gp_XYZ a, b;
+    double len = 0;
+};
+struct RidePlace {
+    double s = 0;
+    gp_XYZ p;
+};
+struct RideCurve {
+    const OpenMagnetics::RideOutline& outline;
+    double seam = 0;   // where the curve starts, in RideOutline's `along`
+    std::vector<RidePiece> pieces;
+
+    explicit RideCurve(const OpenMagnetics::RideOutline& o) : outline(o) {
+        const auto& in = o.pieces();
+        const auto column = [&](const OpenMagnetics::RideOutlinePiece& q) { return q.arc && q.disc.x == 0.0 && q.disc.depth == 0.0; };
+        if (in.size() < 2 || !column(in.front()) || !column(in.back()))
+            throw std::logic_error("ConductorBuilder: MKF's ride outline does not start and end on the column's circle");
+        const double r = o.radius(), phiA = in.front().phi1, phiB = in.back().phi0;
+        const double phiSeam = phiA > -0.5 * kPi + 1e-3 ? -0.5 * kPi : 0.5 * (phiA - kPi);
+        seam = r * (phiSeam + kPi);
+        const auto azOf = [](double phi) { return 2.5 * kPi - phi; };   // the connection plane at 5 pi / 2
+        const auto add = [&](const OpenMagnetics::RideDisc& d, double az0, double az1) {
+            const auto at = [&](double az) { return gp_XYZ(d.x + d.radius * std::cos(az), 0.0, -d.depth - d.radius * std::sin(az)); };
+            pieces.push_back({true, d.x, -d.depth, d.radius, az0, az1, at(az0), at(az1), d.radius * (az1 - az0)});
+        };
+        add(in.front().disc, azOf(phiSeam) - kTwoPi, azOf(phiB));
+        for (std::size_t k = in.size() - 1; k-- > 1;) {
+            const auto& q = in[k];
+            if (q.arc) { if (q.length > 1e-12) add(q.disc, azOf(q.phi1), azOf(q.phi0)); }   // no piece of no length
+            else if (q.length > 1e-12)
+                pieces.push_back({false, 0, 0, 0, azOf(q.phi0), azOf(q.phi0), gp_XYZ(q.x1, 0, -q.depth1), gp_XYZ(q.x0, 0, -q.depth0), q.length});
+        }
+        add(in.front().disc, azOf(phiA), azOf(phiSeam));
+    }
+    double length() const { return outline.length(); }
+    RidePlace of(const OpenMagnetics::RideOutlinePlace& place) const {
+        const double s = std::fmod(seam - place.along + 2.0 * length(), length());
+        return {s, gp_XYZ(place.x, 0.0, -place.depth)};
+    }
+    RidePlace atX(double x) const { return of(outline.at_x(x)); }
+};
+
+// `leadBendOf`: the radius MKF bends this conductor's leads at, none where they are drawn sharp.
+static void layTurnsOverReturns(std::vector<ConductorPath>& paths, const OpenMagnetics::ConnectionLayout& layout,
+                                const std::function<std::optional<double>(const ConductorPath&)>& leadBendOf) {
+    if (layout.rideOutlines.empty()) return;   // nothing rides, or MKF draws the displaced half turn (RideShape::HALF_TURN)
+    // "wrap 'A' -> 'B' ...": the two stations a piece runs between.
+    const auto stationsOf = [](const std::string& label) -> std::optional<std::pair<std::string, std::string>> {
+        std::array<std::size_t, 4> quote{};
+        std::size_t from = 0;
+        for (auto& q : quote) {
+            q = label.find('\'', from);
+            if (q == std::string::npos) return std::nullopt;
+            from = q + 1;
+        }
+        return std::make_pair(label.substr(quote[0] + 1, quote[1] - quote[0] - 1), label.substr(quote[2] + 1, quote[3] - quote[2] - 1));
+    };
+    std::map<std::pair<std::string, std::string>, const OpenMagnetics::ConnectionRoute*> returnBetween;
+    std::map<std::pair<std::string, std::size_t>, int> sideOf;
+    for (const auto& route : layout.routes) {
+        sideOf[{route.winding, static_cast<std::size_t>(route.parallel)}] = route.side;
+        if (route.rideReturn) returnBetween[{route.fromTurn, route.toTurn}] = &route;
+    }
+    struct Wrap {
+        std::size_t begin = 0, end = 0;   // its pieces
+        double r = 0;
+        std::pair<std::string, std::string> stations;
+    };
+    for (auto& path : paths) {
+        const auto side = sideOf.find({path.winding, path.parallel});
+        if (side == sideOf.end()) continue;
+        const auto found = layout.rideOutlines.find(side->second);
+        if (found == layout.rideOutlines.end()) continue;
+        const auto& outlines = found->second;
+        if (path.mirrored || path.axisX != 0.0)
+            throw std::logic_error("ConductorBuilder: MKF lays " + path.name + " over returns about the main column, but it is wound " +
+                                   (path.mirrored ? "mirror-handed" : "on a lateral leg"));
+        if (path.seamRot != 0.0) rotatePathAboutY(path, -path.seamRot);   // its own frame: the connection plane at -Z
+        auto& prims = path.prims;
+        std::vector<Wrap> wraps;
+        for (std::size_t i = 0; i < prims.size();) {
+            const auto stations = prims[i].isConnection || prims[i].isLead ? std::nullopt : stationsOf(prims[i].label);
+            if (!stations) { ++i; continue; }
+            Wrap w{i, i, 0.0, *stations};
+            for (; i < prims.size() && !prims[i].isConnection && !prims[i].isLead && stationsOf(prims[i].label) == stations; ++i) {
+                if (prims[i].kind == Primitive::SPIRAL) w.r = std::max(w.r, prims[i].spiral.r0);
+                else if (prims[i].kind == Primitive::ARC3 && std::abs(prims[i].arc.axis.Y()) > 1.0 - 1e-9) w.r = std::max(w.r, prims[i].arc.v0.Modulus());
+            }
+            w.end = i;
+            wraps.push_back(w);
+        }
+        for (std::size_t wi = wraps.size(); wi-- > 0;) {   // back to front: the pieces ahead keep their places
+            const Wrap& w = wraps[wi];
+            const std::string label = "wrap '" + w.stations.first + "' -> '" + w.stations.second + "'";
+            gp_Pnt P0 = primEndpoints(prims[w.begin]).first, P1 = primEndpoints(prims[w.end - 1]).second;
+            // The wrap was drawn climbing evenly round its circle; the lead or the return it meets is at MKF's height, which is
+            // read along the outline. The wrap is laid between those heights.
+            const bool startsMet = w.begin > 0 && (prims[w.begin - 1].isLead || prims[w.begin - 1].isConnection);
+            const bool endsMet = w.end < prims.size() && (prims[w.end].isLead || prims[w.end].isConnection);
+            if (startsMet) P0.SetY(primEndpoints(prims[w.begin - 1]).second.Y());
+            if (endsMet) P1.SetY(primEndpoints(prims[w.end]).first.Y());
+            const auto leavesBy = w.end < prims.size() && prims[w.end].isConnection ? stationsOf(prims[w.end].label) : std::nullopt;
+            const auto landsBy = w.begin > 0 && prims[w.begin - 1].isConnection ? stationsOf(prims[w.begin - 1].label) : std::nullopt;
+            const auto returnOf = [&](const auto& stations) -> const OpenMagnetics::ConnectionRoute* {
+                if (!stations) return nullptr;
+                const auto it = returnBetween.find(*stations);
+                return it == returnBetween.end() ? nullptr : it->second;
+            };
+            const auto *leaving = returnOf(leavesBy), *landing = returnOf(landsBy);
+            const auto& outline = outlines.at(w.r);
+            gp_Pnt laidEnd = primEndpoints(prims[w.end - 1]).second;
+            if (!outline.lifted()) {
+                if (leaving) {
+                    const auto& place = outlines.leaving(*leaving->rideReturn);
+                    if (std::hypot(P1.X() - place.x, P1.Z() + place.depth) > 1e-9)
+                        throw std::runtime_error("ConductorBuilder: '" + label + "' of " + path.name + " ends " +
+                                                 std::to_string(std::hypot(P1.X() - place.x, P1.Z() + place.depth) * 1e6) +
+                                                 " um from where MKF's return leaves it");
+                }
+            } else {
+                const RideCurve curve(outline);
+                const RidePlace from = landing ? curve.of(outlines.landing(*landing->rideReturn)) : curve.atX(P0.X());
+                const RidePlace to = leaving ? curve.of(outlines.leaving(*leaving->rideReturn)) : curve.atX(P1.X());
+                const double L = curve.length(), plane = curve.atX(0.0).s, total = L - from.s + to.s;
+                const auto azAt = [&](double along) { return kPlaneAz + kTwoPi * (from.s + along - plane) / L; };
+                // The heights the wrap was drawn at, by azimuth, which on the outline is the share of the lap. MKF plans the height
+                // of a wrap's end at that end's share, so the ends keep the heights they were drawn at.
+                std::vector<std::pair<double, double>> climb;
+                for (std::size_t i = w.begin; i < w.end; ++i) {
+                    const Primitive& q = prims[i];
+                    double cz = 0.0;
+                    if (q.kind == Primitive::SPIRAL) cz = q.spiral.cz;
+                    else if (q.kind == Primitive::ARC3 && std::abs(q.arc.axis.Y()) > 1.0 - 1e-9) cz = q.arc.c.Z();
+                    else continue;   // the straight between the displaced half and the rest
+                    const auto ends = primEndpoints(q);
+                    const auto knot = [&](const gp_Pnt& e) {
+                        double az = std::atan2(-(e.Z() - cz), e.X());
+                        while (az < (climb.empty() ? 0.0 : climb.back().first - 0.1)) az += kTwoPi;
+                        climb.push_back({az, e.Y()});
+                    };
+                    knot(ends.first);
+                    if (q.kind == Primitive::SPIRAL && q.spiral.levelOut && i > w.begin && i + 1 < w.end) {
+                        // An easing from one climb to the next, microns long, between two kinks once it is laid straight: the
+                        // two climbs run on instead to where they meet, which is half way along it.
+                        const Spiral& ease = q.spiral;
+                        const auto start = climb.back();
+                        climb.back() = {start.first + 0.5 * std::abs(ease.az1 - ease.az0),
+                                        start.second + 0.5 * (2.0 - ease.easeEndRate) * (ease.y1 - ease.y0)};
+                        // the knot before it is the end of the piece the easing follows: the same climb, already met
+                        if (climb.size() > 1 && std::abs(climb[climb.size() - 2].first - start.first) < 1e-9) climb.erase(climb.end() - 2);
+                        continue;
+                    }
+                    if (i > w.begin && prims[i - 1].kind == Primitive::SPIRAL && prims[i - 1].spiral.levelOut && i > w.begin + 1) climb.pop_back();
+                    knot(ends.second);
+                }
+                if (climb.size() < 2) throw std::logic_error("ConductorBuilder: '" + label + "' of " + path.name + " has no arc about its column");
+                const std::pair<double, double> drawnFrom = climb.front(), drawnTo = climb.back();
+                climb.front() = {azAt(0.0), P0.Y()};
+                climb.back() = {azAt(total), P1.Y()};
+                // Between them the climb is even, but for a wrap that goes on past its crossing to a return or a lead: it is at its
+                // station there, on the connection plane, and travels on from it as MKF says. The wrap drawn round the circle
+                // reached that height where the circle has it.
+                const double crossing = kPlaneAz + kTwoPi;
+                std::optional<double> station;
+                for (std::size_t k = 1; k + 1 < climb.size(); ++k) {
+                    const double before = (climb[k].second - (k == 1 ? drawnFrom : climb[k - 1]).second) / (climb[k].first - (k == 1 ? drawnFrom : climb[k - 1]).first);
+                    std::size_t n = k + 1;
+                    while (n + 1 < climb.size() && climb[n].first - climb[k].first < 1e-9) ++n;
+                    const auto& next = n + 1 == climb.size() ? drawnTo : climb[n];
+                    const double after = (next.second - climb[k].second) / (next.first - climb[k].first);
+                    if (std::isfinite(before) && std::isfinite(after) && std::abs(before - after) > 1e-10) station = climb[k].second;
+                }
+                climb = {climb.front(), climb.back()};
+                if (station && climb.back().first > crossing + 1e-9) climb.insert(climb.begin() + 1, {crossing, *station});
+                // Both ends moved along the wrap's climb, not off it: by no more than its steepest slope over the angle they moved.
+                double steepest = 0.0;
+                for (std::size_t k = 1; k < climb.size(); ++k)
+                    steepest = std::max(steepest, std::abs((climb[k].second - climb[k - 1].second) / (climb[k].first - climb[k - 1].first)));
+                for (const auto& [was, is] : {std::pair{drawnFrom, climb.front()}, std::pair{drawnTo, climb.back()}})
+                    if (std::abs(is.second - was.second) > steepest * std::abs(is.first - was.first) + 1e-6)
+                        throw std::runtime_error("ConductorBuilder: '" + label + "' of " + path.name + " was drawn to " + std::to_string(was.second * 1e3) +
+                                                 " mm, but what it meets over the returns is at " + std::to_string(is.second * 1e3) + " mm");
+                // The outline's pieces this wrap runs along, end to end.
+                std::vector<RidePiece> way;
+                {
+                    double s = -from.s;
+                    for (int lap = 0; lap < 2; ++lap)
+                        for (RidePiece q : curve.pieces) {
+                            const double f = std::max(0.0, -s / q.len), t = std::min(1.0, (total - s) / q.len);
+                            s += q.len;
+                            if (!(t - f > 1e-9 && t > 0 && f < 1)) continue;
+                            const double shift = q.arc && lap == 0 ? -kTwoPi : 0.0, az0 = q.az0, az1 = q.az1;
+                            const gp_XYZ a = q.a, b = q.b;
+                            q.az0 = az0 + (az1 - az0) * f + shift;
+                            q.az1 = az0 + (az1 - az0) * t + shift;
+                            if (!q.arc) { q.a = a + (b - a) * f; q.b = a + (b - a) * t; }
+                            q.len *= t - f;
+                            way.push_back(q);
+                        }
+                }
+                // BENDS WITH NEXT TO NOTHING BETWEEN THEM ARE ONE BEND (ABT #4076). Two returns under the turn half a micron
+                // apart part one bend into two; a piece shorter than the coating is thick has no caps its neighbours can meet
+                // (the rule of filletHelixCorners' all-bend step). The one bend is the round between the same two straights,
+                // as wide as takes in both: outside each, by about an eighth of what stood between times the turn.
+                // So is a straight shorter than both bends it parts: unserved litz has next to no coating to go by.
+                if (!path.isRectangular)
+                    for (std::size_t i = 0; i + 1 < way.size(); ++i) {
+                        const double coating = coatedRadiusOf(path) - path.wireRadius;
+                        const auto isSliver = [&](std::size_t k) {
+                            if (way[k].len < coating) return true;
+                            return !way[k].arc && k > 0 && k + 1 < way.size() && way[k - 1].arc && way[k + 1].arc &&
+                                   way[k].len < std::min(way[k - 1].len, way[k + 1].len);
+                        };
+                        const auto isRun = [&](std::size_t k) { return !way[k].arc && !isSliver(k); };
+                        if (!isRun(i)) continue;
+                        std::size_t j = i + 1;
+                        bool sliver = false, bends = true;
+                        for (; j < way.size() && !isRun(j); ++j) {
+                            if (isSliver(j)) sliver = true;
+                            else if (way[j].r >= w.r - 1e-9) bends = false;   // the turn's own circle: what a corner stands on
+                        }
+                        if (j == way.size() || j < i + 3 || !sliver || !bends) continue;
+                        RidePiece &in = way[i], &out = way[j];
+                        const gp_XYZ u = (in.b - in.a) / in.len, v = (out.b - out.a) / out.len;
+                        double az0 = 0.0, az1 = 0.0;
+                        bool first = true;
+                        for (std::size_t k = i + 1; k < j; ++k)
+                            if (way[k].arc) { if (first) az0 = way[k].az0; first = false; az1 = way[k].az1; }
+                        const double turn = az1 - az0;
+                        if (first || !(std::abs(turn) > 1e-9 && std::abs(turn) < kPi)) continue;
+                        const double cross = u.X() * v.Z() - u.Z() * v.X();
+                        const gp_XYZ gap = out.a - in.b;
+                        const double fromIn = (gap.X() * v.Z() - gap.Z() * v.X()) / cross, toOut = (u.X() * gap.Z() - u.Z() * gap.X()) / cross;
+                        const double tangent = std::max(fromIn, toOut), backIn = tangent - fromIn, onOut = tangent - toOut;
+                        if (!(fromIn > 0.0 && toOut > 0.0 && backIn < in.len && onOut < out.len)) continue;
+                        RidePiece one = way[i + 1];
+                        in.b -= u * backIn;   in.len -= backIn;
+                        out.a += v * onOut;   out.len -= onOut;
+                        one.arc = true;
+                        one.az0 = az0;
+                        one.az1 = az1;
+                        one.r = tangent / std::tan(0.5 * std::abs(turn));
+                        one.len = one.r * std::abs(turn);
+                        one.cx = in.b.X() - one.r * std::cos(az0);
+                        one.cz = in.b.Z() + one.r * std::sin(az0);
+                        way.erase(way.begin() + static_cast<long>(i + 2), way.begin() + static_cast<long>(j));
+                        way[i + 1] = one;
+                    }
+                // Likewise a bend that a sliver of a straight parts from the turn's own circle: it runs onto the circle, tangent to
+                // both, from the same place on the straight before it.
+                if (const double coating = path.isRectangular ? 0.0 : coatedRadiusOf(path) - path.wireRadius; coating > 0.0)
+                    for (std::size_t k = 1; k + 1 < way.size(); ++k) {
+                        if (way[k].arc || way[k].len >= coating) continue;
+                        const auto onto = [&](std::size_t run, std::size_t bend, std::size_t circle, bool runFirst) {
+                            RidePiece &line = way[run], &b = way[bend], &c = way[circle];
+                            if (line.arc || line.len < coating || !b.arc || b.r >= w.r - 1e-9 || !c.arc || std::abs(c.r - w.r) > 1e-9) return false;
+                            const double az = runFirst ? b.az0 : b.az1;
+                            const gp_XYZ n(std::cos(az), 0.0, -std::sin(az)), at = runFirst ? line.b : line.a, d = at - gp_XYZ(c.cx, 0.0, c.cz);
+                            // its centre lies r behind `at` and c.r - r from the circle's
+                            const double r = (c.r * c.r - (d.X() * d.X() + d.Z() * d.Z())) / (2.0 * (c.r - (d.X() * n.X() + d.Z() * n.Z())));
+                            if (!(r > 0.0 && r < c.r)) return false;
+                            const double cx = at.X() - r * n.X(), cz = at.Z() - r * n.Z();
+                            double touch = std::atan2(-(cz - c.cz), cx - c.cx);
+                            const double far = runFirst ? c.az1 : c.az0;
+                            while (touch < az - kPi) touch += kTwoPi;
+                            while (touch > az + kPi) touch -= kTwoPi;
+                            if (!((touch - az) * (far - touch) > 0.0 && std::abs(far - touch) * c.r >= coating)) return false;
+                            b.cx = cx; b.cz = cz; b.r = r;
+                            if (runFirst) { b.az1 = touch; c.az0 = touch; } else { b.az0 = touch; c.az1 = touch; }
+                            b.len = r * std::abs(b.az1 - b.az0);
+                            c.len = c.r * std::abs(c.az1 - c.az0);
+                            return true;
+                        };
+                        const bool done = (k >= 2 && onto(k - 2, k - 1, k + 1, true)) || (k + 2 < way.size() && onto(k + 2, k + 1, k - 1, false));
+                        if (done) { way.erase(way.begin() + static_cast<long>(k)); --k; }
+                    }
+                // The climb by length along the way: even from end to end, or from each end to the station.
+                std::optional<std::pair<std::size_t, double>> stationOn;   // its piece, and how far along: length on a straight, angle on a bend
+                if (climb.size() == 3) {
+                    const double before = (climb[1].second - climb[0].second) / (climb[1].first - climb[0].first);
+                    const double after = (climb[2].second - climb[1].second) / (climb[2].first - climb[1].first);
+                    double rest = (climb[1].first - azAt(0.0)) / kTwoPi * L;
+                    if (std::abs(before - after) > 1e-10)
+                        for (std::size_t k = 0; k < way.size() && !stationOn; ++k) {
+                            if (rest <= way[k].len) stationOn = {k, way[k].arc ? rest / way[k].r : rest};
+                            rest -= way[k].len;
+                        }
+                }
+                struct Knot { double s, y; };
+                const auto knotsOf = [&](const std::vector<RidePiece>& pieces) {
+                    std::vector<Knot> knots{{0.0, P0.Y()}};
+                    double s = 0.0;
+                    for (std::size_t k = 0; k < pieces.size(); ++k) {
+                        if (stationOn && stationOn->first == k) {
+                            // a straight's start may have moved along it
+                            const double at = pieces[k].arc ? stationOn->second * pieces[k].r
+                                                            : stationOn->second - (pieces[k].a - way[k].a).Modulus();
+                            const double joint = at < 1e-9 ? 0.0 : at > pieces[k].len - 1e-9 ? pieces[k].len : at;
+                            if (s + joint > 1e-9) knots.push_back({s + joint, *station});
+                        }
+                        s += pieces[k].len;
+                    }
+                    if (s - knots.back().s < 1e-9) knots.pop_back();
+                    knots.push_back({s, P1.Y()});
+                    return knots;
+                };
+                // A TURN'S LEVEL STRAIGHT BESIDE A CORNER IS ALL BEND. MKF keeps the outline level beside a lead's or a return's
+                // corner for exactly the corner's bend radius. The wire climbs along that straight, so the bend's tangent stops
+                // short of the straight's other end, by 1.7 nm to 2.6 um, and a ring that wide stood between the corner's bend
+                // and the outline's (06_llc's welded build crashed on them). The outline's bend there is the round between two
+                // straights: drawn wider by that rest / tan(turn / 2), about the same two lines, both its ends move out by the
+                // rest and the corner's bend meets it. The wire moves by rest x tan(turn / 4) at most, and the corner's bend
+                // keeps MKF's radius.
+                const auto cornerTake = [&](bool atEnd, double slope) -> std::optional<double> {
+                    double bend = 0.0;
+                    gp_XYZ corner;   // the way the wire goes beyond the wrap's end, or comes to its start
+                    const std::size_t next = atEnd ? w.end : w.begin - 1;
+                    if (!g_roundedLeadCorners || path.isRectangular) return std::nullopt;
+                    if (atEnd ? leaving != nullptr : landing != nullptr) {
+                        const auto& ret = *(atEnd ? leaving : landing)->rideReturn;
+                        const auto &foot = outlines.foot(ret), &place = atEnd ? outlines.leaving(ret) : outlines.landing(ret);
+                        corner = gp_XYZ(foot.x - place.x, 0.0, place.depth - foot.depth) * (atEnd ? 1.0 : -1.0);
+                        bend = dragbackBendOf(path.winding, path.parallel);
+                    }
+                    else if ((atEnd || w.begin > 0) && next < prims.size() && prims[next].isLead && prims[next].kind == Primitive::SEG) {
+                        const auto planned = leadBendOf(path);
+                        if (!planned) return std::nullopt;
+                        corner = prims[next].seg.b.XYZ() - prims[next].seg.a.XYZ();
+                        bend = *planned;
+                    }
+                    else return std::nullopt;
+                    const RidePiece& flat = atEnd ? way.back() : way.front();
+                    if (flat.arc || corner.Modulus() < 1e-12) return std::nullopt;
+                    gp_XYZ along = flat.b - flat.a;
+                    along.SetY(0.0);
+                    along /= along.Modulus();
+                    const double climbing = std::sqrt(1.0 + slope * slope);
+                    const double cosT = std::clamp((along.Dot(corner) + slope * corner.Y()) / (climbing * corner.Modulus()), -1.0, 1.0);
+                    if (cosT > 1.0 - 1e-9 || cosT < -1.0 + 1e-9) return std::nullopt;
+                    const double rest = flat.len - bend * std::sqrt((1.0 - cosT) / (1.0 + cosT)) / climbing;   // seen along the column
+                    // The straight MKF made for this bend, to its 1 nm grid; or one so near it that what is left is shorter than
+                    // the coating is thick (the rule of filletHelixCorners' all-bend step).
+                    const bool madeForIt = std::abs(flat.len - bend) <= 1e-9;
+                    if (!(rest > 1e-12 && (madeForIt || rest < bend - path.wireRadius))) return std::nullopt;
+                    return rest;
+                };
+                std::vector<RidePiece> drawn = way;
+                std::vector<Knot> knots = knotsOf(drawn);
+                double restStart = 0.0, restEnd = 0.0;
+                for (int round = 0;; ++round) {   // the slope feels the change of length, by less each time
+                    const double slopeStart = (knots[1].y - knots[0].y) / (knots[1].s - knots[0].s);
+                    const double slopeEnd = (knots.back().y - knots[knots.size() - 2].y) / (knots.back().s - knots[knots.size() - 2].s);
+                    const double newStart = cornerTake(false, slopeStart).value_or(0.0), newEnd = cornerTake(true, slopeEnd).value_or(0.0);
+                    if (std::abs(newStart - restStart) < 1e-14 && std::abs(newEnd - restEnd) < 1e-14) break;
+                    if (round == 20)
+                        throw std::runtime_error("ConductorBuilder: '" + label + "' of " + path.name + " finds no bend that meets its corner's");
+                    restStart = newStart;
+                    restEnd = newEnd;
+                    drawn = way;
+                    const auto widen = [&](bool atEnd, double rest) {
+                        const std::size_t n = drawn.size();
+                        if (!(rest > 0.0) || n < 3) return;
+                        RidePiece &flat = atEnd ? drawn[n - 1] : drawn[0], &bend = atEnd ? drawn[n - 2] : drawn[1], &run = atEnd ? drawn[n - 3] : drawn[2];
+                        if (!bend.arc || run.arc || !(rest < run.len)) return;
+                        const double turn = std::abs(bend.az1 - bend.az0);
+                        if (!(turn > 1e-9 && turn < kPi)) return;
+                        const gp_XYZ onFlat = (flat.b - flat.a) * (rest / flat.len), onRun = (run.b - run.a) * (rest / run.len);
+                        gp_XYZ &flatEnd = atEnd ? flat.a : flat.b, &runEnd = atEnd ? run.b : run.a;
+                        flatEnd += atEnd ? onFlat : onFlat.Reversed();
+                        runEnd -= atEnd ? onRun : onRun.Reversed();
+                        flat.len -= rest;
+                        run.len -= rest;
+                        bend.r += rest / std::tan(0.5 * turn);
+                        bend.len = bend.r * turn;
+                        const double az = atEnd ? bend.az1 : bend.az0;   // the normal of the level straight: (cos, -sin)
+                        bend.cx = flatEnd.X() - bend.r * std::cos(az);
+                        bend.cz = flatEnd.Z() + bend.r * std::sin(az);
+                    };
+                    widen(false, restStart);
+                    widen(true, restEnd);
+                    knots = knotsOf(drawn);
+                }
+                const auto heightAt = [&](double s) {
+                    std::size_t i = 1;
+                    while (i + 1 < knots.size() && knots[i].s < s) ++i;
+                    return knots[i - 1].y + (knots[i].y - knots[i - 1].y) * (s - knots[i - 1].s) / (knots[i].s - knots[i - 1].s);
+                };
+                std::vector<Primitive> laid;
+                double s = 0.0;
+                for (const auto& q : drawn) {
+                    std::vector<double> at{0.0, 1.0};
+                    if (knots.size() == 3) {
+                        const double t = (knots[1].s - s) / q.len;
+                        if (t * q.len > 1e-9 && (1.0 - t) * q.len > 1e-9) at.insert(at.begin() + 1, t);
+                    }
+                    // THE STATION ON A BEND IS EASED (ABT #4076). Between two straights the change of climb is a mitre; two arcs have
+                    // no end planes that meet in one, and each tube ran 0.001 mm3 into the other (06_llc, 1.6 degrees). The climb
+                    // goes linearly from one slope to the other, as easeHelixKink does it: over a wire's diameter, or as much as
+                    // the bend has on the shorter side of the station beside its corner, and no tighter than the wire is bent.
+                    double easeEndRate = 0.0;
+                    bool eased = false;
+                    // Not beside a lead: its corner is certified against the wires next to it as they lie on MKF's climb, and eased the
+                    // wire is up to half x turn / 4 off it.
+                    const bool besideLead = (&q == &drawn.front() && w.begin > 0 && prims[w.begin - 1].isLead) ||
+                                            (&q == &drawn.back() && w.end < prims.size() && prims[w.end].isLead);
+                    if (q.arc && at.size() == 3 && !path.isRectangular && !besideLead) {
+                        // What the climb may be eased over on each side: not the wire a return's corner is bent from. MKF keeps one and
+                        // a half bends there (RideOutlines), for the shared, wider radius of an all-bend step (ABT #2474); a tangent
+                        // is that much longer than its bend as the wire climbs into it.
+                        const auto cornerTakes = [&](const Knot& p0, const Knot& p1) {
+                            return 1.5 * dragbackBendOf(path.winding, path.parallel) *
+                                   std::tan(0.25 * kPi + 0.5 * std::atan(std::abs((p1.y - p0.y) / (p1.s - p0.s))));
+                        };
+                        const double start = at[1] * q.len, end = (1.0 - at[1]) * q.len;
+                        const double before = start - (&q == &drawn.front() && startsMet ? cornerTakes(knots[0], knots[1]) : 0.0);
+                        const double after = end - (&q == &drawn.back() && endsMet ? cornerTakes(knots[1], knots[2]) : 0.0);
+                        const double shorter = std::min(before, after), coating = coatedRadiusOf(path) - path.wireRadius;
+                        double half = path.wireRadius;
+                        if (shorter - half < coating) half = shorter;   // nothing shorter than the coating is left beside it
+                        const double in = (knots[1].y - knots[0].y) / (knots[1].s - knots[0].s), out = (knots[2].y - knots[1].y) / (knots[2].s - knots[1].s);
+                        const double mean = 0.5 * (in + out);
+                        // A real corner (over 0.05 rad, as emitRectColumn's and the caps') stays the mitre it is: eased, the wire
+                        // would leave MKF's climb by half x turn / 4, tens of microns into the wire beside it (P 36/22, 27 degrees).
+                        const bool nearlyStraight = std::abs(std::atan(out) - std::atan(in)) < 0.05;
+                        if (nearlyStraight && half > coating &&
+                            2.0 * half >= dragbackBendOf(path.winding, path.parallel) * std::abs(out - in) && std::abs(mean) > 1e-12) {
+                            const double mid = at[1], h = half / q.len;
+                            const double lo = half == start ? 0.0 : mid - h, hi = half == end ? 1.0 : mid + h;
+                            at = {lo, hi};
+                            if (lo > 0.0) at.insert(at.begin(), 0.0);
+                            if (hi < 1.0) at.push_back(1.0);
+                            easeEndRate = out / mean;
+                            eased = true;
+                        }
+                    }
+                    const double station0 = knots.size() == 3 ? knots[1].s - s : 0.0;
+                    for (std::size_t k = 0; k + 1 < at.size(); ++k) {
+                        const double f = at[k], t = at[k + 1], ya = heightAt(s + f * q.len), yb = heightAt(s + t * q.len);
+                        const bool eases = eased && f * q.len < station0 - 1e-9 && t * q.len > station0 + 1e-9;
+                        Primitive pr;
+                        if (q.arc) {
+                            pr.kind = Primitive::SPIRAL;
+                            pr.spiral = {q.cx, q.cz, q.r, ya, q.az0 + (q.az1 - q.az0) * f, q.r, yb, q.az0 + (q.az1 - q.az0) * t};
+                            if (eases) {
+                                pr.spiral.levelOut = true;
+                                pr.spiral.easeEndRate = easeEndRate;
+                            }
+                        } else {
+                            gp_XYZ A = q.a + (q.b - q.a) * f, B = q.a + (q.b - q.a) * t;
+                            A.SetY(ya); B.SetY(yb);
+                            pr.kind = Primitive::SEG;
+                            pr.seg = Seg{gp_Pnt(A), gp_Pnt(B)};
+                        }
+                        pr.label = label + (q.arc && q.cx == 0.0 && q.cz == 0.0 ? "" : " (over dragback)");
+                        pr.turnOrdinal = prims[w.begin].turnOrdinal;
+                        pr.overReturns = true;
+                        laid.push_back(pr);
+                    }
+                    s += q.len;
+                }
+                // A lead that meets the turn on an arc meets its terminal stub: its corner is TerminalFillet's, as on a turn nothing
+                // lifts. On a straight it is filletLeadJunctions'.
+                if (w.begin > 0 && prims[w.begin - 1].isLead && laid.front().kind == Primitive::SPIRAL) laid.front().label += " (terminal stub)";
+                if (w.end < prims.size() && prims[w.end].isLead && laid.back().kind == Primitive::SPIRAL) laid.back().label += " (terminal stub)";
+                // The lead of a terminal wrap ends on the outline: what stands between the turn and the lead's run along the depth
+                // (a leg along the column and its corner) moves with the turn, and that run takes up the change of depth.
+                const auto deepen = [&](bool exit, const gp_XYZ& at, const gp_Pnt& was) {
+                    const std::size_t first = exit ? w.end : w.begin - 1;
+                    if ((!exit && w.begin == 0) || first >= prims.size() || !prims[first].isLead) return;
+                    const double deeper = at.Z() - was.Z();
+                    for (std::size_t j = first;; j += exit ? 1 : static_cast<std::size_t>(-1)) {
+                        if (j >= prims.size() || !prims[j].isLead)
+                            throw std::runtime_error("ConductorBuilder: the lead at '" + label + "' of " + path.name + " has no run along the depth");
+                        Primitive& q = prims[j];
+                        if (q.kind == Primitive::ARC3) { q.arc.c.SetZ(q.arc.c.Z() + deeper); continue; }
+                        if (q.kind != Primitive::SEG)
+                            throw std::runtime_error("ConductorBuilder: the lead at '" + label + "' of " + path.name + " starts with a piece that is neither straight nor an arc");
+                        const gp_XYZ run = q.seg.b.XYZ() - q.seg.a.XYZ();
+                        gp_Pnt &nearEnd = exit ? q.seg.a : q.seg.b, &farEnd = exit ? q.seg.b : q.seg.a;
+                        nearEnd.SetZ(nearEnd.Z() + deeper);
+                        if (std::abs(run.Z()) > 0.5 * run.Modulus()) {
+                            if ((q.seg.b.Z() - q.seg.a.Z()) * run.Z() <= 0.0)
+                                throw std::runtime_error("ConductorBuilder: the lead's run at '" + label + "' of " + path.name + " is shorter than its change of depth over the returns");
+                            return;
+                        }
+                        farEnd.SetZ(farEnd.Z() + deeper);
+                    }
+                };
+                deepen(true, to.p, P1);
+                deepen(false, from.p, P0);
+                prims.erase(prims.begin() + static_cast<long>(w.begin), prims.begin() + static_cast<long>(w.end));
+                prims.insert(prims.begin() + static_cast<long>(w.begin), laid.begin(), laid.end());
+                laidEnd = gp_Pnt(to.p.X(), P1.Y(), to.p.Z());
+            }
+            if (leaving) {   // the return after this wrap: out to its lane, along it, and out to the turn it lands on
+                std::size_t e = w.begin;
+                while (e < prims.size() && !prims[e].isConnection) ++e;
+                std::size_t f = e;
+                while (f < prims.size() && prims[f].isConnection) ++f;
+                const std::size_t ordinal = prims[e].turnOrdinal;
+                const double yLow = f < prims.size() ? primEndpoints(prims[f]).first.Y() : primEndpoints(prims[f - 1]).second.Y();
+                const auto &foot = outlines.foot(*leaving->rideReturn), &land = outlines.landing(*leaving->rideReturn);
+                const std::vector<gp_Pnt> corners{laidEnd, gp_Pnt(foot.x, laidEnd.Y(), -foot.depth), gp_Pnt(foot.x, yLow, -foot.depth),
+                                                  gp_Pnt(land.x, yLow, -land.depth)};
+                std::vector<Primitive> chain;
+                appendFilletedPolyline(chain, corners, path.wireRadius, "wrap '" + leavesBy->first + "' -> '" + leavesBy->second + "' (dragback)",
+                                       ordinal, false, true, true, dragbackBendOf(path.winding, path.parallel), std::nullopt, std::nullopt,
+                                       g_roundedLeadCorners && !path.isRectangular);
+                prims.erase(prims.begin() + static_cast<long>(e), prims.begin() + static_cast<long>(f));
+                prims.insert(prims.begin() + static_cast<long>(e), chain.begin(), chain.end());
+            }
+        }
+        // A link that steps straight from one layer to the next joins the two turns where they now are.
+        for (std::size_t i = 1; i + 1 < prims.size(); ++i) {
+            Primitive& q = prims[i];
+            if (!q.isConnection || q.kind != Primitive::SEG || prims[i - 1].isConnection || prims[i + 1].isConnection) continue;
+            q.seg.a = primEndpoints(prims[i - 1]).second;
+            q.seg.b = primEndpoints(prims[i + 1]).first;
+        }
+        for (std::size_t i = 0; i + 1 < prims.size(); ++i) {
+            const double gap = primEndpoints(prims[i]).second.Distance(primEndpoints(prims[i + 1]).first);
+            if (gap > 1e-9) {
+                const gp_Pnt from = primEndpoints(prims[i]).second, to = primEndpoints(prims[i + 1]).first;
+                std::ostringstream m;
+                m << std::setprecision(9) << "ConductorBuilder: laid over the returns, " << path.name << " has a gap of " << gap * 1e6
+                  << " um between '" << prims[i].label << "' ending at (" << from.X() * 1e3 << ", " << from.Y() * 1e3 << ", " << from.Z() * 1e3
+                  << ") mm and '" << prims[i + 1].label << "' starting at (" << to.X() * 1e3 << ", " << to.Y() * 1e3 << ", " << to.Z() * 1e3 << ") mm";
+                throw std::runtime_error(m.str());
+            }
+        }
+        if (path.seamRot != 0.0) rotatePathAboutY(path, path.seamRot);
+    }
 }
 
 std::vector<Primitive> buildZEndRun(const PlanePt& s, const PlanePt& n, double azA, double azOff,
@@ -20095,6 +20666,51 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         };
         const bool translateSiblingIn = siblingSharesSlot(leadAzIn, azEntrance);
         const bool translateSiblingOut = siblingSharesSlot(leadAzOut, azExit);
+        // ABT #4076: HOW FAR ROUND ITS LAP A TURN IS where it meets a lead or a return, as an angle past the connection plane:
+        // its height is that share of its advance. Round the column's own circle it is the azimuth. A turn that lies over a
+        // return goes round MKF's outline, a longer way, and the share is of that length (Coil::terminal_lane_along).
+        const OpenMagnetics::RideOutlines* rideOutlines = nullptr;
+        if (effectivelyRound)
+            for (const auto& r : connectionLayout.routes)
+                if (r.winding == ct.winding && static_cast<size_t>(r.parallel) == ct.parallel)
+                    if (const auto it = connectionLayout.rideOutlines.find(r.side); it != connectionLayout.rideOutlines.end())
+                        rideOutlines = &it->second;
+        auto lapShareOf = [&](const OpenMagnetics::RideOutline& outline, const OpenMagnetics::RideOutlinePlace& place) {
+            return kTwoPi * (outline.crossing() - place.along) / outline.length();
+        };
+        auto lapOf = [&](double az, double r) {
+            const double off = std::remainder(az - kPlaneAz, kTwoPi);
+            if (rideOutlines == nullptr || !rideOutlines->at(r).lifted()) return off;
+            const auto& outline = rideOutlines->at(r);
+            return lapShareOf(outline, outline.at_x(r * std::cos(az)));
+        };
+        // ... where the return from turn i leaves it, or lands on the next one (`circle`: the azimuth, on a turn nothing lifts).
+        auto lapAtReturn = [&](size_t i, bool landing, double circle) {
+            const double off = std::remainder(circle - kPlaneAz, kTwoPi);
+            const double r = station(turns[landing ? i + 1 : i]).x;
+            if (rideOutlines == nullptr || !rideOutlines->at(r).lifted()) return off;
+            for (const auto& route : connectionLayout.routes)
+                if (route.rideReturn && route.fromTurn == turns[i]->get_name() && route.toTurn == turns[i + 1]->get_name())
+                    return lapShareOf(rideOutlines->at(r), landing ? rideOutlines->landing(*route.rideReturn)
+                                                                   : rideOutlines->leaving(*route.rideReturn));
+            throw std::runtime_error("ConductorBuilder: MKF lays " + path.name + " over returns but gives the return '" +
+                                     turns[i]->get_name() + "' -> '" + turns[i + 1]->get_name() + "' no place on their outlines");
+        };
+        // Where a round lead leaves a lifted turn level and square, MKF's route states that height itself.
+        auto mkfLevelAttachY = [&](bool entrance, double r) -> std::optional<double> {
+            if (rideOutlines == nullptr || rectWire || !rideOutlines->at(r).lifted()) return std::nullopt;
+            for (const auto& route : connectionLayout.routes) {
+                if (route.winding != ct.winding || static_cast<size_t>(route.parallel) != ct.parallel ||
+                    route.kind != (entrance ? OpenMagnetics::ConnectionKind::TERMINAL_ENTRANCE : OpenMagnetics::ConnectionKind::TERMINAL_EXIT))
+                    continue;
+                if (!route.exitSlot || route.rowEndX || route.rampLength || route.slotRampLength || route.liftLength || route.axialLead ||
+                    route.tangentDeparture || route.laneTangential.value_or(false) || route.waypoints.size() != 2 ||
+                    route.waypoints[0].at(1) != route.waypoints[1].at(1))   // along the column first: its first point is the crossing's
+                    return std::nullopt;
+                return (entrance ? route.waypoints.back() : route.waypoints.front()).at(1);
+            }
+            return std::nullopt;
+        };
         // ABT #685 ENTRANCE ATTACH (Alf, 2026-08-15): the mirror of exitAttachY. MKF's station is
         // the height at the CONNECTION PLANE, but the first wrap STARTS at its fan slot, delta
         // degrees before the plane — the helix is genuinely one pitch-per-degree LOWER there.
@@ -20110,7 +20726,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             const PlanePt t0 = station(turns[0]), t1 = station(turns[1]);
             if (std::abs(t1.x - t0.x) <= wireRadius &&
                 std::abs(kPlaneAz - azEntrance) > 1e-9) {
-                entranceAttachY = t0.y - (t1.y - t0.y) * (kPlaneAz - azEntrance) / kTwoPi;
+                entranceAttachY = mkfLevelAttachY(true, t0.x).value_or(t0.y + (t1.y - t0.y) * lapOf(azEntrance, t0.x) / kTwoPi);
             }
         }
         // ABT #2274 (Alf, 2026-11-09, decision 2): MKF starts this round entrance's first wrap ON its crossing row at its
@@ -20196,7 +20812,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // wound under it forces (travelling level, a tightly packed layer's next turn met it from below: the
                 // sweep design transformer_EER_LITZ, 4.0 um of enamel overlap). That travel is the wrap's last piece
                 // (appendRoundWrap's climbAfter); the height here stays the station's.
-                endY = nw.y + (nw.y - sw.y) * std::min(0.0, crossAz[i + 1] - crossAz[i]) / kTwoPi;
+                double share = crossAz[i + 1] - crossAz[i];
+                // Over a return, the share of the lap from the connection plane, where the station is, as MKF counts it.
+                if (rideOutlines != nullptr && rideOutlines->at(nw.x).lifted())
+                    share = zDragbackAzimuth.count(i + 1) ? lapAtReturn(i + 1, false, crossAz[i + 1]) : lapOf(crossAz[i + 1], nw.x);
+                endY = nw.y + (nw.y - sw.y) * std::min(0.0, share) / kTwoPi;
+                if (i + 2 == nEmit) endY = mkfLevelAttachY(false, nw.x).value_or(endY);
             }
             return endY;
         };
@@ -20805,7 +21426,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     if (i + 2 < nEmit) {
                         const PlanePt after = station(turns[i + 2]);
                         if (std::abs(after.x - nxt.x) <= wireRadius) {
-                            const double rem = std::remainder(landAz - kPlaneAz, kTwoPi);
+                            const double rem = lapAtReturn(i, true, landAz);
                             nDest.y = nxt.y + (after.y - nxt.y) * rem / kTwoPi;
                             landingAttach[i + 1] = nDest.y;
                         }
@@ -20828,7 +21449,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                             // they are capped the same way or the chain opens a gap there.
                             // ABT #2645: ... and past the plane both gain what MKF has the wire gain on its way to
                             // the lane (ConnectionRoute::laneClimb; see the wrap's climbAfter).
-                            const double off = std::remainder(crossAz[i] - kPlaneAz, kTwoPi);
+                            const double off = lapAtReturn(i, false, crossAz[i]);
                             sSrc.y = s.y + (s.y - before.y) * std::min(0.0, off) / kTwoPi + (off > 0.0 ? zDragbackClimb.at(i) : 0.0);
                         }
                     }
@@ -20994,7 +21615,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // must be, and says why if it is not; every other wrap-to-wrap joint is eased where it is such a pair
                 // (the isolated buck-boost: 23 joints bridged at 1e-6 to 0.03 deg, wraps whose stretch to their own
                 // crossing gives each its own pitch).
-                if (primsBeforeRoundWrap > 0 && path.prims.size() > primsBeforeRoundWrap && i > 0) {
+                // Not on a turn that lies over returns (ABT #4076): there the joint stands on a straight, where the easing piece
+                // is one more straight, microns long, between two kinks instead of one (webfly_Z: 11 um at 1.2 deg).
+                const bool overReturns = rideOutlines != nullptr && rideOutlines->at(nxt.x).lifted();
+                if (!overReturns && primsBeforeRoundWrap > 0 && path.prims.size() > primsBeforeRoundWrap && i > 0) {
                     const double plannedBend = plannedWireBendRadius(ct.winding, ct.parallel);
                     easeHelixKink(path.prims, primsBeforeRoundWrap - 1, plannedBend, wireRadius, path.name,
                                   /*report=*/roundRowEnd || (i == 1 && rowStartRoute));
@@ -21780,6 +22404,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // winding that touches the core is a consequence of what the user asked for, not a defect the
     // builder gets to veto. What the builder DOES owe is not to PLACE a connection there itself,
     // which is the planner's job (see planZEndRuns) and is enforced there, at placement time.
+    layTurnsOverReturns(paths, connectionLayout, [&](const ConductorPath& p) {
+        return leadCornersRound(p.winding, p.parallel) ? std::optional<double>(leadBendFor(p.winding, p.parallel, p.wireRadius))
+                                                       : std::nullopt;
+    });
     if (std::getenv("MVB_CORE_CLEARANCE") && !opts.coreObstacles.empty()) {
         std::vector<std::string> hits;
         for (const auto& p : paths) {

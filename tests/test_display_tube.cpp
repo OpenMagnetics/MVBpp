@@ -1,6 +1,7 @@
 // The display tube (ABT #2489): a conductor's display drawing triangulated straight from its path, no CAD solids.
 // What is asserted is the drawn surface itself: that it is closed, where it lies, and how much it encloses.
 #include <catch2/catch_test_macros.hpp>
+#include "support/Settings.h"
 #include <catch2/generators/catch_generators.hpp>
 
 #include "mvb/DisplayTube.h"
@@ -200,6 +201,16 @@ TEST_CASE("A display drawing asked for as triangles draws each conductor where i
         {std::string(MAS_EXAMPLES_DIR) + "/18_stacked_inductor_e7033_n27.json", true, 5e-6},                  // flat wire, piece by piece on a rectangular column
     }));
     INFO(file);
+    // Both rides (ABT #4076). On the local bump a round turn's facets start elsewhere and one lies across its outermost point: there
+    // the skin may lie as far inside as a facet of the view's own step does, r (1 - cos(step / 2)) (Alf, 2026-12-27).
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    const bool facetsCross = ride == RideShape::LOCAL_BUMP && !rectangular;
+    CAPTURE(ride == RideShape::LOCAL_BUMP);
+    struct RideSetting {
+        const RideShape was = OpenMagnetics::Settings::GetInstance().get_coil_ride_shape();
+        ~RideSetting() { OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(was); }
+    } restore;
+    OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(ride);
     std::ifstream f(file);
     REQUIRE(f.is_open());
     json j;
@@ -236,8 +247,11 @@ TEST_CASE("A display drawing asked for as triangles draws each conductor where i
         box.Get(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
         for (int a = 0; a < 3; ++a) {
             INFO("axis " << a << ": triangles " << d.lo[a] * 1e3 << " .. " << d.hi[a] * 1e3 << " mm, solids " << lo[a] * 1e3 << " .. " << hi[a] * 1e3);
-            CHECK(std::abs(d.lo[a] - lo[a]) < within);
-            CHECK(std::abs(d.hi[a] - hi[a]) < within);
+            const auto allowed = [&](double extent) {   // the column's axis is Y: along it nothing turns
+                return facetsCross && a != 1 ? std::abs(extent) * (1.0 - std::cos(0.5 * mvb::kDrawingAngularStep)) : within;
+            };
+            CHECK(std::abs(d.lo[a] - lo[a]) < allowed(lo[a]));
+            CHECK(std::abs(d.hi[a] - hi[a]) < allowed(hi[a]));
         }
     }
     CHECK(conductors >= 1);

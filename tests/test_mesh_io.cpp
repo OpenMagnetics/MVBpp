@@ -4,6 +4,7 @@
 // tools/mvbpp_mesh_roundtrip on OMFEM's reference outputs.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "mvb/mesh/Mesh2d.h"
@@ -13,6 +14,7 @@
 #include "mvb/mesh/Mesher.h"
 #include "mvb/MagneticBuilder.h"
 #include "constructive_models/Magnetic.h"
+#include "support/Settings.h"
 #include "mvb/Refusal.h"
 #include "mvb/mesh/MeshRecipe.h"
 #include "mvb/mesh/SizeField.h"
@@ -972,11 +974,25 @@ TEST_CASE("A ride over the returns that meets the core is refused before meshing
     };
     const auto windingZ = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_ride_in_leg.json");
     const auto windingU = load("tests/realwinding_fixtures/sweep_inductor_eer48_round_u_winding.json");
+    // Both rides (ABT #4076; Alf, 2026-12-27): the displaced half turn meets the leg as it did; the local bump clears it and fits.
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    CAPTURE(ride == RideShape::LOCAL_BUMP);
+    struct RideSetting {
+        const RideShape was = OpenMagnetics::Settings::GetInstance().get_coil_ride_shape();
+        ~RideSetting() { OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(was); }
+    } restore;
+    OpenMagnetics::Settings::GetInstance().set_coil_ride_shape(ride);
     // MKF's verdict, as MVB++ hands it on
     const auto outside = mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(windingZ, true));
-    REQUIRE(outside.has_value());
-    CHECK_FALSE(outside->empty());
+    if (ride == RideShape::HALF_TURN) {
+        REQUIRE(outside.has_value());
+        CHECK_FALSE(outside->empty());
+    } else {
+        INFO(outside.value_or(""));
+        CHECK_FALSE(outside.has_value());
+    }
     CHECK_FALSE(mvb::real_winding_layout_outside_window(mvb::magnetic_autocomplete_safe(windingU, true)).has_value());
+    if (ride == RideShape::LOCAL_BUMP) return;   // nothing left to refuse
     // the mesh export refuses the Z winding, before any meshing, with the reason a caller switches on
     bool refused = false;
     try {

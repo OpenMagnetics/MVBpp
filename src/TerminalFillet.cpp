@@ -380,6 +380,53 @@ bool filletable(const Primitive& helixSide, const Primitive& straightSide) {
     return false;
 }
 
+// A wrap that rides over a return on a LOCAL bump is several pieces, arcs and straights, tangent to each other. Its link
+// takes its room along the wire, across them: the piece `length` away from the link, and the share of it that stays.
+bool isWrapPiece(const Primitive& p) {
+    return isWrapSpiral(p) || (p.kind == Primitive::SEG && !p.isConnection && !p.isLead);
+}
+struct WrapCut { size_t piece; double at; gp_Pnt p; gp_Vec t; };
+double wrapPieceLength(const Primitive& p) {
+    if (p.kind == Primitive::SEG) return p.seg.a.Distance(p.seg.b);
+    return std::abs(p.spiral.az1 - p.spiral.az0) * evalSpiral(p.spiral, p.spiral.az0).dsdaz;
+}
+double wrapRunLength(const std::vector<Primitive>& prims, size_t from, bool backwards) {
+    double total = 0.0;
+    for (size_t k = from; k < prims.size() && isWrapPiece(prims[k]) && prims[k].turnOrdinal == prims[from].turnOrdinal;
+         k += backwards ? static_cast<size_t>(-1) : 1) {
+        total += wrapPieceLength(prims[k]);
+        if (k == 0) break;
+    }
+    return total;
+}
+WrapCut cutWrapAt(const std::vector<Primitive>& prims, size_t from, bool backwards, double length) {
+    size_t k = from;
+    for (double left = length;; k += backwards ? static_cast<size_t>(-1) : 1) {
+        const double own = wrapPieceLength(prims[k]);
+        if (left >= own) { left -= own; continue; }   // the caller keeps `length` inside the run
+        const double at = backwards ? 1.0 - left / own : left / own;
+        if (prims[k].kind == Primitive::SEG) {
+            gp_Vec t(prims[k].seg.a, prims[k].seg.b);
+            t.Normalize();
+            return {k, at, gp_Pnt(prims[k].seg.a.XYZ() + (prims[k].seg.b.XYZ() - prims[k].seg.a.XYZ()) * at), t};
+        }
+        const Spiral& sp = prims[k].spiral;
+        const SpiralEval e = evalSpiral(sp, sp.az0 + (sp.az1 - sp.az0) * at);
+        return {k, at, e.p, e.t};
+    }
+}
+void trimWrapPiece(Primitive& p, double at, bool keepStart) {
+    if (p.kind == Primitive::SEG) {
+        const gp_Pnt q(p.seg.a.XYZ() + (p.seg.b.XYZ() - p.seg.a.XYZ()) * at);
+        (keepStart ? p.seg.b : p.seg.a) = q;
+        return;
+    }
+    Spiral& sp = p.spiral;
+    const double az = sp.az0 + (sp.az1 - sp.az0) * at, rr = sp.r0 + (sp.r1 - sp.r0) * at, y = sp.y0 + (sp.y1 - sp.y0) * at;
+    if (keepStart) { sp.az1 = az; sp.r1 = rr; sp.y1 = y; }
+    else           { sp.az0 = az; sp.r0 = rr; sp.y0 = y; }
+}
+
 }  // namespace
 
 // THE LAYER LINK IS A SMOOTH TRANSITION (Alf, 2026-09-02, option 2 on ABT #969). The approved
@@ -399,8 +446,56 @@ size_t smoothLayerLinks(std::vector<Primitive>& prims, double minBend, const std
     if (std::getenv("MVB_STRAIGHT_LINK") != nullptr) return 0;
     size_t done = 0;
     for (size_t i = 0; i + 2 < prims.size(); ++i) {
-        if (!isWrapSpiral(prims[i]) || !isLayerLink(prims[i + 1]) || !isWrapSpiral(prims[i + 2]))
+        if (!isLayerLink(prims[i + 1]) || !isWrapPiece(prims[i]) || !isWrapPiece(prims[i + 2])) continue;
+        if (!isWrapSpiral(prims[i]) || !isWrapSpiral(prims[i + 2])) {
+            // Same azimuth sequence and the same choice as below, its lengths measured along the wire.
+            const double runA = wrapRunLength(prims, i, true), runB = wrapRunLength(prims, i + 2, false);
+            const int maxStep = maxStepOf ? maxStepOf(prims[i + 1].label) : 39;
+            std::optional<Biarc> best;
+            std::optional<WrapCut> bestA, bestB;
+            int first = -1, taken = -1;
+            for (int it = 0; it < 40 && it <= maxStep; ++it) {
+                const double L = minBend * std::tan(0.25 * kPi) * (0.5 + 0.15 * it);
+                if (L > 0.45 * runA || L > 0.45 * runB) break;
+                const WrapCut cutA = cutWrapAt(prims, i, true, L), cutB = cutWrapAt(prims, i + 2, false, L);
+                const auto fit = biarc(cutA.p, cutA.t, cutB.p, cutB.t, prims[i + 1]);
+                if (!fit || fit->minRadius < minBend * (1.0 - 1e-9)) {
+                    if (best) break;
+                    continue;
+                }
+                if (best && fit->minRadius < best->minRadius) break;
+                best = fit;
+                bestA = cutA;
+                bestB = cutB;
+                if (first < 0) first = it;
+                taken = it;
+            }
+            if (!best) {
+                finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                    << "the layer link of " << who << " at '" << prims[i + 1].label << "' cannot be made smooth: no biarc of radius >= "
+                    << minBend * 1e3 << " mm (MKF's wire bend) joins the two wraps within 45% of either's length (" << runA * 1e3
+                    << " and " << runB * 1e3 << " mm); it is drawn sharp (straight radial step)\n";
+                continue;
+            }
+            if (stepsOf) (*stepsOf)[prims[i + 1].label] = {taken, first};
+            if (std::getenv("MVB_LEAD_DIAG"))
+                std::fprintf(stderr, "[link-smooth] %s '%s': step %d (first that fits %d), min radius %.4f mm\n", who.c_str(),
+                             prims[i + 1].label.c_str(), taken, first, best->minRadius * 1e3);
+            Primitive a1 = best->a1.pr, a2 = best->a2.pr;
+            a1.label = prims[i + 1].label + " arc 1";
+            a2.label = prims[i + 1].label + " arc 2";
+            a1.isConnection = a2.isConnection = true;
+            a1.turnOrdinal = a2.turnOrdinal = prims[i + 1].turnOrdinal;
+            trimWrapPiece(prims[bestA->piece], bestA->at, true);
+            trimWrapPiece(prims[bestB->piece], bestB->at, false);
+            const bool keepA = bestA->at > 1e-9, keepB = bestB->at < 1.0 - 1e-9;
+            const size_t eraseFrom = bestA->piece + (keepA ? 1 : 0), eraseTo = bestB->piece + (keepB ? 0 : 1);
+            prims.erase(prims.begin() + static_cast<long>(eraseFrom), prims.begin() + static_cast<long>(eraseTo));
+            prims.insert(prims.begin() + static_cast<long>(eraseFrom), {a1, a2});
+            i = eraseFrom + 1;
+            ++done;
             continue;
+        }
         Spiral& a = prims[i].spiral;
         Spiral& b = prims[i + 2].spiral;
         const double sgnA = a.az1 >= a.az0 ? 1.0 : -1.0;
@@ -1156,7 +1251,7 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
                 L = R * std::tan(0.5 * theta);
                 auto cutPoint = [&](double Ltry, gp_Pnt& P, gp_Vec& t, double& az, bool& nb) {
                     const double dAz = Ltry / std::max(atJoint.dsdaz, 1e-18);
-                    if (dAz <= 0.98 * span0) {
+                    if (dAz <= span0 - 1e-9 / std::max(atJoint.dsdaz, 1e-18)) {
                         nb = false;
                         az = exitCorner ? azJoint - sgn * dAz : azJoint + sgn * dAz;
                     } else if (nbOk && dAz - span0 <= 0.98 * nbSpan) {
@@ -1193,6 +1288,16 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
                     const double x2 = x1 - g1 * (x1 - x0) / (g1 - g0);
                     x0 = x1; g0 = g1; x1 = x2;
                     if (!(x1 > 0.0) || !g(x1, g1)) okSolve = false;
+                }
+                // On to what the arithmetic resolves, while it still closes in: 1e-14 m across a leg of one bend radius
+                // (0.27 mm) tilts what is left of the leg by 7e-12 rad, more than the 1e-12 rad within which two pieces
+                // are one tangent wire, and the weld then took the return's next bend for a kink (06_llc: a general fuse
+                // of two bends of the wire's own radius, on which OCCT's cone/cone intersector crashed).
+                while (okSolve && g1 != 0.0 && g1 != g0) {
+                    const double x2 = x1 - g1 * (x1 - x0) / (g1 - g0);
+                    double g2 = 0.0;
+                    if (!(x2 > 0.0) || !g(x2, g2) || !(std::abs(g2) < 0.5 * std::abs(g1))) break;
+                    x0 = x1; g0 = g1; x1 = x2; g1 = g2;
                 }
                 if (okSolve && std::abs(g1) <= 1e-14) {
                     gp_Pnt P; gp_Vec t; double az; bool nb;
@@ -1276,7 +1381,7 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
               L = R * std::tan(0.5 * theta);
               for (int pass = 0; pass < 4 && ok; ++pass) {
                 auto cutAt = [&](double dAzTry, gp_Pnt& P, gp_Vec& t, double& az, bool& nb) {
-                    if (dAzTry <= 0.98 * span0) {
+                    if (dAzTry <= span0 - 1e-9 / std::max(atJoint.dsdaz, 1e-18)) {
                         nb = false;
                         az = exitCorner ? azJoint - sgn * dAzTry : azJoint + sgn * dAzTry;
                     } else if (nbOk && dAzTry - span0 <= 0.98 * nbSpan) {

@@ -9,6 +9,8 @@
 #include "mvb/TerminalFillet.h"
 #include "mvb/WireAssembler.h"
 #include <gp_Pnt.hxx>
+#include <cmath>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -76,4 +78,40 @@ TEST_CASE("A dragback leg exactly one tangent long holds MKF's bend", "[realwind
         CHECK(arcs(prims) == 0);
         CHECK(prims.size() == 2);
     }
+}
+
+// A LEVEL TURN'S BEND ONTO ITS RETURN HANDS OVER TANGENT (ABT #4076). The turn runs level round the column to its return's
+// lane; the return steps out by two bends and turns along the column. The end fillet on the turn's circle and the step's
+// corner share one radius and meet with nothing between them. The fillet was solved to 1e-14 m, which on the 0.27 mm left of
+// the step tilted the corner's bend by 7e-12 rad: over the 1e-12 rad within which two pieces are one tangent wire, so the
+// weld took the joint for a kink, and OCCT's general fuse of the two bends crashed on 06_llc. The numbers are 06_llc's.
+TEST_CASE("The bend of a level turn onto its return is tangent to the return's next bend", "[realwinding][cornerfit][abt4076]") {
+    const double r = 0.008677, bend = 0.000267, wireRadius = 0.00025, y = 0.0035985635;
+    size_t met = 0;
+    for (int i = 0; i < 60; ++i) {
+        const double lane = -(0.0004 + i * 5e-6);   // where the return's lane crosses the face
+        const double az = std::numbers::pi / 2.0 + std::asin(-lane / std::hypot(r, 0.0));
+        mvb::Primitive turn;
+        turn.kind = mvb::Primitive::ARC3;
+        turn.arc.c = gp_Pnt(0.0, y, 0.0);
+        turn.arc.axis = gp_XYZ(0.0, 1.0, 0.0);
+        turn.arc.sweep = 1.0;
+        turn.arc.v0 = gp_XYZ(r * std::cos(az - 1.0), 0.0, -r * std::sin(az - 1.0));
+        turn.label = "wrap 'turn 3' -> 'turn 3_ending'";
+        const gp_Pnt foot(r * std::cos(az), y, -r * std::sin(az));
+        const gp_XYZ out(std::cos(az), 0.0, -std::sin(az));
+        const gp_Pnt lip(foot.XYZ() + out * (2.0 * bend));
+        std::vector<mvb::Primitive> prims{turn, dragbackStraight(foot, lip, 0),
+                                          dragbackStraight(lip, gp_Pnt(lip.X(), lip.Y() - 0.006, lip.Z()), 1)};
+        INFO("lane at x = " << lane << " m");
+        REQUIRE(mvb::filletDragbackEnds(prims, bend, wireRadius, "Primary parallel 1", nullptr, nullptr, nullptr, false) == 1);
+        REQUIRE(mvb::filletDragbackInteriorCorners(prims, bend, wireRadius, "Primary parallel 1") == 1);
+        for (size_t k = 0; k + 1 < prims.size(); ++k) {
+            INFO("'" << prims[k].label << "' | '" << prims[k + 1].label << "'");
+            CHECK(mvb::junctionAngle(prims[k], prims[k + 1], wireRadius) <= 1e-12);
+            met += prims[k].kind == mvb::Primitive::ARC3 && prims[k + 1].kind == mvb::Primitive::ARC3 &&
+                   prims[k + 1].label.find("(dragback)") != std::string::npos;
+        }
+    }
+    CHECK(met == 60);   // the premise: the two bends do meet, every time
 }

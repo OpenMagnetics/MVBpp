@@ -201,6 +201,9 @@ struct Primitive {
     // meets its neighbouring wraps at 90-degree corners, so it is isolated into its own run
     // and swept piecewise (cylinder + sphere elbows) rather than through the pipe-shell.
     bool isConnection = false;
+    // A piece of a turn laid on MKF's outline over the returns beneath it (ABT #4076): straights and bends that run on into
+    // one another all round the turn. Its facets run on through those joints too (see the stagger rule in the assembler).
+    bool overReturns = false;
     // Which TERMINAL a lead primitive belongs to: 0 = entrance, 1 = exit, -1 = not a terminal
     // lead (turn copper, connections, concentric leads that do not tag themselves). The
     // collision gate exempts same-conductor pairs of adjacent turn ordinals (they touch by

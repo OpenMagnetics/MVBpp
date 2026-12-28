@@ -3713,6 +3713,37 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
     // The previous SEG prism's exact end-cap vertices, handed to the next prism so mitre
     // junction caps are BIT-IDENTICAL (see mitredFacetPrism). Valid only across a directly
     // consecutive prism pair; anything else (sweep piece, refused prism) breaks the chain.
+    // WHICH WAY THE SIDES FACE (ABT #4076). Wires side by side and wires stacked are neighbours along two axes at right angles,
+    // and a polygon of 12 sides points a corner at both or lays a side flat to both. Corner to corner, two wires that touch by
+    // plan (flyback's unserved litz) stand 0.08 um apart over their whole length, and every element between them is flat; side
+    // to side they stand 0.07 r apart. A turn laid over returns runs beside the like of itself for whole straights, so along
+    // the straights and bends that lead to one, and at its first piece, the half-facet turn is made where a corner points at
+    // the neighbours, and only there. Never inside such a turn: its helix twists the section by some degrees a lap, and a turn
+    // of the sides there puts a ring of 24 corners 0.034 r deep against the next wire (flyback: the two surfaces crossed and
+    // the mesh came out 2.7 times as large; 13_current_sense: 12,096 edges of 6.6 um against 480).
+    std::vector<char> leadsOverReturns(n, 0);
+    for (size_t k = n; k-- > 0;)
+        leadsOverReturns[k] = ptrs[k]->overReturns ||
+                              (k + 1 < n && (ptrs[k]->isConnection || ptrs[k]->isLead) && leadsOverReturns[k + 1]);
+    const auto cornerFacesNeighbours = [&](const std::vector<gp_Pnt>& cap, const gp_Dir& along) {
+        if (cap.empty()) return false;
+        const gp_XYZ d = along.XYZ();
+        gp_XYZ axis(1, 0, 0);   // the space axis most square to the wire
+        for (const gp_XYZ& e : {gp_XYZ(0, 1, 0), gp_XYZ(0, 0, 1)})
+            if (std::abs(e.Dot(d)) < std::abs(axis.Dot(d))) axis = e;
+        axis -= d * axis.Dot(d);
+        axis /= axis.Modulus();
+        gp_XYZ centre(0, 0, 0);
+        for (const auto& v : cap) centre += v.XYZ();
+        centre /= static_cast<double>(cap.size());
+        double reach = 0.0, radius = 0.0;
+        for (const auto& v : cap) {
+            const gp_XYZ q = v.XYZ() - centre;
+            reach = std::max(reach, std::abs(q.Dot(axis)));
+            radius = std::max(radius, (q - d * q.Dot(d)).Modulus());
+        }
+        return reach > radius * std::cos(0.5 * kPi / segments);   // nearer to corner-on than to side-on
+    };
     std::vector<gp_Pnt> prevEndCap;
     bool prevEndCapValid = false;
     // Whether prevEndCap came from a pipe/revolve's ACTUAL end section (trusted geometric
@@ -4021,7 +4052,8 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             const bool staggerPipeOffer =
                 i > 0 && !bentS && dpS <= 1e-9 && ptrs[i]->kind != Primitive::SEG && !hereRound &&
                 ptrs[i - 1]->kind == Primitive::SEG &&
-                ptrs[i - 1]->seg.a.Distance(ptrs[i - 1]->seg.b) > kTwoPi * wireRadius;
+                ptrs[i - 1]->seg.a.Distance(ptrs[i - 1]->seg.b) > kTwoPi * wireRadius &&
+                (!leadsOverReturns[i] || (!ptrs[i - 1]->overReturns && cornerFacesNeighbours(prevEndCap, gp_Dir(gp_Vec(ptrs[i - 1]->seg.a, ptrs[i - 1]->seg.b)))));
             if (staggerPipeOffer) {
                 gp_Vec pd(ptrs[i - 1]->seg.a, ptrs[i - 1]->seg.b);
                 if (pd.Magnitude() > 1e-12) {
@@ -4186,10 +4218,15 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                 // verbatim at 5/418, green staggered at 418/418), while a short receiver has
                 // nothing to osculate along and NEEDS the exact face (10_emi's 0.9 mm risers,
                 // 3.6 r: green verbatim, 5/50 staggered). Boundary: one section circumference.
+                // ...and towards a turn over returns only where it lays a side to the neighbours (see leadsOverReturns).
                 // ...and never onto a round transition (ABT #1528): its round section must keep
                 // the round neighbour's break-points, not a half-facet rotation of them.
                 const bool staggerHere =
-                    tangentIn && dv.Magnitude() > kTwoPi * wireRadius && !roundStartHere;
+                    tangentIn && dv.Magnitude() > kTwoPi * wireRadius && !roundStartHere &&
+                    (!leadsOverReturns[i] || (!ptrs[i - 1]->overReturns && prevEndCapValid && cornerFacesNeighbours(prevEndCap, dir)));
+                if (std::getenv("MVB_CAP_DEBUG") && leadsOverReturns[i] && prevEndCapValid)
+                    std::cerr << "[cap-debug] towards returns: '" << ptrs[i]->label << "' receives a "
+                              << (cornerFacesNeighbours(prevEndCap, dir) ? "corner" : "side") << (staggerHere ? ", turned" : "") << "\n";
                 staggerHereForAudit = staggerHere;   // a staggered adoption is a half-facet rotation: NOT the same face
                 const TopoDS_Wire* startCut =
                     (bentS && !prevEndCutWire.IsNull()) ? &prevEndCutWire : nullptr;
