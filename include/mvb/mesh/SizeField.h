@@ -323,7 +323,8 @@ int generate_robust(int dim, const std::vector<int>& chain);
 void validate_regions_nonempty(int topdim);
 
 // Run gmsh mesh optimisation (Mesh.Optimize, + Netgen for 3D) to repair slivers before writing.
-// Best-effort: logs but does not throw (the region gate is the hard check).
+// Best-effort: logs but does not throw (the region gate is the hard check). In 3D the flat tets it leaves are then refilled
+// (FlatTets.h); that step throws if it cannot put its mesh back.
 void optimize_mesh(int topdim);
 
 // THE QUALITY FLOOR (mesher.quality_floor, ABT #2475). Throws when the mesh holds a tetrahedron whose gamma (3 x

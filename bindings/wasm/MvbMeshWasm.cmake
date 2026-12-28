@@ -97,6 +97,7 @@ add_custom_target(mvbpp_buildrev
 add_library(mvbpp_mesh STATIC
     ${_mvbpp_root}/src/mesh/Mesher.cpp
     ${_mvbpp_root}/src/mesh/SizeField.cpp
+    ${_mvbpp_root}/src/mesh/FlatTets.cpp
     ${_mvbpp_root}/src/mesh/MeshRecipe.cpp
     ${_mvbpp_root}/src/mesh/MeshIO.cpp
     ${_mvbpp_root}/src/mesh/MeshParts.cpp

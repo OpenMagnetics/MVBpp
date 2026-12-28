@@ -123,6 +123,7 @@ add_custom_target(mvbpp_buildrev
 add_library(mvbpp_mesh ${_mvbpp_lib_kind}
     src/mesh/Mesher.cpp
     src/mesh/SizeField.cpp
+    src/mesh/FlatTets.cpp
     src/mesh/MeshRecipe.cpp
     src/mesh/MeshIO.cpp
     src/mesh/MeshParts.cpp

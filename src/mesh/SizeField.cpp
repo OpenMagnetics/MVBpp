@@ -1,4 +1,5 @@
 #include "mvb/mesh/SizeField.h"
+#include "mvb/mesh/FlatTets.h"
 #include <array>
 #include <functional>
 #include <limits>
@@ -10,6 +11,7 @@
 #include <gmsh.h>
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -1188,6 +1190,87 @@ void require_tet_quality(const std::function<std::vector<TouchingTurnContact>()>
     throw std::runtime_error(buf);
 }
 
+namespace {
+// The flat tets the optimiser leaves, refilled volume by volume (see FlatTets.h). `bound` is the gamma below which a tet counts
+// as flat in report_tet_quality; the new ones are sought at its next mark, and a hole holds at most what a node's own
+// surroundings do (about 24 tets), three times over.
+void refill_flat_tets_of_the_model() {
+    constexpr double bound = 0.01, wanted = 0.1;
+    constexpr std::size_t most = 72;
+    const double t0 = seconds_now();
+    std::size_t flat = 0, refilled = 0, left = 0;
+    double worst = 1.0;
+    gmsh::vectorpair volumes;
+    gmsh::model::getEntities(volumes, 3);
+    for (const auto& [dim, tag] : volumes) {
+        std::vector<std::size_t> ids, nodes;
+        gmsh::model::mesh::getElementsByType(4, ids, nodes, tag);
+        if (ids.empty()) continue;
+        std::vector<double> q;
+        gmsh::model::mesh::getElementQualities(ids, q, "gamma");
+        if (std::none_of(q.begin(), q.end(), [&](double g) { return g < bound; })) continue;
+        gmsh::vectorpair embedded;
+        gmsh::model::mesh::getEmbedded(dim, tag, embedded);
+        if (!embedded.empty())
+            throw std::runtime_error("mesh: volume " + std::to_string(tag) + " has " + std::to_string(embedded.size()) +
+                                     " face(s), curve(s) or point(s) embedded in it, which refilling its flat tets would not keep");
+        TetMesh mesh;
+        std::vector<std::size_t> nodeTags;
+        std::vector<double> xyz, uvw;
+        gmsh::model::mesh::getNodes(nodeTags, xyz, uvw, dim, tag, /*includeBoundary=*/true, /*returnParametricCoord=*/false);
+        std::vector<std::size_t> order(nodeTags.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return nodeTags[a] < nodeTags[b]; });
+        std::vector<std::size_t> tagOf;   // ascending; a node on two boundary entities is listed twice
+        for (std::size_t k : order) {
+            if (!tagOf.empty() && tagOf.back() == nodeTags[k]) continue;
+            tagOf.push_back(nodeTags[k]);
+            mesh.nodes.push_back({xyz[3 * k], xyz[3 * k + 1], xyz[3 * k + 2]});
+        }
+        const std::size_t given = tagOf.size();
+        mesh.tets.resize(ids.size());
+        mesh.region.assign(ids.size(), tag);
+        for (std::size_t t = 0; t < ids.size(); ++t) {
+            for (int k = 0; k < 4; ++k) {
+                const auto it = std::lower_bound(tagOf.begin(), tagOf.end(), nodes[4 * t + static_cast<std::size_t>(k)]);
+                if (it == tagOf.end() || *it != nodes[4 * t + static_cast<std::size_t>(k)])
+                    throw std::runtime_error("mesh: a tet of volume " + std::to_string(tag) + " uses a node the volume does not list");
+                mesh.tets[t][static_cast<std::size_t>(k)] = static_cast<std::size_t>(it - tagOf.begin());
+            }
+            const auto& n = mesh.tets[t];
+            if (tet_volume(mesh.nodes[n[0]], mesh.nodes[n[1]], mesh.nodes[n[2]], mesh.nodes[n[3]]) < 0.0) std::swap(mesh.tets[t][2], mesh.tets[t][3]);
+        }
+        const FlatTetRefill done = refill_flat_tets(mesh, bound, wanted, most);
+        flat += done.flat;
+        refilled += done.refilled;
+        left += done.left;
+        if (done.refilled == 0) continue;
+        worst = std::min(worst, done.worst);
+        std::size_t nextNode = 0, nextElement = 0;
+        gmsh::model::mesh::getMaxNodeTag(nextNode);
+        gmsh::model::mesh::getMaxElementTag(nextElement);
+        std::vector<std::size_t> newNodes, goneTets, newTets, newTetNodes;
+        std::vector<double> newXyz;
+        for (std::size_t k = given; k < mesh.nodes.size(); ++k) {
+            tagOf.push_back(++nextNode);
+            newNodes.push_back(nextNode);
+            newXyz.insert(newXyz.end(), mesh.nodes[k].begin(), mesh.nodes[k].end());
+        }
+        for (std::size_t t : done.removed) goneTets.push_back(ids[t]);
+        for (const auto& n : done.added) {
+            newTets.push_back(++nextElement);
+            for (std::size_t k : n) newTetNodes.push_back(tagOf[k]);
+        }
+        gmsh::model::mesh::removeElements(dim, tag, goneTets);
+        gmsh::model::mesh::addNodes(dim, tag, newNodes, newXyz);
+        gmsh::model::mesh::addElementsByType(tag, 4, newTets, newTetNodes);
+    }
+    if (flat > 0)
+        std::fprintf(stderr, "[mesh] flat tets (gamma below %g): %zu, %zu hole(s) refilled about them, worst new gamma %.3g, %zu left where "
+                     "nothing better fits; %.2f s\n", bound, flat, refilled, worst, left, seconds_now() - t0);
+}
+}  // namespace
+
 void optimize_mesh(int topdim) {
     try {
         gmsh::option::setNumber("Mesh.Optimize", 1);
@@ -1226,6 +1309,7 @@ void optimize_mesh(int topdim) {
     } catch (const std::exception& e) {
         std::fprintf(stderr, "[mesh] optimize warning: %s\n", e.what());
     }
+    if (topdim == 3) refill_flat_tets_of_the_model();   // outside the try: a refill that fails is a wrong mesh, not a poorer one
 }
 
 
