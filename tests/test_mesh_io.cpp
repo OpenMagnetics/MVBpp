@@ -344,6 +344,22 @@ TopoDS_Shape plate(double x0, double y0, double z0, double x1, double y1, double
 }
 }  // namespace
 
+// A turn that rides over a return also lies against the turn beside it, and closer: both are sized (ABT #4253).
+TEST_CASE("A crossing conductor is a corridor of its own beside a tighter one", "[mesh-api][corridors][abt4253]") {
+    using V = std::vector<std::size_t>;
+    const double um = 1e-6;
+    // The turn beside (segments 60 to 62) asks for 44 um, the return beneath (segment 41 of the same conductor) for 119 um.
+    CHECK(corridors_about({{61, 2, false, 44 * um, false}, {41, 2, false, 119 * um, true}, {60, 2, false, 50 * um, false}, {62, 2, false, 45 * um, false}}) == V{1, 0});
+    // A second turn alongside is not one: the tightest alone is kept.
+    CHECK(corridors_about({{61, 2, false, 44 * um, false}, {41, 2, false, 119 * um, false}}) == V{0});
+    // Two conductors whose segments follow on in number are two neighbours.
+    CHECK(corridors_about({{10, 1, false, 80 * um, true}, {11, 2, false, 70 * um, true}}) == V{0, 1});
+    // Where the stretch touches there is no corridor, but the segments either side of it are still one stretch.
+    CHECK(corridors_about({{5, 1, false, 90 * um, true}, {6, 1, true, 0.0, true}, {7, 1, false, 60 * um, true}}) == V{2});
+    CHECK(corridors_about({{6, 1, true, 0.0, true}}).empty());
+    CHECK(corridors_about({}).empty());
+}
+
 // A rectangular wire or a foil has no radius of its own: its corridors are measured on its built surfaces, with the
 // radius of curvature of the face that sees the gap (ABT #2460). The round-tube model it replaces put its refinement
 // points inside the copper (two_switch_forward: 191 um inside a foil; 03_buck: 20 of 36 under the skin).

@@ -68,6 +68,25 @@ std::map<std::string, double> automatic_conductor_targets(const std::vector<std:
 
 bool corridor_binds(double bound, double target_a, double target_b) { return bound < std::max(target_a, target_b); }
 
+std::vector<std::size_t> corridors_about(const std::vector<NeighbourApproach>& approaches) {
+    std::vector<std::size_t> order(approaches.size()), out;
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](std::size_t l, std::size_t r) { return approaches[l].segment < approaches[r].segment; });
+    std::optional<std::size_t> best, tightest;
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const NeighbourApproach& a = approaches[order[k]];
+        if (!a.touching && (!best || a.size < approaches[*best].size)) best = order[k];
+        const bool last = k + 1 == order.size() || approaches[order[k + 1]].segment != a.segment + 1 ||
+                          approaches[order[k + 1]].conductor != a.conductor;
+        if (!last || !best) continue;
+        out.push_back(*best);
+        if (!tightest || approaches[*best].size < approaches[*tightest].size) tightest = best;
+        best.reset();
+    }
+    std::erase_if(out, [&](std::size_t k) { return k != *tightest && !approaches[k].crosses; });
+    return out;
+}
+
 double chord_bound(double radius, double gap) {
     if (!(radius > 0.0)) throw std::invalid_argument("chord_bound: the radius of curvature must be > 0");
     if (!(gap >= 0.0)) throw std::invalid_argument("chord_bound: the gap must be >= 0");

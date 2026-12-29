@@ -18,6 +18,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <unordered_map>
 #include <regex>
@@ -299,7 +300,7 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
                                  std::to_string(paths.size()) + " conductors");
     auto targetOf = [&](int c) { return pathTarget.empty() ? condT : pathTarget[static_cast<size_t>(c)]; };
     struct Seg { double a[3], b[3]; int c; double s0, s1, r; };
-    struct Smp { double p[3]; int c; double s, r; };
+    struct Smp { double p[3]; int c; double s, r; double u[3]; };   // u: the wire's direction there
     std::vector<Seg> segs; std::vector<Smp> smp;
     // A CLOSED conductor (a closed turn, MagneticBuilder::buildClosedTurnPaths: one primitive whose last point is its
     // first, ABT #2736) has no ends: two of its points lie min(|ds|, L - |ds|) apart along it, or the samples either
@@ -334,6 +335,7 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
                 for (int m = 0; m < n; ++m) {
                     const double t = (m + 0.5) / n;
                     Smp q; for (int d = 0; d < 3; ++d) q.p[d] = g.a[d] + t * (g.b[d] - g.a[d]);
+                    for (int d = 0; d < 3; ++d) q.u[d] = (g.b[d] - g.a[d]) / len;
                     q.c = ci; q.s = sAcc + t * len; q.r = r; smp.push_back(q);
                 }
                 sAcc += len;
@@ -383,9 +385,17 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
         double m[3]; for (int d = 0; d < 3; ++d) m[d] = 0.5 * (segs[i].a[d] + segs[i].b[d]);
         long long a, b, c; cellOf(m, R, a, b, c); sg[ChordPoints::key(a, b, c)].push_back(static_cast<int>(i));
     }
+    // A CROSSING IS A CORRIDOR OF ITS OWN (ABT #4253). A turn that rides over a return also lies against the turn
+    // beside it, and closer: with the tightest one alone kept, the crossing beneath was never sized. Its two ridges, 0.14 um
+    // apart on flyback_transformer_complete, were meshed with one 0.37 mm edge each, and the tet between the edges had no height.
+    // See corridors_about.
+    struct Near { double gap, mid[3]; };
+    std::vector<Near> about;
+    std::vector<mvb::mesh::NeighbourApproach> approaches;   // of the same neighbours, in the same order
     for (const auto& q : smp) {
         long long a, b, c; cellOf(q.p, R, a, b, c);
-        double bestH = 1e30, bestD = 0.0, mid[3] = {0, 0, 0};
+        about.clear();
+        approaches.clear();
         for (long long u = -1; u <= 1; ++u) for (long long v = -1; v <= 1; ++v) for (long long w = -1; w <= 1; ++w) {
             const auto it = sg.find(ChordPoints::key(a + u, b + v, c + w));
             if (it == sg.end()) continue;
@@ -406,16 +416,20 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
                 double cq[3], dv[3]; for (int d = 0; d < 3; ++d) { cq[d] = g.a[d] + t * ab[d]; dv[d] = cq[d] - q.p[d]; }
                 const double c2c = std::sqrt(dv[0]*dv[0] + dv[1]*dv[1] + dv[2]*dv[2]);
                 const double gap = c2c - q.r - g.r;
-                if (gap <= 1e-7 || !(c2c > 0.0)) continue;   // touching / overlapping: the layout check owns those
-                const double h = 0.8 * std::sqrt(4.0 * std::min(q.r, g.r) * gap);
-                if (!mvb::mesh::corridor_binds(h, targetOf(q.c), targetOf(g.c)) || h >= bestH) continue;
-                bestH = h; bestD = gap;
-                const double f = (q.r + 0.5 * gap) / c2c;
-                for (int d = 0; d < 3; ++d) mid[d] = q.p[d] + f * dv[d];
+                const bool touching = gap <= 1e-7 || !(c2c > 0.0);   // or overlapping: the layout check owns those
+                const double h = touching ? 0.0 : 0.8 * std::sqrt(4.0 * std::min(q.r, g.r) * gap);
+                if (!touching && !mvb::mesh::corridor_binds(h, targetOf(q.c), targetOf(g.c))) continue;
+                Near n{gap, {0, 0, 0}};
+                if (!touching) {
+                    const double f = (q.r + 0.5 * gap) / c2c;
+                    for (int d = 0; d < 3; ++d) n.mid[d] = q.p[d] + f * dv[d];
+                }
+                const double along = std::fabs(ab[0] * q.u[0] + ab[1] * q.u[1] + ab[2] * q.u[2]) / std::sqrt(L2);   // cos of the angle between them
+                approaches.push_back({static_cast<size_t>(si), g.c, touching, h, along < std::numbers::sqrt2 / 2.0});
+                about.push_back(n);
             }
         }
-        if (bestH >= 1e29) continue;
-        keep(mid, bestH, bestD);
+        for (const size_t k : mvb::mesh::corridors_about(approaches)) keep(about[k].mid, approaches[k].size, about[k].gap);
     }
     const auto chordT1 = std::chrono::steady_clock::now();
     out.build_tree(condT);

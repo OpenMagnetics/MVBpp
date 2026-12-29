@@ -83,6 +83,21 @@ std::optional<std::string> winding_of_conductor_region(const std::string& region
 // under the larger of their two targets [m].
 bool corridor_binds(double bound, double target_a, double target_b);
 
+// How one point of a conductor's centreline sees one segment of another centreline that comes near it.
+struct NeighbourApproach {
+    std::size_t segment;   // the neighbour's segment; those of one conductor are numbered along it
+    int conductor;
+    bool touching;         // the surfaces touch or overlap: no corridor, but the segment still joins the ones beside it
+    double size;           // the element size the gap asks for (unused where touching)
+    bool crosses;          // the segment runs across the point's own direction rather than along it (closer to 90 degrees than to 0)
+};
+// The corridors about that point: the tightest approach of all, and that of every OTHER stretch of a neighbour (consecutive
+// segments of it) that crosses. A turn lies against the turn beside it AND rides over a return, and there the ridges of the two
+// surfaces meet in a point: unless both are cut short about it, the tet between their two edges has no height (ABT #4253). Ridges
+// that run along each other do not, so a second turn alongside is no corridor of this point: on flyback_transformer_complete those
+// would double the points (10018 to 19814), the crossings add 6 %. Returns indices into `approaches`, by segment.
+std::vector<std::size_t> corridors_about(const std::vector<NeighbourApproach>& approaches);
+
 // Skin depth [m]: delta = 1 / sqrt(pi * f * mu0 * mur * sigma). Copper ~ 66.1/sqrt(f[Hz]) mm.
 // Throws std::invalid_argument on non-positive f / sigma (no fallback).
 double skin_depth(double f_hz, double sigma, double mur = 1.0);
