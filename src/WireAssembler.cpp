@@ -635,6 +635,34 @@ TopoDS_Wire wireProfileWireSplit(const gp_Pnt& center, const gp_Dir& normal, dou
     return w.Wire();
 }
 
+// The split circle of an EXACT-ROUND piece, broken where the section it receives is broken (ABT #4202). A sweep turns its section
+// with the path's torsion, so a circle broken at its own frame's points missed the previous piece's by 0.25 um on 06_llc's climbing
+// bends: two vertices on one circle, which BOPAlgo reports as self-interference. A received section that is not this circle (another
+// plane, another radius, not two opposite points) is no section to continue, and the piece breaks at its own frame.
+static bool continuesSplitCircle(const TopoDS_Wire* received, const gp_Pnt& center, const gp_Dir& normal, double radius,
+                                 gp_Dir& splitX) {
+    if (!received || received->IsNull() || handoffDisabled() || !phaseContinuationEnabled()) return false;
+    const std::vector<gp_Pnt> at = wireVertices(*received);
+    if (at.size() != 2) return false;
+    for (const gp_Pnt& p : at) {
+        const gp_XYZ d = p.XYZ() - center.XYZ();
+        const double off = d.Dot(normal.XYZ());
+        if (std::abs(off) > Precision::Confusion() || std::abs((d - normal.XYZ() * off).Modulus() - radius) > Precision::Confusion())
+            return false;
+    }
+    if ((at[0].XYZ() + at[1].XYZ() - center.XYZ() * 2.0).Modulus() > 2.0 * Precision::Confusion()) return false;
+    const gp_XYZ d = at[0].XYZ() - at[1].XYZ();
+    splitX = gp_Dir(d - normal.XYZ() * d.Dot(normal.XYZ()));
+    return true;
+}
+static TopoDS_Wire splitCircle(const gp_Pnt& center, const gp_Dir& normal, const gp_Dir& splitX, double radius) {
+    const gp_Circ circ(gp_Ax2(center, normal, splitX), radius);
+    BRepBuilderAPI_MakeWire w;
+    w.Add(BRepBuilderAPI_MakeEdge(circ, 0.0, kPi).Edge());
+    w.Add(BRepBuilderAPI_MakeEdge(circ, kPi, kTwoPi).Edge());
+    return w.Wire();
+}
+
 // Oriented RECTANGLE profile for rectangular/planar wire, in the plane perpendicular to the wire's
 // travel (tangent). The AXIAL in-plane axis is the column axis projected perpendicular to the
 // tangent; the RADIAL axis is tangent x axial. width spans radial, height spans axial -- matching
@@ -1423,15 +1451,21 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
         } else if (segments > 0) {
             segProfWire = wireProfileWire(a, dir, r, segments);
         }
+        TopoDS_Wire segRound;
+        if (segProfWire.IsNull()) {
+            gp_Dir splitX = deterministicSectionFrame(a, dir).XDirection();
+            if (overA <= 0.0 && continuesSplitCircle(startProfileOverride, a, dir, r, splitX) && startPhasedOut) *startPhasedOut = true;
+            segRound = splitCircle(a, dir, splitX, r);
+        }
         TopoDS_Face prof =
             !segProfWire.IsNull()
                 ? BRepBuilderAPI_MakeFace(segProfWire).Face()
-                : BRepBuilderAPI_MakeFace(wireProfileWireSplit(a, dir, r, 2)).Face();
-        if (endCapOut && !segProfWire.IsNull()) {
+                : BRepBuilderAPI_MakeFace(segRound).Face();
+        if (endCapOut) {
             gp_Trsf tr;
             tr.SetTranslation(gp_Vec(dir) * total);
             *endCapOut =
-                TopoDS::Wire(BRepBuilderAPI_Transform(segProfWire, tr, Standard_True).Shape());
+                TopoDS::Wire(BRepBuilderAPI_Transform(segProfWire.IsNull() ? segRound : segProfWire, tr, Standard_True).Shape());
         }
         return BRepPrimAPI_MakePrism(prof, gp_Vec(dir) * total).Shape();
     }
@@ -1579,14 +1613,10 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
                           << "); its break-points can miss the neighbour's by microns\n";
             }
         }
+        if (segments <= 0 && overA <= 0.0 && continuesSplitCircle(startProfileOverride, start, gp_Dir(tangent), r, splitX) && startPhasedOut)
+            *startPhasedOut = true;
         TopoDS_Wire roundProf;
-        if (profWire.IsNull()) {
-            const gp_Circ circ(gp_Ax2(start, gp_Dir(tangent), splitX), r);
-            BRepBuilderAPI_MakeWire mw;
-            mw.Add(BRepBuilderAPI_MakeEdge(circ, 0.0, kPi).Edge());
-            mw.Add(BRepBuilderAPI_MakeEdge(circ, kPi, kTwoPi).Edge());
-            roundProf = mw.Wire();
-        }
+        if (profWire.IsNull()) roundProf = splitCircle(start, gp_Dir(tangent), splitX, r);
         TopoDS_Face prof = !profWire.IsNull() ? BRepBuilderAPI_MakeFace(profWire).Face()
                                               : BRepBuilderAPI_MakeFace(roundProf).Face();
         // THE REVOLVE'S FRAME. OCC's tolerances are absolute and sized for millimetre models (see toMitreFrame
@@ -1632,12 +1662,12 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
                           << kPi * r * r * 1e6 << "\n";
             }
         }
-        if (rev.IsDone() && endCapOut && !profWire.IsNull()) {
+        if (rev.IsDone() && endCapOut && (!profWire.IsNull() || segments <= 0)) {
             // A revolve's end section is EXACTLY the start profile rotated by the sweep.
             gp_Trsf rot;
             rot.SetRotation(gp_Ax1(pr.arc.c, gp_Dir(pr.arc.axis)), total);
             *endCapOut = TopoDS::Wire(
-                BRepBuilderAPI_Transform(profWire, rot, Standard_True).Shape());
+                BRepBuilderAPI_Transform(profWire.IsNull() ? roundProf : profWire, rot, Standard_True).Shape());
         }
         if (rev.IsDone() && endCapOut && roundInFacetMode && overB <= 0.0) {
             // The round arc's true end section, as the polygon a faceted neighbour adopts:
@@ -1751,6 +1781,9 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
         // wire to MakePipeShell -- take its section phase, keep the exact nominal profile.
         TopoDS_Wire prof;
         double phase0 = 0.0;
+        gp_Dir splitX = deterministicSectionFrame(spineStart, spineDir).XDirection();
+        const bool splitContinued = segments <= 0 && overA <= 0.0 && continuesSplitCircle(startProfileOverride, spineStart, spineDir, r, splitX);
+        if (splitContinued && startPhasedOut) *startPhasedOut = true;
         if (startProfileOverride && !startProfileOverride->IsNull() && segments > 0 &&
             overA <= 0.0 &&
             sectionPhaseOf(*startProfileOverride, spineStart, spineDir, r, segments, phase0)) {
@@ -1765,7 +1798,7 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
                 std::cerr << "[cap-debug] pipe start phase continued (" << phase0 << " rad)\n";
         } else {
             prof = segments > 0 ? wireProfileWire(spineStart, spineDir, r, segments)
-                                : wireProfileWireSplit(spineStart, spineDir, r, 2);
+                                : splitCircle(spineStart, spineDir, splitX, r);
         }
         gp_Trsf up, down;
         up.SetScale(gp_Pnt(0, 0, 0), 1000.0);
@@ -1839,8 +1872,11 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
             if (endD1.Magnitude() < 1e-15)
                 throw std::runtime_error("'" + pr.label + "': the eased sweep's spine has no tangent at its end");
             const gp_Dir endDir(endD1);
+            const gp_Ax2 startFrame = deterministicSectionFrame(spineStart, spineDir), endFrame = deterministicSectionFrame(endAt, endDir);
+            const gp_Dir endSplitX(endFrame.XDirection().XYZ() * splitX.Dot(startFrame.XDirection()) +
+                                   endFrame.YDirection().XYZ() * splitX.Dot(startFrame.YDirection()));
             const TopoDS_Wire endProf = segments > 0 ? wireProfileWirePhased(endAt, endDir, r, segments, phase0)
-                                                     : wireProfileWireSplit(endAt, endDir, r, 2);
+                                                     : splitCircle(endAt, endDir, endSplitX, r);
             ps.Add(profMm);
             ps.Add(TopoDS::Wire(BRepBuilderAPI_Transform(endProf, up, Standard_True).Shape()));
         } else {
@@ -2685,7 +2721,7 @@ static TopoDS_Shape mitredRoundPrism(const gp_Pnt& a, const gp_Dir& dir, double 
 // moves junction sections between the prism path (points) and the pipe/revolve path (wires).
 static std::vector<gp_Pnt> wireToPoints(const TopoDS_Wire& w) { return wireVertices(w); }
 static TopoDS_Wire pointsToWire(const std::vector<gp_Pnt>& pts) {
-    if (pts.size() < 3) return {};
+    if (pts.size() < 2) return {};   // two points: an exact-round section, there and back (ABT #4202)
     BRepBuilderAPI_MakePolygon poly;
     for (const auto& p : pts) poly.Add(p);
     poly.Close();
@@ -4053,7 +4089,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             // osculate, and a staggered cap would put its round section's break-points half a
             // facet off the ones its faceted neighbour ends on.
             const bool staggerPipeOffer =
-                i > 0 && !bentS && dpS <= 1e-9 && ptrs[i]->kind != Primitive::SEG && !hereRound &&
+                i > 0 && segments > 0 && !bentS && dpS <= 1e-9 && ptrs[i]->kind != Primitive::SEG && !hereRound &&
                 ptrs[i - 1]->kind == Primitive::SEG &&
                 ptrs[i - 1]->seg.a.Distance(ptrs[i - 1]->seg.b) > kTwoPi * wireRadius &&
                 (!leadsOverReturns[i] || (!ptrs[i - 1]->overReturns && cornerFacesNeighbours(prevEndCap, gp_Dir(gp_Vec(ptrs[i - 1]->seg.a, ptrs[i - 1]->seg.b)))));
@@ -4087,7 +4123,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             // No silent fallback: a faceted seam that cannot continue the first half's section
             // would rebuild exactly those rings, so it throws naming the primitive. Only the
             // explicit A/B kill-switches (MVB_NO_SECTION_HANDOFF / MVB_NO_PHASE_CONTINUATION)
-            // opt out, and an exact-round profile (segments <= 0) has no phase to mismatch.
+            // opt out. An exact-round seam continues the first half's split points (ABT #4202, continuesSplitCircle).
             const bool seamMustContinue =
                 segments > 0 && !handoffDisabled() && phaseContinuationEnabled();
             TopoDS_Wire seamW;
@@ -4379,7 +4415,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             }
             if (capPts.empty()) {
                 prevEndCapValid = false;
-            } else if ((int)capPts.size() == segments) {
+            } else if ((int)capPts.size() == (segments > 0 ? segments : 2)) {   // an exact-round section: its circle's two halves
                 prevEndCap = std::move(capPts);
                 prevEndCapValid = true;
                 prevEndCapTrusted = true;
