@@ -197,6 +197,7 @@ set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_library(mvb++ STATIC
     ${REPO_ROOT}/src/MagneticBuilder.cpp
     ${REPO_ROOT}/src/SectionBuilder.cpp
+    ${REPO_ROOT}/src/SectionClearance.cpp
     ${REPO_ROOT}/src/SectionDrawing.cpp
     ${REPO_ROOT}/src/ProjectionDrawing.cpp
     ${REPO_ROOT}/src/SpacerBuilder.cpp
