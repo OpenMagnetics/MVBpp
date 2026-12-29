@@ -3253,6 +3253,45 @@ TEST_CASE("Real winding: litz without a serving has no sliver of straight betwee
     CHECK(straights > 0);   // the premise: turns bend, run straight and bend again over returns here
 }
 
+// A WINDING PINNED TO THE OTHER FACE IS DRAWN THERE (ABT #4206). On a round column every winding was drawn on -Z, whatever face MKF
+// gave it, so the Secondary's leads came out of the Primary's side without a word. On its own face its turns pass over the Primary's
+// returns with their backs, and MKF lifts them there (ABT #4203): the enamel gate, which throws on any overlap, reads the copper.
+TEST_CASE("Real winding: a round column's winding leaves on the connection face MKF gives it, over the other face's returns -- "
+          "PQ 32/30, 60 + 12 turns (ABT #4206)",
+          "[realwinding][abt4206]") {
+    const auto ride = GENERATE(RideShape::HALF_TURN, RideShape::LOCAL_BUMP);
+    CAPTURE(ride == RideShape::LOCAL_BUMP);
+    const RideSetting setting(ride);
+    // The catalogue bobbin's pins decide the faces; the design is MKF's own test's (approved by Alf on 2026-12-27).
+    const json magneticJson = json::parse(R"({
+        "coil": {"bobbin": "Bobbin PQ 32/30", "functionalDescription": [
+            {"name": "Primary", "numberTurns": 60, "numberParallels": 1, "isolationSide": "primary", "wire": "Round 0.5 - Grade 1"},
+            {"name": "Secondary", "numberTurns": 12, "numberParallels": 1, "isolationSide": "secondary", "wire": "Round 0.5 - Grade 1"}]},
+        "core": {"name": "PQ 32/30", "functionalDescription":
+            {"type": "twoPieceSet", "material": "N87", "shape": "PQ 32/30", "gapping": [], "numberStacks": 1}}})");
+    auto enriched = mvb::magnetic_autocomplete_safe(magneticJson, /*useRealWindingGeometry=*/true);
+    const auto layout = enriched.get_mutable_coil().get_connection_layout();
+    std::map<std::string, int> faceOf;
+    size_t returns = 0;
+    for (const auto& route : layout.routes) {
+        faceOf[route.winding] = route.side;
+        returns += route.laneAzimuth.has_value();
+    }
+    REQUIRE(faceOf.at("Primary") != faceOf.at("Secondary"));   // the premise: opposite faces, and returns to pass over
+    REQUIRE(returns > 0);
+    mvb::MagneticBuilder builder;
+    const auto paths = builder.buildRealWindingPaths(enriched);
+    REQUIRE(paths.size() == 2);
+    for (const auto& path : paths) {
+        const bool primary = path.name.find("Primary") != std::string::npos;
+        const double sign = faceOf.at(primary ? "Primary" : "Secondary") == 0 ? -1.0 : 1.0;
+        for (const auto& tip : {path.end0, path.end1}) {
+            INFO(path.name << " ends at z = " << tip[2] * 1e3 << " mm");
+            CHECK(sign * tip[2] > 5e-3);
+        }
+    }
+}
+
 // THE SIDES OF A TURN OVER RETURNS RUN ON THROUGH ITS JOINTS (ABT #4076). At a tangent joint into a long straight the
 // assembler turns a faceted wire's sides by half a facet (04_forward's 12 mm runs need it), which puts a ring of 24 corners
 // there. A turn laid on MKF's outline over the returns has two such joints at every bend, and 13_current_sense's mesh had 66

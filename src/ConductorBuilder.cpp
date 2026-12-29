@@ -6166,6 +6166,8 @@ struct WrapBump {
     // level is translated -- MKF's ConnectionRideLevel::rise, the exact circle reach at the azimuth
     // MKF laid the lane at. MVB++ draws it; it never re-derives it.
     double rise = 0.0;
+    // ABT #4206: a return on the connection face OPPOSITE the turn's own. It lifts the turn's back half, not its front one.
+    bool opposite = false;
 };
 
 // The tallest azimuth COLUMN in a bump list. Dragbacks SHARING an azimuth stack radially --
@@ -6178,8 +6180,11 @@ struct WrapBump {
 // is not at the bump's apogee -- it meets the lane obliquely -- so it must clear D / cos(theta),
 // not D (Alf, 2026-08-18). 1.0 (the default) is the un-projected height, for callers that have no
 // helix of their own.
-std::pair<double, double> tallestBumpColumn(const std::vector<WrapBump>& bumps,
+std::pair<double, double> tallestBumpColumn(const std::vector<WrapBump>& laid,
                                             double cosTheta = 1.0) {
+    std::vector<WrapBump> bumps;   // of the turn's own face
+    for (const auto& bmp : laid)
+        if (!bmp.opposite) bumps.push_back(bmp);
     // ABT #685 (Alf, 2026-08-18): "bumps never decrease or are reset" -- and equally, there is
     // ONE bump common to all the parallels, not one per parallel.
     //
@@ -6254,6 +6259,17 @@ std::pair<double, double> tallestBumpColumn(const std::vector<WrapBump>& bumps,
     for (const auto& c : cols)
         if (c.second > deepest) { deepest = c.second; az = c.first; }
     return {raise, az};
+}
+
+// How far the returns of the opposite face lift the back half of a turn (ABT #4206): the same sum, over those returns.
+double tallestBackRaise(const std::vector<WrapBump>& laid) {
+    std::vector<WrapBump> bumps;
+    for (auto bmp : laid)
+        if (bmp.opposite) {
+            bmp.opposite = false;
+            bumps.push_back(bmp);
+        }
+    return tallestBumpColumn(bumps).first;
 }
 
 // A laid return as the tip plane's COLUMN sees it: its fan azimuth, the radius it lies at, the step
@@ -6378,10 +6394,11 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
     // ride stack (raises 2.151126 vs 2.151102 mm on adjacent transitions of 06_llc), feeding
     // nanometre jitter into clearance budgets that are exact-touch multiples of the coated OD.
     const double raise = tallestBumpColumn(bumps).first;
+    const double backRaise = tallestBackRaise(bumps);   // of the +Z half, over the opposite face's returns
     if (std::getenv("MVB_RAISE_DIAG") && raise > 0.0)
         std::fprintf(stderr, "[raise] wrap '%s' raise=%.9f (bumps=%zu)\n", label.c_str(),
                      raise, bumps.size());
-    if (raise <= 0.0) {
+    if (raise <= 0.0 && (backRaise <= 0.0 || azEnd - azStart <= kPi + 1e-9)) {
         // A full revolution at CONSTANT radius and height (the first turn of a U layer -- see
         // appendRoundWrap) is a CLOSED circle: swept whole it makes a periodic surface with a
         // seam, which the conformal assembler cannot build ("could not sweep primitive"). Two
@@ -6413,6 +6430,7 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
     //     direction -- so this model is G1 where the grown-radius one left a raise/r kink for
     //     the assembler to mitre.
     const double c = raise;
+    // Over the returns of the opposite face the +Z half is lifted the same way, by +backRaise (ABT #4206).
     // A sweep short enough to live entirely inside the -Z half is emitted raised end to end:
     // both its ends are station-side, already inside the raised region, so no riser is due.
     if (azEnd - azStart <= kPi + 1e-9) {
@@ -6453,7 +6471,7 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
     // the straight riser.
     auto pushRiser = [&](double az, double rAt, double yAt, bool up) {
         const gp_Pnt raised = azPointC(0, -c, rAt, yAt, az);
-        const gp_Pnt level = azPointC(0, 0.0, rAt, yAt, az);
+        const gp_Pnt level = azPointC(0, backRaise, rAt, yAt, az);
         const gp_Pnt P1 = up ? raised : level, P2 = up ? level : raised;
         const gp_Vec chord(P1, P2);
         const double L = chord.Magnitude();
@@ -6536,14 +6554,15 @@ void appendBumpedSweep(ConductorPath& path, double r0, double y0, double azStart
         arc(C1, P1, t, M, "arc 1");
         arc(C2, M, tMid, P2, "arc 2");
     };
+    const char* front = raise > 0.0 ? " (over dragback)" : "";
     pushPiece(azStart, aHead, radiusAt(azStart), radiusAt(aHead), heightAt(azStart),
-              heightAt(aHead), false, " (over dragback)", -c);
+              heightAt(aHead), false, front, -c);
     pushRiser(aHead, radiusAt(aHead), heightAt(aHead), /*up=*/true);
     pushPiece(aHead, aTail, radiusAt(aHead), radiusAt(aTail), heightAt(aHead), heightAt(aTail),
-              false, "");
+              false, backRaise > 0.0 ? " (over dragback)" : "", backRaise);
     pushRiser(aTail, radiusAt(aTail), heightAt(aTail), /*up=*/false);
     pushPiece(aTail, azEnd, radiusAt(aTail), radiusAt(azEnd), heightAt(aTail), y1, false,
-              " (over dragback)", -c);
+              front, -c);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -8670,7 +8689,7 @@ void appendZDragback(ConductorPath& path, const PlanePt& s, const PlanePt& n, do
 // a return lifts are laid again here on their outline, and the returns between the outlines of the two layers they join.
 //
 // The curve as the wire travels it (azimuth growing, x falling on the connection face): RideOutline runs the other way. `s` is
-// the length from its seam, which lies on the column's own circle behind the returns, at x = -r where they leave that free.
+// the length from its seam, which lies on the column's own circle beside the returns, at x = -r where they leave that free.
 struct RidePiece {
     bool arc = false;
     double cx = 0, cz = 0, r = 0;   // of an arc
@@ -8690,24 +8709,54 @@ struct RideCurve {
     explicit RideCurve(const OpenMagnetics::RideOutline& o) : outline(o) {
         const auto& in = o.pieces();
         const auto column = [&](const OpenMagnetics::RideOutlinePiece& q) { return q.arc && q.disc.x == 0.0 && q.disc.depth == 0.0; };
-        if (in.size() < 2 || !column(in.front()) || !column(in.back()))
-            throw std::logic_error("ConductorBuilder: MKF's ride outline does not start and end on the column's circle");
-        const double r = o.radius(), phiA = in.front().phi1, phiB = in.back().phi0;
-        const double phiSeam = phiA > -0.5 * kPi + 1e-3 ? -0.5 * kPi : 0.5 * (phiA - kPi);
-        seam = r * (phiSeam + kPi);
+        // The piece the seam lies on: of the column's own circle, the nearest to x = -r. Over the returns of this face alone it is the
+        // outline's first, which begins at the back; where the opposite face lifts the back too (ABT #4203) it lies between the lifts.
+        std::size_t on = in.size();
+        double nearest = std::numeric_limits<double>::max();
+        if (!in.empty() && column(in.front()) && column(in.back())) on = 0;
+        for (std::size_t k = 0; k < in.size() && on != 0; ++k) {
+            if (!column(in[k])) continue;
+            const double off = std::max({0.0, in[k].phi0 + 0.5 * kPi, -0.5 * kPi - in[k].phi1});
+            if (off < nearest) { nearest = off; on = k; }
+        }
+        if (in.size() < 2 || on == in.size())
+            throw std::logic_error("ConductorBuilder: MKF's ride outline lies nowhere on the column's circle");
+        const double r = o.radius(), phiA = in[on].phi1, phiO = in[on].phi0;
+        const double phiSeam = phiA > -0.5 * kPi + 1e-3 && phiO < -0.5 * kPi - 1e-3 ? -0.5 * kPi : 0.5 * (phiA + phiO);
+        for (std::size_t k = 0; k < on; ++k) seam += in[k].length;
+        seam += r * (phiSeam - phiO);
         const auto azOf = [](double phi) { return 2.5 * kPi - phi; };   // the connection plane at 5 pi / 2
         const auto add = [&](const OpenMagnetics::RideDisc& d, double az0, double az1) {
             const auto at = [&](double az) { return gp_XYZ(d.x + d.radius * std::cos(az), 0.0, -d.depth - d.radius * std::sin(az)); };
+            // The outline is cut at its back; a piece that goes on through the cut is one.
+            if (!pieces.empty() && pieces.back().arc && std::abs(pieces.back().cx - d.x) < 1e-12 && std::abs(pieces.back().cz + d.depth) < 1e-12 &&
+                std::abs(pieces.back().r - d.radius) < 1e-12) {
+                auto& last = pieces.back();
+                last.az1 = az1;
+                last.b = at(az1);
+                last.len = last.r * (last.az1 - last.az0);
+                return;
+            }
             pieces.push_back({true, d.x, -d.depth, d.radius, az0, az1, at(az0), at(az1), d.radius * (az1 - az0)});
         };
-        add(in.front().disc, azOf(phiSeam) - kTwoPi, azOf(phiB));
-        for (std::size_t k = in.size() - 1; k-- > 1;) {
-            const auto& q = in[k];
-            if (q.arc) { if (q.length > 1e-12) add(q.disc, azOf(q.phi1), azOf(q.phi0)); }   // no piece of no length
-            else if (q.length > 1e-12)
-                pieces.push_back({false, 0, 0, 0, azOf(q.phi0), azOf(q.phi0), gp_XYZ(q.x1, 0, -q.depth1), gp_XYZ(q.x0, 0, -q.depth0), q.length});
-        }
-        add(in.front().disc, azOf(phiA), azOf(phiSeam));
+        const auto addWhole = [&](const OpenMagnetics::RideOutlinePiece& q, double lap) {
+            if (!(q.length > 1e-12)) return;   // no piece of no length
+            if (q.arc) { add(q.disc, azOf(q.phi1) + lap, azOf(q.phi0) + lap); return; }
+            const gp_XYZ a(q.x1, 0, -q.depth1), b(q.x0, 0, -q.depth0);
+            const double az = azOf(q.phi0) + lap;
+            if (!pieces.empty() && !pieces.back().arc && std::abs(pieces.back().az0 - az) < 1e-12) {
+                pieces.back().b = b;
+                pieces.back().len += q.length;
+                return;
+            }
+            pieces.push_back({false, 0, 0, 0, az, az, a, b, q.length});
+        };
+        add(in[on].disc, azOf(phiSeam) - kTwoPi, azOf(phiO) - kTwoPi);
+        for (std::size_t k = on; k-- > 0;) addWhole(in[k], -kTwoPi);
+        for (std::size_t k = in.size(); k-- > on + 1;) addWhole(in[k], 0.0);
+        const std::size_t ahead = pieces.size();
+        add(in[on].disc, azOf(phiA), azOf(phiSeam));
+        if (pieces.size() == ahead) throw std::logic_error("ConductorBuilder: MKF's ride outline is never lifted");
     }
     double length() const { return outline.length(); }
     RidePlace of(const OpenMagnetics::RideOutlinePlace& place) const {
@@ -12211,10 +12260,6 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             throw std::runtime_error("ConductorBuilder: the return '" + fromTurn + "' -> '" + toTurn +
                                      "' has no placement from MKF (ConnectionRoute::laneAzimuth): MKF lays no "
                                      "lane there, so MVB++ has no face, azimuth or ride to draw it with");
-        if (found->second.side != 0)
-            throw std::runtime_error("ConductorBuilder: MKF lays the return '" + fromTurn + "' -> '" + toTurn +
-                                     "' on connection face 1 (+Z) of a round column; the round-column builder "
-                                     "draws returns, and lifts the turns over them, on face 0 (-Z) only");
         return found->second;
     };
     // Does MKF say this transition lays a RETURN the outer layers must ride over? Only a Z
@@ -13000,14 +13045,15 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // that face -- ConnectionRoute::side, under real winding one face for every winding unless MKF
     // moves or pins it (spec S0). The isolation-side face above is the ideal layout's; it put
     // 17_cllc's Secondary returns on +Z where MKF lays them, and rides the turns over them, on -Z.
+    // ABT #4206: on a round column too. Its windings were all drawn on -Z; MKF pins one to +Z where its pins stand there.
     std::map<std::string, int> mkfFaceOf;
-    if (!isToroidal && !effectivelyRound) {
+    if (!isToroidal) {
         for (const auto& route : connectionLayout.routes) {
             if (route.toroidal) continue;
             auto [it, inserted] = mkfFaceOf.emplace(route.winding, route.side);
             if (!inserted && it->second != route.side)
                 throw std::runtime_error("ConductorBuilder: MKF routes winding '" + route.winding +
-                                         "' on both connection faces; a rect-column winding is drawn on one");
+                                         "' on both connection faces; a winding is drawn on one");
         }
         for (auto& [wname, f] : windingFace) {
             auto it = mkfFaceOf.find(wname);
@@ -13579,7 +13625,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // A turn at radius R rides over the return exactly when MKF's ride_at(R) counts that level:
     // levelRadius <= R + diam / 2 (diam = the level's height). That is the one selection rule every
     // ride below uses (wraps, fan, one-turn rings), so the drawn ride is MKF's ride turn by turn.
-    struct LaidDragback { double az; double radius; double diam; double yLo; double yHi; double rise; double levelRadius; };
+    struct LaidDragback { double az; double radius; double diam; double yLo; double yHi; double rise; double levelRadius; int face; };
     std::vector<LaidDragback> laidDragbacks;
     std::map<std::pair<size_t, size_t>, double> dragAzOf;   // (conductor, transition) -> azimuth
     std::map<std::pair<size_t, size_t>, double> linkAzOf;   // ABT #831: the same, for U links
@@ -13598,6 +13644,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // the fan tail, consumed by the emission (see appendRoundWrap's cappedStub).
     std::map<size_t, double> stubCapIn, stubCapOut;
     double fanWidth = 0.0;
+    // ABT #4206: the connection face a conductor's leads and returns lie on. The fan's frame is each face's own; what stands on the
+    // opposite face is half a lap away and is no neighbour (the enamel gate reads the copper as it is drawn).
+    const auto faceOf = [&](size_t c) { return windingFace.at(conductors[c].winding); };
     // Every slot of the window's fan is MKF's (lane, azimuth, pin, plane): the fan placed none itself. Then its width is
     // read as a finding, not a refusal (see fanWiderThanOpening below).
     bool fanSlotsAllMkf = false;
@@ -13610,6 +13659,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // azimuth that the fan had cleared by a full slot).
     double frozenExitAz = std::numeric_limits<double>::quiet_NaN();
     double frozenFreeArc = kTwoPi;
+    std::vector<char> frozenFree;   // by azimuth, whether the core leaves it free: empty when nothing was probed
     bool leadAimFrozen = false;
     if (effectivelyRound) {
         struct Vert {          // one azimuth-slot request
@@ -14116,6 +14166,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // obligation at runPack's call sites.
         std::string permSig;
         auto need = [&](const Vert& A, const Vert& B) -> double {
+            if (faceOf(A.ci) != faceOf(B.ci)) return 0.0;
             const double dSep = A.rw + B.rw;
             if (A.kind == 2 || B.kind == 2) {
                 // A radial layer link against anything: its own conductor's pieces JOIN it (the
@@ -14344,6 +14395,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         std::function<double(const Vert&, double, const Vert&, double)> leadPairDist3D;
         bool explainPairs = false;   // diagnostics: name the refused prim pair
         auto clears = [&](const Vert& A, double cA, const Vert& B, double cB) {
+            if (faceOf(A.ci) != faceOf(B.ci)) return true;
             if (A.kind == 0 && B.kind == 0 && !A.rectWire && !B.rectWire && leadPairDist3D &&
                 leadPairDist3D(A, cA, B, cB) + 1e-12 < A.rw + B.rw)
                 return false;
@@ -14480,13 +14532,13 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 auto prev = dAz.find({key.first, key.second - 1});
                 if (prev != dAz.end()) a = prev->second;
             }
-            std::vector<StackedReturn> stack;
+            std::array<std::vector<StackedReturn>, 2> stack;   // by face: returns stack on their own
             for (const auto& [key, a] : dAz) {
                 const Vert& d = verts[dIdx.at(key)];
                 const auto [lo, hi] = returnAxialBand(d);
-                stack.push_back({a, d.r, d.bumpStep, lo - d.rw, hi + d.rw});
+                stack.at(static_cast<size_t>(faceOf(d.ci))).push_back({a, d.r, d.bumpStep, lo - d.rw, hi + d.rw});
             }
-            return tallestRealStack(stack);
+            return std::max(tallestRealStack(stack[0]), tallestRealStack(stack[1]));
         };
         // The fan-frame azimuth at which conductor ci's station s crosses: the slot of the return
         // or lead that carries it (a return wins, as crossAz in the emitter), the plane otherwise
@@ -14517,7 +14569,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // 1.9 mm longer than the emitted one on the boost and correspondingly shallower. Both the
         // lead's waypoints (per waypoint, at its own radius) and each wrap's helix (cz = -raise)
         // now carry the same lift the emitter gives them, from the same lists.
-        auto fanBumpsAt = [&](double turnRadius, double rwEmitOf) {
+        auto fanBumpsAt = [&](double turnRadius, int face) {   // as a turn of a winding on `face` rides them
             std::map<std::pair<size_t, size_t>, double> dAz;
             std::map<std::pair<size_t, size_t>, size_t> dIdx;
             for (size_t k = 0; k < verts.size(); ++k) {
@@ -14533,21 +14585,21 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             std::vector<WrapBump> out;
             for (const auto& [key, a] : dAz) {
                 const Vert& d = verts[dIdx.at(key)];
-                (void) rwEmitOf;
                 if (!(d.mkfLevelRadius <= turnRadius + 0.5 * d.bumpStep)) continue;   // bumpsForTurn's selection (MKF's)
-                out.push_back({kPlaneAz + a, d.mkfLevelRadius, d.bumpStep, d.bumpRise});   // MKF's level, step and rise
+                out.push_back({kPlaneAz + a, d.mkfLevelRadius, d.bumpStep, d.bumpRise, faceOf(d.ci) != face});   // MKF's level, step and rise
             }
             return out;
         };
-        auto fanRaiseAt = [&](double turnRadius, double rwEmitOf) {
-            return tallestBumpColumn(fanBumpsAt(turnRadius, rwEmitOf)).first;
+        auto fanRaiseAt = [&](double turnRadius, int face) {
+            return tallestBumpColumn(fanBumpsAt(turnRadius, face)).first;
         };
         // The common tip plane this conductor's leads finish on -- leadTipRadius in the emitter,
         // from the same inputs: beyond the tallest column AND beyond the largest lift a lead is
         // drawn with (every placed return beneath it; see fanMaxRaise).
         auto tipRadiusFor = [&](size_t ciQ) {
             const double raise =
-                std::max(fanRaiseNow(), fanRaiseAt(std::numeric_limits<double>::infinity(), 0.0));
+                std::max({fanRaiseNow(), fanRaiseAt(std::numeric_limits<double>::infinity(), 0),
+                          fanRaiseAt(std::numeric_limits<double>::infinity(), 1)});
             return commonTipRadiusFor(ciQ, raise);
         };
         // The exact helix of the wrap LEAVING station R.station (a wrap's two rows describe one
@@ -14563,7 +14615,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             Primitive pr;
             pr.kind = Primitive::SPIRAL;
             pr.spiral.cx = 0.0;
-            pr.spiral.cz = -fanRaiseAt(R.r, R.rwEmit);
+            pr.spiral.cz = -fanRaiseAt(R.r, faceOf(R.ci));
             pr.spiral.r0 = pr.spiral.r1 = R.r + conductorZoff[R.ci];
             pr.spiral.az0 = kPlaneAz + lo;
             pr.spiral.az1 = kPlaneAz + hi;
@@ -14588,6 +14640,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             std::vector<Primitive> out;
             const Primitive base = wrapHelixOf(R, loOverride, hiOverride);
             const double raise = -base.spiral.cz;       // wrapHelixOf stores cz = -raise
+            const double back = tallestBackRaise(fanBumpsAt(R.r, faceOf(R.ci)));   // the +Z half's, over the opposite face's returns
             const double azStart = base.spiral.az0, azEnd = base.spiral.az1;
             const double rr = base.spiral.r0;
             auto yAt = [&](double az) {
@@ -14607,10 +14660,10 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 pr.kind = Primitive::SEG;
                 pr.spiral = {};
                 pr.seg.a = azPointC(0.0, -raise, rr, yAt(az), az);
-                pr.seg.b = azPointC(0.0, 0.0, rr, yAt(az), az);
+                pr.seg.b = azPointC(0.0, back, rr, yAt(az), az);
                 out.push_back(pr);
             };
-            if (raise <= 0.0 || azEnd - azStart <= kPi + 1e-9) { out.push_back(base); return out; }
+            if ((raise <= 0.0 && back <= 0.0) || azEnd - azStart <= kPi + 1e-9) { out.push_back(base); return out; }
             double aHead = kPlaneAz + kPi / 2.0;            // z = 0, x = -r
             double aTail = kPlaneAz + kTwoPi - kPi / 2.0;   // z = 0, x = +r
             while (aHead <= azStart + 1e-9) aHead += kTwoPi;
@@ -14618,7 +14671,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             if (!(aHead < aTail)) { out.push_back(base); return out; }   // emitter throws here
             piece(azStart, aHead, -raise);
             riser(aHead);
-            piece(aHead, aTail, 0.0);
+            piece(aHead, aTail, back);
             riser(aTail);
             piece(aTail, azEnd, -raise);
             return out;
@@ -14661,7 +14714,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // A waypoint of lead L on the ray of slot c, lifted at its own radius exactly as
         // pushPlaneSegs lifts it.
         auto liftedPt = [&](const Vert& L, double x, double y, double c) {
-            const double lift = L.rectWire ? 0.0 : fanRaiseAt(x, L.rwEmit);
+            const double lift = L.rectWire ? 0.0 : fanRaiseAt(x, faceOf(L.ci));
             return azPointC(0.0, lift > 0.0 ? -lift : 0.0, x + conductorZoff[L.ci], y, kPlaneAz + c);
         };
         // THE ATTACH LEG (boost_inductor_complete, 2026-09-02; osculating plane, coordinator's
@@ -15156,7 +15209,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // sibling parallels included, is not. (Links keep the crossing-point model: they
                 // are level radial segments, drawn exactly as modelled.)
                 for (const auto& R : rows) {
-                    if (R.ci == L.ci) continue;
+                    if (R.ci == L.ci || faceOf(R.ci) != faceOf(L.ci)) continue;
                     if (!rowVertGap(R, 0.0, L, c, why)) return false;
                 }
                 return true;
@@ -15212,7 +15265,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             }
             for (const auto& R : rows) {
                 if (R.cHi < 1e29) continue;   // the LEAVING row carries the wrap's helix
-                if (R.ci == L.ci) continue;
+                if (R.ci == L.ci || faceOf(R.ci) != faceOf(L.ci)) continue;
                 if (!leadWrapClear(R, L, c, L.rw + R.rwCoat, *prims, why)) return false;
             }
             // THE SLOT MOVES THE WRAP, TOO. A candidate slot decides where this conductor's own
@@ -15225,7 +15278,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             if (const auto ownWrapPieces = ownPiecesOf(L, c); !ownWrapPieces.empty()) {
                 for (const auto& R : rows) {
                     if (R.cHi < 1e29 || R.ci == L.ci) continue;
-                    if (conductors[R.ci].winding == conductors[L.ci].winding) continue;
+                    if (conductors[R.ci].winding == conductors[L.ci].winding || faceOf(R.ci) != faceOf(L.ci)) continue;
                     const double envelope = L.rw + R.rwCoat - cert::kCoordinateGridHalf;
                     cert::Verdict v;
                     const Primitive* ownWrap = nullptr;
@@ -15500,6 +15553,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // radial order (a taller stack lies under everything further out), so the
                 // bare-radius test stays valid for the lifted lead too.
                 if (R.r + R.rw < L.r - L.rw - 1e-12) continue;
+                if (faceOf(R.ci) != faceOf(L.ci)) continue;
                 if (std::abs(R.adv) < 1e-12) continue;   // no consistent advance: gate arbitrates
                 // Rows are MKF's own geometry: the corridor past them is planned at the FULL
                 // BARE separation -- the gate's sag allowance (kMaxSagFraction) then remains
@@ -16934,7 +16988,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             if (v.kind == 1) {
                 const auto [lo, hi] = returnAxialBand(v);
                 laidDragbacks.push_back(
-                    {dragAzOf.at({v.ci, v.trans}), v.r, v.bumpStep, lo - v.rw, hi + v.rw, v.bumpRise, v.mkfLevelRadius});
+                    {dragAzOf.at({v.ci, v.trans}), v.r, v.bumpStep, lo - v.rw, hi + v.rw, v.bumpRise, v.mkfLevelRadius,
+                     faceOf(v.ci)});
             }
         if (std::getenv("MVB_DRAG_DIAG")) {
             std::cerr << "[fan] " << verts.size() << " verticals, width "
@@ -16959,10 +17014,12 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
     // meets, one step per radius level -- the fan's fanRaiseNow from the same returns.
     double fanMaxRaise = 0.0;
     {
-        std::vector<StackedReturn> stack;
-        for (const auto& ld : laidDragbacks)
-            stack.push_back({ld.az, ld.radius, ld.diam, ld.yLo, ld.yHi});
-        fanMaxRaise = tallestRealStack(stack);
+        for (const int face : {0, 1}) {   // returns stack on their own face; the tip planes of both stand equally far out
+            std::vector<StackedReturn> stack;
+            for (const auto& ld : laidDragbacks)
+                if (ld.face == face) stack.push_back({ld.az, ld.radius, ld.diam, ld.yLo, ld.yHi});
+            fanMaxRaise = std::max(fanMaxRaise, tallestRealStack(stack));
+        }
         // ...AND BEYOND THE LIFT THE LEADS ARE DRAWN WITH (Alf, 2026-11-05, PQ 27/15 S/P/S/P:
         // "Primary parallel 1 / exit lead seg 1 is looking to +Z??? why not x axis?"). Every
         // lead waypoint but the tip is lifted by tallestBumpColumn of the returns at or inside
@@ -16976,8 +17033,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // tallest column, and the largest lift (every return in the window is beneath a lead
         // outside them all, bumpsForTurn(infinity) -- the exit lift's own list).
         std::vector<WrapBump> allBumps;
-        for (const auto& ld : laidDragbacks) allBumps.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise});
-        fanMaxRaise = std::max(fanMaxRaise, tallestBumpColumn(allBumps).first);
+        for (const auto& ld : laidDragbacks) allBumps.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise, ld.face != 0});
+        fanMaxRaise = std::max({fanMaxRaise, tallestBumpColumn(allBumps).first, tallestBackRaise(allBumps)});
     }
 
     // TOROID: STRAIGHT BOTTOM CHORD, OR THE ROUND-Z BAND? ABT #685 (Alf, 2026-08-18): "the
@@ -17345,8 +17402,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // whose side-0 face is -Z and side-1 face +Z. Nothing is chosen here: a route MKF does not
         // fully state throws. Overlaps are NOT corrected: the collision gate reports them.
         if (mkfTangentU.count(ci)) {
-            const int side = windingFace.at(ct.winding);
-            const double zSign = side == 0 ? 1.0 : -1.0;
+            // Built with its face at -Z and turned to MKF's as every conductor is (ABT #4206: a face-1 route is stated in the bobbin's
+            // frame turned 180 degrees about the column).
+            const double zSign = 1.0;
             auto toBuilder = [&](const std::vector<double>& v, const char* what) {
                 if (v.size() != 3)
                     throw std::runtime_error("ConductorBuilder: MKF's tangent departure of " + path.name +
@@ -17498,14 +17556,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             // A slot lead on the raised half bends onto the raised circle.
             std::vector<WrapBump> ringBumps;
             for (const auto& ld : laidDragbacks)
-                if (ld.levelRadius <= R + 0.5 * ld.diam) ringBumps.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise});
-            const double ringRaise = tallestBumpColumn(ringBumps).first;
+                if (ld.levelRadius <= R + 0.5 * ld.diam) ringBumps.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise, ld.face != windingFace.at(ct.winding)});
+            const double ringRaise = tallestBumpColumn(ringBumps).first, ringBack = tallestBackRaise(ringBumps);
             if (std::getenv("MVB_RIDE_CMP"))
                 std::fprintf(stderr, "[ridecmp] RING '%s' winding %s face %d x %.9f mvb %.9f mkf0 %.9f mkf1 %.9f\n",
                              path.name.c_str(), ct.winding.c_str(), windingFace.at(ct.winding), R, ringRaise,
                              connectionLayout.ride_at(R, 0), connectionLayout.ride_at(R, 1));
             // The z offset of the half a point of the unraised circle lies on.
-            auto halfShift = [&](const gp_Pnt& onCircle) { return ringRaise > 0.0 && onCircle.Z() < 0.0 ? -ringRaise : 0.0; };
+            auto halfShift = [&](const gp_Pnt& onCircle) { return onCircle.Z() < 0.0 ? (ringRaise > 0.0 ? -ringRaise : 0.0) : ringBack; };
             struct SlotCorner {
                 gp_Pnt onLead, onRing, centre;
             };
@@ -17605,7 +17663,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     throw std::runtime_error("ConductorBuilder: unexpected tangent departure kind on " + path.name);
                 if (halfShift(e.onRing) != 0.0)
                     throw std::runtime_error("ConductorBuilder: MKF's tangent departure of " + path.name + " leaves the ring's "
-                                             "raised half (a ride of " + std::to_string(ringRaise * 1e3) +
+                                             "raised half (a ride of " + std::to_string(std::abs(halfShift(e.onRing)) * 1e3) +
                                              " mm over the dragbacks beneath it), which its route does not describe");
                 const gp_Pnt end = toBuilder(d->end, "straight end");
                 const gp_Pnt cc = toBuilder(d->cornerCentre, "corner centre");
@@ -17623,7 +17681,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 }
             };
             leadPrims(in, true);
-            if (ringRaise <= 0.0) {
+            if (ringRaise <= 0.0 && ringBack <= 0.0) {
                 pushArc(centre, ringStart, ringEnd, ringStartTangent,
                         "'" + turns[0]->get_name() + "' ring (MKF's U)", -1);
             } else {
@@ -17651,7 +17709,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 std::optional<gp_Pnt> previousEnd;
                 for (size_t k = 0; k + 1 < cuts.size(); ++k) {
                     const double a = phiS + dir * cuts[k], b = phiS + dir * cuts[k + 1];
-                    const double shift = std::sin(0.5 * (a + b)) < 0.0 ? -ringRaise : 0.0;
+                    const double shift = std::sin(0.5 * (a + b)) < 0.0 ? -ringRaise : ringBack;
                     const gp_Pnt pa = k == 0 ? ringStart : at(a, shift);
                     const gp_Pnt pb = k + 2 == cuts.size() ? ringEnd : at(b, shift);
                     if (previousEnd && previousEnd->Distance(pa) > 1e-12)
@@ -17666,7 +17724,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             path.singleBodyCapable = false;
             path.useRectSolids = true;
             path.roundProfile = false;
-            path.seamRot = 0.0;
+            path.seamRot = windingFace.at(ct.winding) * kPi;
+            if (path.seamRot != 0.0) rotatePathAboutY(path, path.seamRot);
             if (std::getenv("MVB_DIAG"))
                 for (const auto& pr : path.prims) {
                     auto [a, b] = primEndpoints(pr);
@@ -20178,7 +20237,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 // radius is at most half its step outside the turn's.
                 if (!(ld.levelRadius <= turnRadius + 0.5 * ld.diam)) continue;
                 // Raise by MKF's rise over the level (LaidDragback::rise).
-                out.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise});
+                out.push_back({ld.az, ld.levelRadius, ld.diam, ld.rise, ld.face != windingFace.at(ct.winding)});
             }
             return out;
         };
@@ -22148,7 +22207,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // exit side by side) without touching any turn position.
         // The winding/parallel stagger is applied AFTER the core probe: how far the leads may be
         // spread depends on how wide the core's opening actually is (see below).
-        double seamAngle = effectivelyRound ? 0.0 : (windingFace.at(ct.winding) * kPi);
+        double seamAngle = windingFace.at(ct.winding) * kPi;
         // Aim the whole seam sector at the core's window OPENING (Options::leadExitAzimuth):
         // a rigid rotation about the column axis, exactly like the stagger. ROUND columns
         // rotate freely; RECT/OBLONG columns only map onto themselves under 180 degrees, so
@@ -22297,6 +22356,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                     // 0.19 mm of sideways drift, plainly visible in a viewer.
                     exitAz = kTwoPi * (bestStart + 0.5 * (bestLen - 1)) / N;
                     freeArc = kTwoPi * bestLen / N;
+                    frozenFree = free_;
                     if (std::getenv("MVB_DIAG"))
                         std::cerr << "[lead-aim] " << path.name << ": core-free arc "
                                   << (360.0 * bestLen / N) << " deg, exit az "
@@ -22329,6 +22389,14 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             frozenExitAz = exitAz;
             frozenFreeArc = freeArc;
             leadAimFrozen = true;
+        }
+        // ABT #4206: a winding MKF pins to face 1 leaves the core opposite the aim. MKF decides the face; a core closed there is refused.
+        if (effectivelyRound && windingFace.at(ct.winding) == 1 && !frozenFree.empty()) {
+            const auto bins = static_cast<long>(frozenFree.size());
+            const long at = std::lround((frozenExitAz + kPi) / kTwoPi * static_cast<double>(bins)) % bins;
+            if (!frozenFree[static_cast<std::size_t>(at)])
+                throw std::runtime_error("ConductorBuilder: MKF lays winding '" + ct.winding + "' on connection face 1 of a round column, "
+                                         "opposite the core's opening, and the core is closed there");
         }
         // NO TANGENTIAL SPREAD (Alf, 2026-08-04): every winding's and every parallel's terminals
         // enter and leave on the SAME station plane, straight out along -Z. The spread existed
