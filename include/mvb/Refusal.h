@@ -16,7 +16,6 @@ enum class RefusalReason {
     ConductorCollision,              // two conductors, or a conductor and the bobbin, interpenetrate
     NoTerminalLeadRoute,             // no clear route for a terminal lead
     FoilRealWindingUnsupported,      // the real winding of a single wide foil sheet is not modelled
-    FoilLeadOnCopperCoated,          // a foil's lead is planned copper on copper, which a coated drawing cannot show
     PlanarRealWindingUnsupported,    // MKF has no real-winding model for a PCB construction
     MkfProducedNoTurns,              // MKF wound nothing for a coil that declares turns
     MkfAppliedNoConnectionBlocking,  // MKF declined real-winding blocking: the ideal wind does not fit its window
@@ -30,11 +29,10 @@ enum class RefusalReason {
 };
 
 namespace detail {
-inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 14> kRefusalReasonNames{{
+inline constexpr std::array<std::pair<RefusalReason, std::string_view>, 13> kRefusalReasonNames{{
     {RefusalReason::ConductorCollision, "ConductorCollision"},
     {RefusalReason::NoTerminalLeadRoute, "NoTerminalLeadRoute"},
     {RefusalReason::FoilRealWindingUnsupported, "FoilRealWindingUnsupported"},
-    {RefusalReason::FoilLeadOnCopperCoated, "FoilLeadOnCopperCoated"},
     {RefusalReason::PlanarRealWindingUnsupported, "PlanarRealWindingUnsupported"},
     {RefusalReason::MkfProducedNoTurns, "MkfProducedNoTurns"},
     {RefusalReason::MkfAppliedNoConnectionBlocking, "MkfAppliedNoConnectionBlocking"},

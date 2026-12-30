@@ -886,11 +886,6 @@ const char* realwinding_category(const CaseResult& result) {
         case mvb::RefusalReason::ConductorCollision:           return "collision (ABT #240/#187)";
         case mvb::RefusalReason::NoTerminalLeadRoute:          return "no lead corridor (ABT #187)";
         case mvb::RefusalReason::FoilRealWindingUnsupported:   return "foil wire (unsupported)";
-        // The sweep draws every fixture coated. A foil whose leads are planned copper on copper cannot be shown
-        // coated without putting the lead's enamel inside the sheet (ABT #1907), so it is refused, by design;
-        // the same fixture is drawn on copper by the corpus and the STEP validity test (Alf, 2026-11-27:
-        // "Count it as a known refusal").
-        case mvb::RefusalReason::FoilLeadOnCopperCoated:       return "foil lead on copper, coated drawing (ABT #1907)";
         // PLANAR (PCB) construction: MKF has no real-winding model for it (ABT #492). Alf, 2026-08-26:
         // "09_planar should be avoided, we are not implementing planar real windings YET." Drop this case the day
         // planar real winding lands, so the fixture goes back to being a real failure if it breaks.

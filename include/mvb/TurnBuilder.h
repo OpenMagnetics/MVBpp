@@ -107,6 +107,9 @@ public:
     // footprint, whereas the context-less overload can only fall back to the wire's own
     // diameters (a bare round wire then resolves to its CONDUCTING diameter — too thin
     // for paintCoating=true). Throws on missing wire data (no fallbacks).
+    // Whether a coated drawing shows this wire at its outer size. A foil has no coating: its insulation is a separate film wound in
+    // with it (MKF magnetic_autocomplete, Wire::get_foil_interlayer_insulation), so its sheets are drawn bare, the film's space between.
+    static bool drawsCoating(const MAS::Wire& wire, bool paintCoating);
     // Whether a turn of this wire is drawn with a RECTANGULAR section: rectangular or planar
     // wire, or a litz bundle MKF wound into a rectangular cell (its turn says rectangular).
     static bool rectangularSection(const MAS::Wire& wire, const MAS::Turn& turn);

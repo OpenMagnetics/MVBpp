@@ -17269,8 +17269,9 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // (the context-less overload would fall back to the round wire's CONDUCTING
         // diameter for paintCoating=true). For rectangular wire dimensions[0]=width=RADIAL,
         // dimensions[1]=height=AXIAL (matches TurnBuilder::build_rect_profile).
-        auto [wireW, wireH] =
-            TurnBuilder::wireDimensions(wire, *ct.turns.front(), opts.paintCoating);
+        // The cutter build keeps the enamelled envelope: it owns the flange slot the foil's leads pass through.
+        const bool paintEnamel = opts.cutterOnly ? opts.paintCoating : TurnBuilder::drawsCoating(wire, opts.paintCoating);
+        auto [wireW, wireH] = TurnBuilder::wireDimensions(wire, *ct.turns.front(), paintEnamel);
         // Envelope/bend radius: the round wire's is its radius; a rectangle's is its half-DIAGONAL
         // (the largest centre-to-corner reach, so the collision corridor and minimum bend stay
         // conservative for the rotated section).
@@ -17384,7 +17385,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         path.wireHeight = wireH;
         // Compressed litz is a ROUNDED rectangle, at the corner radius MKF gives its cell
         // (TurnBuilder::sectionCornerRadius); every other rectangular section is sharp.
-        path.wireCornerRadius = TurnBuilder::sectionCornerRadius(wire, *ct.turns.front(), opts.paintCoating);
+        path.wireCornerRadius = TurnBuilder::sectionCornerRadius(wire, *ct.turns.front(), paintEnamel);
         path.femReady = opts.femReady;
         if (rectWire) {
             // Round (or straight-less oblong) column: the section sweeps cleanly with a fixed
@@ -20389,16 +20390,6 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             }
             const OpenMagnetics::AxialLead axIn = *axialRouteIn->axialLead;
             const OpenMagnetics::AxialLead axOut = *axialRouteOut->axialLead;
-            // Copper on copper is what MKF planned; a coated drawing would put the lead's enamel
-            // inside the sheet's film along the whole attach. The bobbin's CUTTER build is the
-            // exception: it is coated on purpose (the enamel owns the flange slot it passes
-            // through) and may overlap itself, so there the lead is its enamelled envelope on
-            // MKF's centreline.
-            if (opts.paintCoating && !opts.cutterOnly)
-                throw Refusal(RefusalReason::FoilLeadOnCopperCoated,
-                    "ConductorBuilder: foil conductor '" + path.name + "': its leads are planned copper on copper "
-                    "(ConnectionRoute::axialLead, tangent to the sheet), which a coated drawing cannot show without "
-                    "putting the lead's enamel inside the sheet; draw it on copper (paintCoating off) (ABT #1907)");
             // THE LANE the stack rides over the entrance leads: the lead's enamelled envelope.
             const double foilLeadLane = axIn.outerDiameter;
             // Where the sheet starts and ends on its connection face, for the terminal wires.
@@ -20539,7 +20530,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                 L.winding = ct.winding;
                 L.parallel = static_cast<size_t>(ct.parallel);
                 L.leadOnlyTerminal = entrance ? 0 : 1;
-                L.wireRadius = 0.5 * (opts.paintCoating ? ax.outerDiameter : ax.conductingDiameter);
+                L.wireRadius = 0.5 * (paintEnamel ? ax.outerDiameter : ax.conductingDiameter);
                 L.condRadius = 0.5 * ax.conductingDiameter;
                 L.coatedRadius = 0.5 * ax.outerDiameter;
                 L.condWidth = ax.conductingDiameter; L.condHeight = ax.conductingDiameter;

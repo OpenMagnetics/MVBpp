@@ -15,6 +15,7 @@
 #include "mvb/ConductorBuilder.h"
 #include "mvb/Refusal.h"
 #include "mvb/MagneticBuilder.h"
+#include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
 #include "mvb/StepExporter.h"
 #include "constructive_models/Magnetic.h"
@@ -4373,4 +4374,29 @@ TEST_CASE("A coil stored as a real winding has one closed turn per turn in its i
         for (const auto& [winding, count] : rings(stored)) turns += count;
         CHECK(turns == 12);
     }
+}
+
+// A coated drawing of a foil was refused: its leads lie on bare copper. MKF winds the sheets bare, a film between them (Alf, 2026-12-30).
+TEST_CASE("A coated drawing shows a foil bare, at the pitch MKF winds it, and the wire beside it coated", "[foil][abt4273]") {
+    const bool real = GENERATE(true, false);
+    CAPTURE(real);
+    const auto enriched = mvb::magnetic_autocomplete_safe(loadFixture("realwinding_two_switch_forward_litz_foil.json"), real);
+    const auto copperOf = [&](bool paintCoating) {
+        mvb::MagneticBuilder b;
+        std::map<std::string, double> out;
+        for (const auto& s : b.buildAllNamed(enriched, /*includeBobbin=*/false, 0, 0, 12, paintCoating, false, false, 0.0, real, /*femReady=*/false)) {
+            if (s.role != mvb::Role::Turn && s.role != mvb::Role::TurnCoating) continue;
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(s.shape, props);
+            out[s.name.substr(0, s.name.find(' '))] += props.Mass();
+        }
+        return out;
+    };
+    const auto coated = copperOf(true), bare = copperOf(false);
+    CHECK(coated.at("Secondary") == Catch::Approx(bare.at("Secondary")).epsilon(1e-6));
+    auto coil = enriched.get_coil();
+    const MAS::Wire litz = coil.resolve_wire(0);
+    const double outer = mvb::TurnBuilder::wireDimensions(litz, true).first, copper = mvb::TurnBuilder::wireDimensions(litz, false).first;
+    CHECK(outer > copper);
+    CHECK(coated.at("Primary") / bare.at("Primary") == Catch::Approx(outer * outer / (copper * copper)).epsilon(5e-3));
 }

@@ -225,6 +225,10 @@ static bool is_flattened_litz(const MAS::Wire& wire, const MAS::Turn& turn) {
            *turn.get_cross_sectional_shape() == MAS::TurnCrossSectionalShape::OVAL;
 }
 
+bool TurnBuilder::drawsCoating(const MAS::Wire& wire, bool paintCoating) {
+    return paintCoating && wire.get_type() != MAS::WireType::FOIL;
+}
+
 static std::pair<double, double> get_wire_dimensions(const MAS::Wire& wire, const MAS::Turn& turn,
                                                      bool paintCoating) {
     if (!paintCoating && (is_litz_in_rectangular_cell(wire, turn) || is_flattened_litz(wire, turn))) {
@@ -247,6 +251,14 @@ static std::pair<double, double> get_wire_dimensions(const MAS::Wire& wire, cons
                                      "' has a cell no larger than its serving");
         }
         return {(*td)[0] - serving, (*td)[1] - serving};
+    }
+    if (!paintCoating && wire.get_type() == MAS::WireType::FOIL && wire.get_conducting_width() && !wire.get_conducting_height()) {
+        // A foil without a stated height is cut to its section by MKF (Wire::foil_cut_height), and its turn is as high as that sheet.
+        const auto sheet = turn.get_dimensions();
+        if (!sheet || sheet->size() < 2) {
+            throw std::runtime_error("get_wire_dimensions: foil turn '" + turn.get_name() + "' carries no dimensions and its wire no height");
+        }
+        return {resolve_dim_or_throw(*wire.get_conducting_width(), "FOIL wire conductingWidth"), (*sheet)[1]};
     }
     if (!paintCoating) {
         return get_conducting_dimensions(wire);
@@ -865,7 +877,7 @@ static ClosedTurnSection closed_turn_section(const MAS::Wire& wire, const MAS::T
 static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& wire,
                                          const MAS::CoreBobbinProcessedDescription& bobbin,
                                          bool paintCoating) {
-    auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, paintCoating);
+    auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, TurnBuilder::drawsCoating(wire, paintCoating));
     double wire_radius = std::min(wire_w, wire_h) / 2.0;
     const auto [rect_wire, corner_radius] = closed_turn_section(wire, turn, wire_w, wire_h, paintCoating);
 
@@ -1324,7 +1336,7 @@ TopoDS_Shape TurnBuilder::buildTurn(const MAS::Turn& turn,
     double radial_pos = coords[0];
     double height_pos = coords[1];
 
-    auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, paintCoating);
+    auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, TurnBuilder::drawsCoating(wire, paintCoating));
     double wire_radius = std::min(wire_w, wire_h) / 2.0;
     const auto [rect_wire, corner_radius] = closed_turn_section(wire, turn, wire_w, wire_h, paintCoating);
 
@@ -1423,7 +1435,7 @@ TurnBuilder::ClosedTurnCentreline TurnBuilder::closedTurnCentreline(const MAS::T
     if (coords.size() < 2)
         throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' has fewer than 2 coordinates");
     ClosedTurnCentreline out;
-    std::tie(out.wireWidth, out.wireHeight) = get_wire_dimensions(wire, turn, paintCoating);
+    std::tie(out.wireWidth, out.wireHeight) = get_wire_dimensions(wire, turn, TurnBuilder::drawsCoating(wire, paintCoating));
     out.rectangular = closed_turn_section(wire, turn, out.wireWidth, out.wireHeight, paintCoating).flat;
     out.wireRadius = std::min(out.wireWidth, out.wireHeight) / 2.0;
     const double y = coords[1];

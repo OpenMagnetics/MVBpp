@@ -6,6 +6,7 @@
 // Exits 0 when every row is OK, 1 when one is not, 2 when the design cannot be read.
 #include "mvb/MagneticBuilder.h"
 #include "mvb/SectionBuilder.h"
+#include "mvb/StepExporter.h"
 #include "mvb/Symmetry.h"
 #include "mvb/Utils.h"
 #include "constructive_models/Magnetic.h"
@@ -141,14 +142,10 @@ int main(int argc, char** argv) {
     row("web", "triangles", [&] {
         const Shapes shapes = build(true);
         size_t triangles = 0;
-        for (const auto& s : shapes) {
-            size_t its = 0;
-            for (TopExp_Explorer f(s.shape, TopAbs_FACE); f.More(); f.Next()) {
-                TopLoc_Location at;
-                if (const auto mesh = BRep_Tool::Triangulation(TopoDS::Face(f.Current()), at); !mesh.IsNull()) its += mesh->NbTriangles();
-            }
-            if (its == 0 && s.role == mvb::Role::Turn) throw std::runtime_error("'" + s.name + "' has no triangles");
-            triangles += its;
+        for (const auto& s : shapes) {   // each part as the browser gets it: the binary STL, 84 bytes and 50 a triangle
+            const size_t its = mvb::exportSTLToBytes({s.shape}).size();
+            if (its < 84 + 50) throw std::runtime_error("'" + s.name + "' has no triangles");
+            triangles += (its - 84) / 50;
         }
         return std::to_string(shapes.size()) + " shapes, " + std::to_string(triangles) + " triangles";
     });
