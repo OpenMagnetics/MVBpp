@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-// Shared, composable mesh-SIZE policy for the OMFEM magnetics mesher (2D and 3D).
+// Shared, composable mesh-SIZE policy for the AlfFEM magnetics mesher (2D and 3D).
 //
 // The whole point: a magnetic needs DIFFERENT element sizes in different places --
 //   * skin depth delta in the conductors (eddy/proximity), delta = 1/sqrt(pi f mu sigma)
@@ -17,7 +17,7 @@
 //   * a size scaled to each COMPONENT's feature dimension (thin core legs, bobbin, air)
 //   * curvature on round wires / posts
 // gmsh resolves these by taking the MINIMUM of every active size source at each point. The
-// historical OMFEM bug was calling setAsBackgroundMesh TWICE (conductor then coating) so only the
+// historical AlfFEM bug was calling setAsBackgroundMesh TWICE (conductor then coating) so only the
 // LAST field survived. This module fixes that structurally: every feature contributes a sub-field,
 // they are composed into ONE `Min` field, registered exactly once, and all competing size sources
 // (MeshSizeFromPoints / ExtendFromBoundary) are disabled. Works identically in 2D and 3D.
@@ -352,7 +352,7 @@ void optimize_mesh(int topdim);
 // zero angle there: no tetrahedron touching that line can be well shaped, however fine the mesh. Such a tet is not
 // refused when it is in 'air' and lies in the cusp of a touching pair: the sum of its centroid's distances to the two
 // turn surfaces is at most 0.12 of the smaller radius (where the wedge is narrower than about 40 degrees). E 42/21/20
-// with its bobbin had 78 of them; OMFEM 3D thermal solved that mesh with an exact energy balance, and its turn
+// with its bobbin had 78 of them; AlfFEM 3D thermal solved that mesh with an exact energy balance, and its turn
 // temperatures were within 0.7 C of a mesh whose cusps had been filled. Every other tet below the floor is still
 // refused. `touchingContacts` is asked for the pairs only when some tet is below the floor.
 struct TouchingTurnContact {

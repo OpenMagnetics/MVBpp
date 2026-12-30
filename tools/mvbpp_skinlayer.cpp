@@ -1,13 +1,13 @@
 // mvbpp_skinlayer <in.msh> <out.msh> [skin_depth_mm cells h_tan_mm] [--recipe r.json]
-//   env: OMFEM_SKIN_DEEP (m), OMFEM_MMG_HGRAD -- required, no defaults; needs <in.msh>.path and <in.msh>.recipe.json
+//   env: ALFFEM_SKIN_DEEP (m), ALFFEM_MMG_HGRAD -- required, no defaults; needs <in.msh>.path and <in.msh>.recipe.json
 //
-// Moved verbatim from OMFEM tools/omfem_skinlayer.cpp at 59cc050 (ABT #1588, step 5): the recipe
+// Moved verbatim from AlfFEM tools/alffem_skinlayer.cpp at 59cc050 (ABT #1588, step 5): the recipe
 // functions are mvb::mesh's (moved in step 1), the tool and its provenance are named mvbpp_skinlayer.
 // No logic changed.
 //
 // SKIN-LAYER REMESH of a CAD-conformal tet mesh (2026-09-08). What TRAFOLO's "dense boundary
 // layers on massive wire" and Maxwell's "skin depth based" mesh operation do: take the valid
-// isotropic conformal mesh (omfem_mesh3d, copper at ~1 cell per skin depth), and hand MMG3D an
+// isotropic conformal mesh (alffem_mesh3d, copper at ~1 cell per skin depth), and hand MMG3D an
 // anisotropic metric that is FINE NORMAL TO THE COPPER SURFACE inside the conductors --
 // h_n = delta/cells at the surface, growing geometrically with depth -- and unchanged along it.
 // Outside the copper and away from it the local size is kept (measured per node from the input
@@ -19,6 +19,7 @@
 // copper tets not shared with another copper tet), bucketed on a uniform grid; the direction to
 // the nearest surface point is the layer normal (at strip corners it is the corner direction,
 // which is the right stretching there).
+#include <mvb/mesh/FormerSettings.h>
 #include <gmsh.h>
 #include "mvb/mesh/MeshRecipe.h"
 #include <nlohmann/json.hpp>
@@ -75,8 +76,9 @@ static V3 closestOnTri(V3 p, V3 a, V3 b, V3 c) {
 }
 
 int main(int argc_in, char** argv_in) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     // MESH RECIPE (2026-09-13): --recipe <file.json> supplies the "layers" section (delta_m, cells, band_k,
-    // h_tan_m, deep_m, growth, ...) through the OMFEM_LAYERS_* / OMFEM_SKIN_* environment; positional
+    // h_tan_m, deep_m, growth, ...) through the ALFFEM_LAYERS_* / ALFFEM_SKIN_* environment; positional
     // arguments given explicitly still win. The effective layer recipe is written to <out.msh>.recipe.json.
     std::vector<char*> args; std::string recipePath;
     for (int i = 0; i < argc_in; ++i) {
@@ -97,8 +99,8 @@ int main(int argc_in, char** argv_in) {
     // caller states (the design plan records why it chose it) or DERIVED from the inputs and the mesh.
     // A missing input is refused, never filled with a constant.
     //   inputs:  skin depth delta, cells per delta at the wall, h_tan (size along the wire),
-    //            h_deep (size cap through the thickness, OMFEM_SKIN_DEEP, metres), MMG gradation
-    //            (OMFEM_MMG_HGRAD), the facet count of the conductors (from <in>.recipe.json).
+    //            h_deep (size cap through the thickness, ALFFEM_SKIN_DEEP, metres), MMG gradation
+    //            (ALFFEM_MMG_HGRAD), the facet count of the conductors (from <in>.recipe.json).
     //   derived: layer count, growth, stack depth, search reach, air-side layer, feature angle,
     //            hmin, copper hausd, far-field hausd, hmax, MMG memory.
     auto envReq = [](const char* k, const char* what) -> double {
@@ -109,22 +111,22 @@ int main(int argc_in, char** argv_in) {
         return x;
     };
     if (argc < 3) { std::fprintf(stderr,"usage: %s in.msh out.msh [skin_depth_mm cells h_tan_mm] [--recipe recipe.json]\n"
-                                        "  env (required): OMFEM_SKIN_DEEP (m), OMFEM_MMG_HGRAD; the positional values may come from the recipe instead\n",argv[0]); return 2; }
+                                        "  env (required): ALFFEM_SKIN_DEEP (m), ALFFEM_MMG_HGRAD; the positional values may come from the recipe instead\n",argv[0]); return 2; }
     if (argc != 3 && argc != 6) { std::fprintf(stderr,"give all three of skin_depth_mm cells h_tan_mm, or none (recipe)\n"); return 2; }
-    if (std::getenv("OMFEM_SKIN_GROWTH") || std::getenv("OMFEM_LAYERS_BAND")) {
-        std::fprintf(stderr,"OMFEM_SKIN_GROWTH / OMFEM_LAYERS_BAND are gone: the growth and the band are derived from the layer count, h_surface and h_deep\n"); return 2; }
+    if (std::getenv("ALFFEM_SKIN_GROWTH") || std::getenv("ALFFEM_LAYERS_BAND")) {
+        std::fprintf(stderr,"ALFFEM_SKIN_GROWTH / ALFFEM_LAYERS_BAND are gone: the growth and the band are derived from the layer count, h_surface and h_deep\n"); return 2; }
     double delta = 0, cells = 0, hTan = 0, hDeep = 0, hgrad = 0;
     try {
-        delta = argc == 6 ? std::atof(argv[3])*1e-3 : envReq("OMFEM_LAYERS_DELTA", "the skin depth");
-        cells = argc == 6 ? std::atof(argv[4])      : envReq("OMFEM_LAYERS_CELLS", "cells per skin depth at the wall");
-        hTan  = argc == 6 ? std::atof(argv[5])*1e-3 : envReq("OMFEM_LAYERS_HTAN", "the element size along the wire");
+        delta = argc == 6 ? std::atof(argv[3])*1e-3 : envReq("ALFFEM_LAYERS_DELTA", "the skin depth");
+        cells = argc == 6 ? std::atof(argv[4])      : envReq("ALFFEM_LAYERS_CELLS", "cells per skin depth at the wall");
+        hTan  = argc == 6 ? std::atof(argv[5])*1e-3 : envReq("ALFFEM_LAYERS_HTAN", "the element size along the wire");
         // Cap on the layer size in the NEAREST face's direction (through the thickness of a strip, or
         // to the centre of a round wire), in metres like the recipe's deep_m.
-        hDeep = envReq("OMFEM_SKIN_DEEP", "the layer size cap through the conductor thickness (h_deep)");
-        hgrad = envReq("OMFEM_MMG_HGRAD", "MMG's gradation");
+        hDeep = envReq("ALFFEM_SKIN_DEEP", "the layer size cap through the conductor thickness (h_deep)");
+        hgrad = envReq("ALFFEM_MMG_HGRAD", "MMG's gradation");
     } catch (const std::exception& e) { std::fprintf(stderr, "ERROR: %s\n", e.what()); return 2; }
     if (!(delta>0) || !(cells>0) || !(hTan>0) || !(hDeep>0)) { std::fprintf(stderr,"skin depth, cells, h_tan and h_deep must be positive\n"); return 2; }
-    if (!(hgrad > 1.0)) { std::fprintf(stderr, "OMFEM_MMG_HGRAD must be > 1 (got %.4g): with no gradation there is no growth to derive the layers from\n", hgrad); return 2; }
+    if (!(hgrad > 1.0)) { std::fprintf(stderr, "ALFFEM_MMG_HGRAD must be > 1 (got %.4g): with no gradation there is no growth to derive the layers from\n", hgrad); return 2; }
     const double hs = delta/cells;                 // normal size in the fine layer
 
     // NUMBER OF LAYERS (2026-09-20). The stack is defined by three quantities of which only two are
@@ -132,7 +134,7 @@ int main(int argc_in, char** argv_in) {
     // the growth ratio g, and the number of layers N between the wall and the size at which the
     // layers hand over to the bulk (hDeep, the through-thickness cap). Asking for N derives g from
     // the other two -- hs*g^(N-1) = hDeep -- instead of leaving the layer count to fall out of a
-    // growth ratio nobody chose for this geometry. OMFEM_SKIN_LAYERS=N; N and OMFEM_SKIN_GROWTH
+    // growth ratio nobody chose for this geometry. ALFFEM_SKIN_LAYERS=N; N and ALFFEM_SKIN_GROWTH
     // together are contradictory and are refused rather than silently ranked.
     // PREDICTING N (2026-09-21). The layer count does not have to be guessed. The stack exists to
     // carry the element size from the wall (hs) out to h_deep, where the current is past e^-2 and
@@ -149,18 +151,18 @@ int main(int argc_in, char** argv_in) {
     // smallest N that reaches h_deep is the right one -- which is what this formula returns.
     // Unset or 'auto' uses it; auto+K asks for K layers beyond it (a deliberate check); a plain N
     // asks for exactly N (the convergence runs above).
-    // ONE LAYER (Alf, 2026-10-11, OMFEM's fast fidelity: "one skin layer at the skin depth"). When
+    // ONE LAYER (Alf, 2026-10-11, AlfFEM's fast fidelity: "one skin layer at the skin depth"). When
     // h_deep IS h_surface there is nothing to grow across: the stack is the single wall layer of
     // normal size hs, and the conductor keeps hs through its thickness (the nearest face's cap). Past
     // the wall the size hands over to the bulk at MMG's gradation -- the fastest growth MMG keeps, the
     // one the derived N below grows at. h_deep FINER than h_surface is a contradiction, refused.
     const bool sameSize = std::abs(hDeep - hs) <= 1e-12 * hs;
     if (!(hDeep > hs) && !sameSize) { std::fprintf(stderr, "h_deep (%.4g mm) is finer than h_surface (%.4g mm): the layers would have to shrink into the conductor\n", hDeep*1e3, hs*1e3); return 2; }
-    const char* envLayers = std::getenv("OMFEM_SKIN_LAYERS");
+    const char* envLayers = std::getenv("ALFFEM_SKIN_LAYERS");
     const std::string ls = envLayers ? envLayers : "auto";
     int nLayers = 0;
     if (ls.rfind("auto", 0) == 0) {
-        if (ls.size() > 4 && ls[4] != '+') { std::fprintf(stderr, "OMFEM_SKIN_LAYERS: expected 'auto', 'auto+K' or N, got '%s'\n", ls.c_str()); return 2; }
+        if (ls.size() > 4 && ls[4] != '+') { std::fprintf(stderr, "ALFFEM_SKIN_LAYERS: expected 'auto', 'auto+K' or N, got '%s'\n", ls.c_str()); return 2; }
         const int plus = ls.size() > 4 ? std::atoi(ls.c_str() + 5) : 0;
         // hDeep > hs gives derived >= 2 (a wall layer and the deep layer); hDeep == hs gives 1.
         const int derived = sameSize ? 1 : 1 + (int)std::ceil(std::log(hDeep/hs) / std::log(hgrad));
@@ -171,14 +173,14 @@ int main(int argc_in, char** argv_in) {
     } else {
         char* end = nullptr;
         const long asked = std::strtol(ls.c_str(), &end, 10);
-        if (end == ls.c_str() || *end != '\0') { std::fprintf(stderr, "OMFEM_SKIN_LAYERS: expected 'auto', 'auto+K' or N, got '%s'\n", ls.c_str()); return 2; }
+        if (end == ls.c_str() || *end != '\0') { std::fprintf(stderr, "ALFFEM_SKIN_LAYERS: expected 'auto', 'auto+K' or N, got '%s'\n", ls.c_str()); return 2; }
         nLayers = (int)asked;
-        if (nLayers < 1) { std::fprintf(stderr,"OMFEM_SKIN_LAYERS must be >= 1 (got %d)\n", nLayers); return 2; }
+        if (nLayers < 1) { std::fprintf(stderr,"ALFFEM_SKIN_LAYERS must be >= 1 (got %d)\n", nLayers); return 2; }
     }
     if (nLayers == 1 && !sameSize) {
-        std::fprintf(stderr, "OMFEM_SKIN_LAYERS=1 is one wall layer of h_surface (%.4g mm), so it needs h_deep equal to it; h_deep is %.4g mm\n", hs*1e3, hDeep*1e3); return 2; }
+        std::fprintf(stderr, "ALFFEM_SKIN_LAYERS=1 is one wall layer of h_surface (%.4g mm), so it needs h_deep equal to it; h_deep is %.4g mm\n", hs*1e3, hDeep*1e3); return 2; }
     if (nLayers > 1 && sameSize) {
-        std::fprintf(stderr, "OMFEM_SKIN_LAYERS=%d needs h_deep coarser than h_surface (%.4g mm): with h_deep equal to it the stack is the one wall layer\n", nLayers, hs*1e3); return 2; }
+        std::fprintf(stderr, "ALFFEM_SKIN_LAYERS=%d needs h_deep coarser than h_surface (%.4g mm): with h_deep equal to it the stack is the one wall layer\n", nLayers, hs*1e3); return 2; }
     // N > 1: hs*g^(N-1) = h_deep. N = 1: the hand-over past the wall layer grows at hgrad (above).
     const double growthK = nLayers == 1 ? hgrad : std::pow(hDeep/hs, 1.0/(nLayers - 1));   // > 1
     // Total thickness of the N-layer stack, hs*(g^N-1)/(g-1): the depth the layers actually occupy
@@ -216,7 +218,7 @@ int main(int argc_in, char** argv_in) {
                     Tet tt; for (int j=0;j<4;j++) tt.v[j]=id[nn[k+j]]; tt.ref=ref; tets.push_back(tt);
                     if (isCu) for (int j=0;j<4;j++) copperNode[tt.v[j]]=1;
                     // A node of a non-conducting SOLID (core, bobbin): the air-side layer metric
-                    // must not be imposed there -- see the OMFEM_SKIN_OUTSIDE_SOLID note below.
+                    // must not be imposed there -- see the ALFFEM_SKIN_OUTSIDE_SOLID note below.
                     if (!isCu && nm.rfind("air",0) != 0) for (int j=0;j<4;j++) solidNode[tt.v[j]]=1;
                 }
             }
@@ -250,7 +252,7 @@ int main(int argc_in, char** argv_in) {
     std::printf("layers: %d from the wall to h_deep, growth %.4f derived (stack %.4g mm = band)\n", nLayers, growthK, band*1e3);
 
     // FEATURE ANGLE, from the geometry (2026-09-28). The swept conductors are n-gon prisms
-    // (MVB++ --segments n, recorded by omfem_mesh3d in <in>.recipe.json); two neighbouring facets
+    // (MVB++ --segments n, recorded by alffem_mesh3d in <in>.recipe.json); two neighbouring facets
     // meet at a crease of 360/n degrees, which is the faceting of a SMOOTH surface. The real edges
     // of a conductor -- a rectangular section's corners -- are 90 degrees. The threshold that tells
     // the two apart with the most margin on both sides is the midpoint, (360/n + 90)/2 (n = 12:
@@ -284,7 +286,7 @@ int main(int argc_in, char** argv_in) {
     {
         const std::string pp = std::string(argv[1]) + ".path";
         std::ifstream pf(pp);
-        if (!pf) { std::fprintf(stderr, "ERROR: %s not found: the wire direction comes from the real-winding centrelines (omfem_mesh3d writes them)\n", pp.c_str()); return 2; }
+        if (!pf) { std::fprintf(stderr, "ERROR: %s not found: the wire direction comes from the real-winding centrelines (alffem_mesh3d writes them)\n", pp.c_str()); return 2; }
         // format: <npaths>, then per path "name|nprims|wireRadius" and nprims lines "npt x y z ..."
         size_t npaths = 0; std::string line; bool ok = static_cast<bool>(pf >> npaths) && static_cast<bool>(std::getline(pf, line));
         for (size_t k = 0; ok && k < npaths; k++) {
@@ -313,13 +315,13 @@ int main(int argc_in, char** argv_in) {
     // overlap. Measured on 20_iso_buckboost: MMG's 45 deg (and a 60 deg midpoint) rounded the 30-deg facet
     // creases and moved the copper up to 26 um off the CAD (1,410 slivers); 15 deg kept those but still
     // rounded the mitres (589 slivers, flat tets lying on the copper); 0.69 deg froze the triangulation
-    // itself and MMG never finished (> 4 h). omfem_mesh3d writes the mesh edges that lie on CAD curves
+    // itself and MMG never finished (> 4 h). alffem_mesh3d writes the mesh edges that lie on CAD curves
     // (<in>.cadedges); they are handed to MMG as ridges and its angle detection is switched off.
     std::vector<std::array<int,2>> cadEdges;
     {
         const std::string ep = std::string(argv[1]) + ".cadedges";
         std::ifstream ef(ep);
-        if (!ef) { std::fprintf(stderr, "ERROR: %s not found: the CAD's edges come from omfem_mesh3d (re-mesh with a build that writes them)\n", ep.c_str()); return 2; }
+        if (!ef) { std::fprintf(stderr, "ERROR: %s not found: the CAD's edges come from alffem_mesh3d (re-mesh with a build that writes them)\n", ep.c_str()); return 2; }
         std::string magic; int ver = 0; size_t ne = 0;
         if (!(ef >> magic >> ver >> ne) || magic != "cadedges" || ver != 1) { std::fprintf(stderr, "ERROR: %s is not a 'cadedges 1' file\n", ep.c_str()); return 2; }
         cadEdges.reserve(ne);
@@ -462,18 +464,18 @@ int main(int argc_in, char** argv_in) {
     auto t0 = clk::now();
     MMG5_pMesh mmg=nullptr; MMG5_pSol sol=nullptr;
     MMG3D_Init_mesh(MMG5_ARG_start, MMG5_ARG_ppMesh,&mmg, MMG5_ARG_ppMet,&sol, MMG5_ARG_end);
-    // FROZEN COPPER INTERFACES ONLY (2026-10-03, ABT #1564). OMFEM_SKIN_NOSURF=1 freezes EVERY surface
+    // FROZEN COPPER INTERFACES ONLY (2026-10-03, ABT #1564). ALFFEM_SKIN_NOSURF=1 freezes EVERY surface
     // (MMG nosurf), and that includes the flat port faces: buck_inductor's 12 NOSURF slivers all lie flat
     // on the terminal plane y = -6.0448 mm (11 copper tets at term0/term1, 1 air tet on the outer face;
     // all four nodes on the plane), which MMG may not repair with the plane frozen; the default pass has
-    // none there. OMFEM_SKIN_NOSURF=copper freezes only what moves the copper volume: every face between
+    // none there. ALFFEM_SKIN_NOSURF=copper freezes only what moves the copper volume: every face between
     // a copper tet and a tet of another ref is handed to MMG as a REQUIRED triangle, and the port and
     // outer faces stay free (they are planar; remeshing them moves no volume).
-    const char* nosurfEnv = std::getenv("OMFEM_SKIN_NOSURF");
+    const char* nosurfEnv = std::getenv("ALFFEM_SKIN_NOSURF");
     const bool nosurfAll = nosurfEnv && std::string(nosurfEnv) != "copper";
     const bool nosurfCu  = nosurfEnv && std::string(nosurfEnv) == "copper";
     if (nosurfAll && std::string(nosurfEnv) != "1") {
-        std::fprintf(stderr, "ERROR: OMFEM_SKIN_NOSURF=%s: expected 1 (freeze every surface) or copper (freeze copper interfaces)\n", nosurfEnv); return 2; }
+        std::fprintf(stderr, "ERROR: ALFFEM_SKIN_NOSURF=%s: expected 1 (freeze every surface) or copper (freeze copper interfaces)\n", nosurfEnv); return 2; }
     std::vector<std::array<int,3>> cuIface;
     if (nosurfCu) {
         struct F { std::array<int,3> s; std::array<int,3> v; int ref; };
@@ -502,8 +504,8 @@ int main(int argc_in, char** argv_in) {
     // zero-area triangle of three collinear points on a core corner line; smd_drum 44, same class). The base
     // mesh has none. Required tets keep their vertices, edges and faces as given, so the core/air interface
     // stays the base mesh's (already sliver-free) triangulation and the air builds its layers against it.
-    // OMFEM_SKIN_FREE_SOLID=1 lets MMG remesh the solids again (A/B only).
-    const bool freeSolid = std::getenv("OMFEM_SKIN_FREE_SOLID") && std::atoi(std::getenv("OMFEM_SKIN_FREE_SOLID")) != 0;
+    // ALFFEM_SKIN_FREE_SOLID=1 lets MMG remesh the solids again (A/B only).
+    const bool freeSolid = std::getenv("ALFFEM_SKIN_FREE_SOLID") && std::atoi(std::getenv("ALFFEM_SKIN_FREE_SOLID")) != 0;
     long nFrozen = 0;
     if (!freeSolid)
         for (size_t k=0;k<tets.size();k++) {
@@ -512,7 +514,7 @@ int main(int argc_in, char** argv_in) {
             if (!MMG3D_Set_requiredTetrahedron(mmg, (int)k+1)) { std::fprintf(stderr, "ERROR: MMG3D refused to freeze solid tet %zu\n", k+1); return 1; }
             ++nFrozen;
         }
-    std::printf("solids: %ld tet(s) of non-conducting solids frozen%s\n", nFrozen, freeSolid ? " (OMFEM_SKIN_FREE_SOLID: none, A/B)" : "");
+    std::printf("solids: %ld tet(s) of non-conducting solids frozen%s\n", nFrozen, freeSolid ? " (ALFFEM_SKIN_FREE_SOLID: none, A/B)" : "");
     for (size_t k=0;k<tris.size();k++) MMG3D_Set_triangle(mmg, tris[k].v[0],tris[k].v[1],tris[k].v[2], tris[k].ref, (int)k+1);
     // ref 0: an interface, not one of our boundary groups, so the output filter (ref > nvol) drops it
     for (size_t k=0;k<cuIface.size();k++) {
@@ -529,14 +531,14 @@ int main(int argc_in, char** argv_in) {
     // wire and got 0.15-0.18 (= the air size) whatever hgrad/hmax/hausd/input coarseness was tried.
     // So the air near copper gets an anisotropic layer metric too: coarse along the wire, and a
     // normal size that grows away from the copper.
-    // DERIVED (2026-09-28; were OMFEM_SKIN_OUTSIDE = 2 and OMFEM_SKIN_OUTSIDE_BAND = 4 bands). The
+    // DERIVED (2026-09-28; were ALFFEM_SKIN_OUTSIDE = 2 and ALFFEM_SKIN_OUTSIDE_BAND = 4 bands). The
     // air node nearest the wall neighbours a copper surface node of normal size hs, and MMG's
     // gradation lets it be at most hgrad times that; so the air normal size starts at hgrad*hs and
     // grows like the copper layers, hn = hgrad*hs + (g-1)*d, capped at the node's own size. Its
     // extent is where that stays finer than what is already there, which the reach bounds exactly
     // -- no band count. The inter-turn gaps stay resolved by the normal direction (both facing
     // copper faces are one merged direction).
-    const bool outsideSolid = std::getenv("OMFEM_SKIN_OUTSIDE_SOLID") && std::atoi(std::getenv("OMFEM_SKIN_OUTSIDE_SOLID")) != 0;
+    const bool outsideSolid = std::getenv("ALFFEM_SKIN_OUTSIDE_SOLID") && std::atoi(std::getenv("ALFFEM_SKIN_OUTSIDE_SOLID")) != 0;
     // CORNER-AWARE METRIC (2026-09-08). A rectangular conductor crowds its current into the four
     // CORNERS (the edge effect that distinguishes it from round wire), and a corner is the
     // INTERSECTION of two boundary layers: both face normals must be fine there. Taking only the
@@ -552,10 +554,10 @@ int main(int argc_in, char** argv_in) {
     // Every distinct direction counts (the former cap of 3 per node is gone).
     const double cosMerge = std::cos(featureDeg * M_PI / 180.0);
     long nCorner = 0, nTan = 0, nTanAir = 0;
-    // OMFEM_SKIN_STATS=1: where do the multi-direction nodes come from? Histogram of the angle
+    // ALFFEM_SKIN_STATS=1: where do the multi-direction nodes come from? Histogram of the angle
     // between the two FINEST directions and of the second direction's distance (ABT #1156 lever).
     // The bins are only how the diagnostic prints.
-    const bool stats = std::getenv("OMFEM_SKIN_STATS") != nullptr;
+    const bool stats = std::getenv("ALFFEM_SKIN_STATS") != nullptr;
     long angHist[10] = {0}, d2Hist[8] = {0}, nfineHist[4] = {0};
     // WIRE DIRECTION (2026-09-11). Coarse ALONG the wire, conformal-sized ACROSS the section: the
     // cut across a strip must still look like a boundary-layer mesh (thin layers, moderate width),
@@ -600,7 +602,7 @@ int main(int argc_in, char** argv_in) {
         // conductor's layer sizes. Measured on common_mode_choke (corpus v7 base, local parameters
         // on): core 1,917 -> 195,953 tets, 102x, in a conductor skin-layer pass. A node that
         // belongs to a non-conducting SOLID (core, bobbin) keeps that solid's own size; the air
-        // nodes in the gap still carry the layer. OMFEM_SKIN_OUTSIDE_SOLID=1 restores the old
+        // nodes in the gap still carry the layer. ALFFEM_SKIN_OUTSIDE_SOLID=1 restores the old
         // behaviour (A/B only).
         const bool outsideOK = inCu || !solidNode[i+1] || outsideSolid;
         if (!dirs.empty() && outsideOK) {
@@ -664,19 +666,19 @@ int main(int argc_in, char** argv_in) {
         std::printf("\nstats: distance of the 2nd direction in half-bands (%.3f mm):", 0.5*band*1e3);
         for (int k=0;k<8;k++) std::printf(" %ld", d2Hist[k]);
         std::printf("\n");
-        if (std::getenv("OMFEM_SKIN_METRIC_ONLY")) { std::printf("metric only, exiting\n"); return 0; }
+        if (std::getenv("ALFFEM_SKIN_METRIC_ONLY")) { std::printf("metric only, exiting\n"); return 0; }
     }
-    MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_verbose, std::getenv("OMFEM_MMG_VERBOSE")?5:-1);
+    MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_verbose, std::getenv("ALFFEM_MMG_VERBOSE")?5:-1);
     // MMG MEMORY, derived (2026-09-28; was 16000 MB): what this process can still get -- the machine's
     // MemAvailable, and under an address-space limit (ulimit -v) that limit minus what we already hold.
-    // OMFEM_MMG_MEM (MB) overrides.
+    // ALFFEM_MMG_MEM (MB) overrides.
     int mmgMemMB = 0;
-    if (const char* mm = std::getenv("OMFEM_MMG_MEM")) mmgMemMB = std::atoi(mm);
+    if (const char* mm = std::getenv("ALFFEM_MMG_MEM")) mmgMemMB = std::atoi(mm);
     else {
         double availB = -1.0;
         { std::ifstream mi("/proc/meminfo"); std::string k; double v; std::string unit;
           while (mi >> k >> v >> unit) if (k == "MemAvailable:") { availB = v * 1024.0; break; } }
-        if (!(availB > 0)) { std::fprintf(stderr, "ERROR: no MemAvailable in /proc/meminfo; set OMFEM_MMG_MEM (MB)\n"); return 2; }
+        if (!(availB > 0)) { std::fprintf(stderr, "ERROR: no MemAvailable in /proc/meminfo; set ALFFEM_MMG_MEM (MB)\n"); return 2; }
         rlimit rl{};
         if (getrlimit(RLIMIT_AS, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
             long pages = 0; { std::ifstream sm("/proc/self/statm"); sm >> pages; }
@@ -685,18 +687,18 @@ int main(int argc_in, char** argv_in) {
         mmgMemMB = (int)(availB / (1024.0 * 1024.0));
         if (mmgMemMB <= 0) { std::fprintf(stderr, "ERROR: no memory left for MMG (%.0f MB)\n", availB / (1024.0*1024.0)); return 1; }
     }
-    std::printf("mmg memory cap: %d MB%s\n", mmgMemMB, std::getenv("OMFEM_MMG_MEM") ? " (OMFEM_MMG_MEM)" : " (available to this process)");
+    std::printf("mmg memory cap: %d MB%s\n", mmgMemMB, std::getenv("ALFFEM_MMG_MEM") ? " (ALFFEM_MMG_MEM)" : " (available to this process)");
     MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_mem, mmgMemMB);
     // nosurf by default: the copper/air/bobbin/core interfaces and the outer/cut faces stay exactly
     // where the conformal mesher put them (the tangential size there is already the conformal one);
-    // only the volume is layered. OMFEM_SKIN_SURF=1 lets MMG remesh surfaces too.
+    // only the volume is layered. ALFFEM_SKIN_SURF=1 lets MMG remesh surfaces too.
     // SURFACE REMESHING ON by default (2026-09-11). With the surface frozen (nosurf) MMG cannot
     // build the layer: keeping our sizes at the required surface vertices (nosizreq) then refines
     // isotropically everywhere (0.013 mm in all directions, 540k copper tets on the bar), while
     // letting MMG remesh the copper/air interface gives the skin profile that was asked for --
     // measured on the bar for a 0.02 mm first layer: normal extent 0.021 -> 0.033 -> 0.052 ->
     // 0.089 mm with depth, tangential 0.05-0.07 mm, along the wire 0.15-0.18 mm, 126k copper tets.
-    // Interfaces move at most hausd off the CAD facets. OMFEM_SKIN_NOSURF=1 freezes them.
+    // Interfaces move at most hausd off the CAD facets. ALFFEM_SKIN_NOSURF=1 freezes them.
     if (nosurfAll) MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_nosurf, 1);
     MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgrad, hgrad);
     // NO GRADATION FROM THE FROZEN SOLIDS (2026-10-01, ABT #1564). MMG grades the size away from REQUIRED
@@ -704,14 +706,14 @@ int main(int argc_in, char** argv_in) {
     // frozen that spread their faces' sizes through the whole air and copper: smd_drum copper 153k -> 237k
     // tets, buck adapt 610 -> 1200 s. Off (-1), the frozen core costs nothing: smd_drum 0 slivers, copper
     // 153,909 tets (unfrozen 153,489), core 674 = base. The size near a frozen face is still bounded by
-    // hgrad through our metric. OMFEM_MMG_HGRADREQ overrides (A/B only).
-    if (const char* gr = std::getenv("OMFEM_MMG_HGRADREQ")) MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgradreq, std::atof(gr));
+    // hgrad through our metric. ALFFEM_MMG_HGRADREQ overrides (A/B only).
+    if (const char* gr = std::getenv("ALFFEM_MMG_HGRADREQ")) MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgradreq, std::atof(gr));
     else if (nFrozen > 0) MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgradreq, -1.0);
     // hmax was never set; MMG then derives one from the bounding box and refined the core and air
     // it was told to leave alone (03_buck: 662k -> 1.5M non-copper tets). Cap at the largest local
     // size measured from the input mesh, so nothing outside the copper gets finer than it was.
     { double hmaxIn = 0.0; for (int i=1;i<=np;i++) hmaxIn = std::max(hmaxIn, hloc[i]);
-      MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hmax, std::getenv("OMFEM_MMG_HMAX")?std::atof(std::getenv("OMFEM_MMG_HMAX")):std::max(hmaxIn, hTan)); }
+      MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hmax, std::getenv("ALFFEM_MMG_HMAX")?std::atof(std::getenv("ALFFEM_MMG_HMAX")):std::max(hmaxIn, hTan)); }
     // COPPER HAUSD, derived (2026-09-28; was 0.01 mm): the copper surface may deviate from its smooth
     // reconstruction by at most the first layer's thickness hs. Tighter asks for a geometric fidelity
     // the layers cannot represent; looser lets the wall move by more than the layer that resolves it.
@@ -745,11 +747,11 @@ int main(int argc_in, char** argv_in) {
     // this never fall below the size the region already has, h >= h_reg, for any radius the input
     // mesh could resolve (R >= h_reg), gives hausd >= h_reg/4.5. That is the threshold at which
     // the curvature rule stops adding refinement to a region, and it is what we use.
-    // OMFEM_SKIN_LOCALPAR=0 restores the single global tolerance (A/B only).
-    const bool localPar = !std::getenv("OMFEM_SKIN_LOCALPAR") || std::atoi(std::getenv("OMFEM_SKIN_LOCALPAR")) != 0;
+    // ALFFEM_SKIN_LOCALPAR=0 restores the single global tolerance (A/B only).
+    const bool localPar = !std::getenv("ALFFEM_SKIN_LOCALPAR") || std::atoi(std::getenv("ALFFEM_SKIN_LOCALPAR")) != 0;
     if (localPar) {
-        const double farK = std::getenv("OMFEM_SKIN_HAUSD_FAR_K") ? std::atof(std::getenv("OMFEM_SKIN_HAUSD_FAR_K")) : 4.5;
-        if (!(farK > 0)) { std::fprintf(stderr, "OMFEM_SKIN_HAUSD_FAR_K must be positive\n"); return 2; }
+        const double farK = std::getenv("ALFFEM_SKIN_HAUSD_FAR_K") ? std::atof(std::getenv("ALFFEM_SKIN_HAUSD_FAR_K")) : 4.5;
+        if (!(farK > 0)) { std::fprintf(stderr, "ALFFEM_SKIN_HAUSD_FAR_K must be positive\n"); return 2; }
         if (!MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_numberOfLocalParam, (int)volNames.size())) {
             std::fprintf(stderr, "ERROR: MMG3D refused %zu local parameters\n", volNames.size()); return 1; }
         for (size_t i = 0; i < volNames.size(); ++i) {
@@ -772,16 +774,16 @@ int main(int argc_in, char** argv_in) {
     // the coarse size in every direction for an anisotropic one (asked 0.02 normal x 0.15
     // tangential, got 0.134/0.146/0.150): the tensor's directions were being flattened. anisosize
     // is documented as "anisotropic metric creation when no metric is provided", but it is the
-    // only switch that selects MMG's anisotropic code path. OMFEM_MMG_ANISO=0 restores the old call.
-    if (!std::getenv("OMFEM_MMG_ANISO") || std::atoi(std::getenv("OMFEM_MMG_ANISO")) != 0)
+    // only switch that selects MMG's anisotropic code path. ALFFEM_MMG_ANISO=0 restores the old call.
+    if (!std::getenv("ALFFEM_MMG_ANISO") || std::atoi(std::getenv("ALFFEM_MMG_ANISO")) != 0)
         MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_anisosize, 1);
     // With nosurf the copper surface vertices are REQUIRED, and MMG by default overwrites the
     // metric at required vertices with the size they already have (0.15 mm, isotropic). The thin
     // normal size we prescribe AT the surface is therefore thrown away exactly where the layer
     // starts, and gradation from those coarse surface metrics flattens the whole band: measured
     // 0.079 mm normal in the first 0.03 mm and 0.13-0.15 beyond, for a 0.02 mm request. nosizreq
-    // keeps our sizes at required vertices. OMFEM_MMG_NOSIZREQ=0 restores the default.
-    if (!std::getenv("OMFEM_MMG_NOSIZREQ") || std::atoi(std::getenv("OMFEM_MMG_NOSIZREQ")) != 0)
+    // keeps our sizes at required vertices. ALFFEM_MMG_NOSIZREQ=0 restores the default.
+    if (!std::getenv("ALFFEM_MMG_NOSIZREQ") || std::atoi(std::getenv("ALFFEM_MMG_NOSIZREQ")) != 0)
         MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_nosizreq, 1);
     const int ier = MMG3D_mmg3dlib(mmg, sol);
     const double adapt_s = since(t0);
@@ -809,12 +811,12 @@ int main(int argc_in, char** argv_in) {
     std::fprintf(f, "$EndElements\n"); std::fclose(f);
     long cu=0, other=0; for (size_t i=0;i<volNames.size();i++) (copperRef[i]?cu:other) += cnt[i+1];
     {   // effective layer recipe next to the output (the values this run used, positional or recipe)
-        setenv("OMFEM_LAYERS_ENABLED", "1", 1);
-        char b[64]; std::snprintf(b, sizeof b, "%.12g", delta); setenv("OMFEM_LAYERS_DELTA", b, 1);
-        std::snprintf(b, sizeof b, "%.12g", cells); setenv("OMFEM_LAYERS_CELLS", b, 1);
+        setenv("ALFFEM_LAYERS_ENABLED", "1", 1);
+        char b[64]; std::snprintf(b, sizeof b, "%.12g", delta); setenv("ALFFEM_LAYERS_DELTA", b, 1);
+        std::snprintf(b, sizeof b, "%.12g", cells); setenv("ALFFEM_LAYERS_CELLS", b, 1);
         // the layer count this run used (derived or asked for); h_deep and hgrad are inputs already in the environment
-        std::snprintf(b, sizeof b, "%d", nLayers); setenv("OMFEM_SKIN_LAYERS", b, 1);
-        std::snprintf(b, sizeof b, "%.12g", hTan);  setenv("OMFEM_LAYERS_HTAN", b, 1);
+        std::snprintf(b, sizeof b, "%d", nLayers); setenv("ALFFEM_SKIN_LAYERS", b, 1);
+        std::snprintf(b, sizeof b, "%.12g", hTan);  setenv("ALFFEM_LAYERS_HTAN", b, 1);
         nlohmann::json prov; prov["tool"] = "mvbpp_skinlayer"; prov["input"] = argv[1]; prov["mesh"] = argv[2];
         prov["recipe_in"] = recipePath.empty() ? nlohmann::json(nullptr) : nlohmann::json(recipePath);
         prov["cwd"] = std::filesystem::current_path().string();

@@ -389,7 +389,7 @@ TEST_CASE("A display drawing draws each closed turn as its two abutting halves",
     CHECK(judged == 6);
 }
 
-// ABT #2736. The mesher's chord-bound refinement on CLOSED-turn builds (OMFEM_CLOSED_TURNS) placed its
+// ABT #2736. The mesher's chord-bound refinement on CLOSED-turn builds (ALFFEM_CLOSED_TURNS) placed its
 // corridors by revolving each layout point about the column axis. That holds only for a round main
 // column: EL 25/6.3's oblong loops and this E 42's lateral-leg loops were refused ("the turn centres lie
 // inside copper at only 10.4 % of azimuths"). The corridors are now located on the closed turns' own

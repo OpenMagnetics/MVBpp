@@ -11,7 +11,7 @@ core halves (99 pairs, worst 0.0263 mm3) — verified pre-existing, identical be
 2026-08-25 geometry work, and the reason that design lost -3.4% volume in the mesh fragment.
 Copper reaches x = +-5.233 mm against a window wall at 3.8125 mm.
 
-This variant widens the window until the audit is clean (`omfem_step_intersect`:
+This variant widens the window until the audit is clean (`alffem_step_intersect`:
 `VERDICT: NO OVERLAPS`). Per Alf, 2026-08-25: larger A and E, column and heights untouched.
 
 | dim | stock | here | note |

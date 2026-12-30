@@ -1,10 +1,10 @@
 // MESH RECIPE (2026-09-13, Alf: "I want all these knobs later accessible ... a software where these
 // could be controlled by a human").
 //
-// One JSON document holds every meshing knob of omfem_mesh3d and omfem_skinlayer, with units and
+// One JSON document holds every meshing knob of alffem_mesh3d and alffem_skinlayer, with units and
 // documentation, so a person (or a GUI) edits a document instead of environment variables, and
 // every mesh records how it was made: the tools write the EFFECTIVE recipe next to their output
-// (<out.msh>.recipe.json). Internally the knobs still travel as the OMFEM_* environment variables
+// (<out.msh>.recipe.json). Internally the knobs still travel as the ALFFEM_* environment variables
 // the meshing code reads; this table is the single place that names them.
 //
 // Rules: unknown keys throw (no silent typos); a null value means "the tool's default"; a value in
@@ -27,7 +27,7 @@ struct RecipeKnob {
     const char* doc;       // one line
 };
 
-// The complete knob table (mesh3d sections + the "layers" section of omfem_skinlayer).
+// The complete knob table (mesh3d sections + the "layers" section of alffem_skinlayer).
 const std::vector<RecipeKnob>& mesh_recipe_knobs();
 
 // Read a recipe file and export its values into the environment (setenv, overwriting). Throws on

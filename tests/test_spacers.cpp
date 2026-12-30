@@ -67,7 +67,7 @@ TEST_CASE("Additive-gapped E core draws one shim per column", "[spacer][abt1170]
     INFO("solids: " << all.size() << ", spacers: " << spacerSolids.size());
     REQUIRE(spacerSolids.size() == 3u);
 
-    // Every shim must carry its MAS material, and the role WP0's OMFEM classify() keys on.
+    // Every shim must carry its MAS material, and the role WP0's AlfFEM classify() keys on.
     for (const auto& ns : spacerSolids) {
         CHECK(ns.role == mvb::Role::Spacer);
         CHECK_FALSE(ns.materialName.empty());

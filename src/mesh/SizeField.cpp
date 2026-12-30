@@ -288,18 +288,18 @@ int SizeFieldBuilder::finalize(double min_floor) {
 }
 
 std::vector<int> algorithm_chain_3d() {
-    if (const char* e = std::getenv("OMFEM_ALGO3D")) return { std::atoi(e) };  // debug override
-    // OMFEM_ALGO3D_CHAIN="1,10" sets the whole chain and its ORDER, keeping a fallback. The default
+    if (const char* e = std::getenv("ALFFEM_ALGO3D")) return { std::atoi(e) };  // debug override
+    // ALFFEM_ALGO3D_CHAIN="1,10" sets the whole chain and its ORDER, keeping a fallback. The default
     // below puts HXT first for its failure SHAPE, which is the right call in general -- but on the
     // real-winding corpus HXT wins rarely and crashes often (2026-09-20: of six meshes, FIVE were
     // produced by Delaunay and one by HXT, at the cost of a segfault and a fallback on most designs),
     // so a run over that corpus is better off asking Delaunay first and keeping HXT as the escape.
-    if (const char* c = std::getenv("OMFEM_ALGO3D_CHAIN")) {
+    if (const char* c = std::getenv("ALFFEM_ALGO3D_CHAIN")) {
         std::vector<int> chain; std::string tok;
         for (std::istringstream is(c); std::getline(is, tok, ','); )
             if (!tok.empty()) chain.push_back(std::atoi(tok.c_str()));
         if (chain.empty())
-            throw std::runtime_error("OMFEM_ALGO3D_CHAIN is set but empty -- give a comma-separated "
+            throw std::runtime_error("ALFFEM_ALGO3D_CHAIN is set but empty -- give a comma-separated "
                                      "list of gmsh 3D algorithm ids, e.g. \"1,10\"");
         return chain;
     }
@@ -313,7 +313,7 @@ std::vector<int> algorithm_chain_3d() {
 }
 
 std::vector<int> algorithm_chain_2d(bool boundary_layer) {
-    if (const char* e = std::getenv("OMFEM_ALGO2D")) return { std::atoi(e) };
+    if (const char* e = std::getenv("ALFFEM_ALGO2D")) return { std::atoi(e) };
     if (boundary_layer) return { 7, 6 };   // BAMG honours the anisotropic BL metric
     return { 6, 5 };                        // Frontal-Delaunay -> Delaunay
 }
@@ -806,12 +806,12 @@ static int fork_attempt(int dim, int algo, const std::string& algo_opt, bool esc
     if (pid < 0)
         throw std::runtime_error(std::string("generate_robust: fork failed: ") + std::strerror(errno));
     if (pid == 0) {
-        // TEST HOOK: OMFEM_MESH_FAULT_INJECT=<algo> makes this child die by SIGSEGV on that
+        // TEST HOOK: ALFFEM_MESH_FAULT_INJECT=<algo> makes this child die by SIGSEGV on that
         // algorithm. The crash is nondeterministic in the wild (HXT meshed the same input
         // cleanly on one run and segfaulted on the next), so without this the RECOVERY path
         // cannot be exercised on demand -- and an untested recovery path is the one that fails
         // when it is finally needed.
-        if (const char* fi = std::getenv("OMFEM_MESH_FAULT_INJECT")) {
+        if (const char* fi = std::getenv("ALFFEM_MESH_FAULT_INJECT")) {
             if (std::atoi(fi) == algo) {
                 std::fprintf(stderr, "[mesh] FAULT INJECTION: killing this child on algo %d\n", algo);
                 std::fflush(nullptr);
@@ -846,7 +846,7 @@ static int fork_attempt(int dim, int algo, const std::string& algo_opt, bool esc
 }
 
 // REFINEMENT-RATE MONITOR (ABT #1637). A Delaunay attempt that "stalls" is not silent and not stuck:
-// measured 2026-10-12 on OMFEM's C2 plan, active_clamp's 3D refinement ran ~7 'It.' per second for
+// measured 2026-10-12 on AlfFEM's C2 plan, active_clamp's 3D refinement ran ~7 'It.' per second for
 // two hours (worst tet radius 79 -> 1.087, still converging to the 1.0 stop), where a good mesh
 // (02_flyback) runs ~3400 per second and finishes. Wall time cannot tell them apart -- good corpus
 // meshes take up to 7338 s -- but the RATE can, by about 500x. This monitor measures it and reports
@@ -856,7 +856,7 @@ static int fork_attempt(int dim, int algo, const std::string& algo_opt, bool esc
 // stdout (and flushes), but only with General.Terminal on, and its public logger copies its buffer
 // without a lock, so it cannot be read from a second thread while generate() runs. So for the 3D
 // generate only, fd 1 goes into a pipe and a reader thread parses it. gmsh's terminal output is
-// forwarded to the real stdout only when OMFEM_GMSH_VERBOSE asked for it, so a default run prints
+// forwarded to the real stdout only when ALFFEM_GMSH_VERBOSE asked for it, so a default run prints
 // exactly what it printed before plus the rate lines on stderr. Anything else that writes to
 // stdout during the generate step is captured too -- the mesher writes its own logs to stderr.
 //
@@ -878,7 +878,7 @@ class RefinementRateMonitor {
 public:
     RefinementRateMonitor() {
         go::getNumber("General.Terminal", _terminalWas);
-        _forward = std::getenv("OMFEM_GMSH_VERBOSE") != nullptr;
+        _forward = std::getenv("ALFFEM_GMSH_VERBOSE") != nullptr;
         std::fflush(stdout);
         int fds[2];
         if (pipe(fds) != 0)
@@ -983,7 +983,7 @@ int generate_robust(int dim, const std::vector<int>& chain) {
     const std::string algo_opt = (dim == 3) ? "Mesh.Algorithm3D" : "Mesh.Algorithm";
     // ISOLATION IS OFF BY DEFAULT -- it CAUSED more crashes than it caught (2026-09-20).
     //
-    // fork() here happens AFTER gmsh has gone multithreaded (OMFEM_GMSH_THREADS=12, plus OCC's own
+    // fork() here happens AFTER gmsh has gone multithreaded (ALFFEM_GMSH_THREADS=12, plus OCC's own
     // pool), so the child inherits malloc arenas and thread-pool state left by threads that do not
     // exist in it, and then runs the whole remaining job in that state. That is undefined
     // behaviour, and it showed: with isolation on, BOTH algorithms died by signal on the same
@@ -991,12 +991,12 @@ int generate_robust(int dim, const std::vector<int>& chain) {
     // 6 signal deaths each across the pass. Two entirely separate code paths corrupting the heap on
     // identical input is not a property of either algorithm.
     // The control settles it: 05_pfc_inductor_t4020_hf60 at the identical target with
-    // OMFEM_MESH_ISOLATE=0 meshed cleanly, algo 1, 2474451 tets in 631 s, no crash, while the
+    // ALFFEM_MESH_ISOLATE=0 meshed cleanly, algo 1, 2474451 tets in 631 s, no crash, while the
     // corpus with isolation on crashed on that same design repeatedly.
-    // OMFEM_MESH_ISOLATE=1 re-enables it. Making it safe means forking BEFORE any thread is
+    // ALFFEM_MESH_ISOLATE=1 re-enables it. Making it safe means forking BEFORE any thread is
     // created (a supervisor at process start that re-runs the whole job), not here.
-    const bool isolate = dim == 3 && std::getenv("OMFEM_MESH_ISOLATE")
-                      && std::atoi(std::getenv("OMFEM_MESH_ISOLATE")) != 0;
+    const bool isolate = dim == 3 && std::getenv("ALFFEM_MESH_ISOLATE")
+                      && std::atoi(std::getenv("ALFFEM_MESH_ISOLATE")) != 0;
     // THE INSERTION VOLUME FLOOR (ABT #1853). gmsh's cavity test is exact, so a refinement
     // point coplanar with a cavity face up to rounding passes it and leaves a tet of no
     // volume: refinement circumcentres stack on lines parallel to straight copper edges
@@ -1004,7 +1004,7 @@ int generate_robust(int dim, const std::vector<int>& chain) {
     // with any two from the other (gamma 1e-28), or one lands 49 nm from a surface node
     // (05_pfc). The fork's Mesh.MinInsertedTetVolumeRatio refuses such a point.
     double insertVolumeFloor = 1e-6;
-    if (const char* v = std::getenv("OMFEM_MESH_INSERT_VFLOOR")) {
+    if (const char* v = std::getenv("ALFFEM_MESH_INSERT_VFLOOR")) {
         char* end = nullptr;
         insertVolumeFloor = std::strtod(v, &end);
         if (end == v || *end != '\0' || !(insertVolumeFloor >= 0.0))
@@ -1145,7 +1145,7 @@ bool in_touching_turn_cusp(const double p[3], const TouchingTurnContact& t) {
 
 void require_tet_quality(const std::function<std::vector<TouchingTurnContact>()>& touchingContacts) {
     double floor = 1e-6;
-    if (const char* v = std::getenv("OMFEM_MESH_QMIN")) {
+    if (const char* v = std::getenv("ALFFEM_MESH_QMIN")) {
         char* end = nullptr;
         floor = std::strtod(v, &end);
         if (end == v || *end != '\0' || !(floor >= 0.0))
@@ -1297,12 +1297,12 @@ void optimize_mesh(int topdim) {
             report_tet_quality("before the optimiser");
             // NETGEN IS OFF BY DEFAULT (2026-10-13). It is serial and it REFINES: 15_gan went from 254k to
             // 418k tets in 69-90 s, for a worst gamma of ~1e-3 instead of ~1e-6 and no fewer poor tets; on
-            // 21_interleaved_flyback (5.4M tets) it ran over an hour without finishing. OMFEM solved
+            // 21_interleaved_flyback (5.4M tets) it ran over an hour without finishing. AlfFEM solved
             // 15_gan on both meshes: P_total -0.12 %, P_ac -1.6 %, 183 vs 186 FGMRES iterations, no
             // sliver below the solver's volume floor. One small single-winding inductor is the evidence,
             // so mesher.optimize_netgen = 1 keeps the pass available.
             bool netgen = false;
-            if (const char* v = std::getenv("OMFEM_MESH_NETGEN")) {
+            if (const char* v = std::getenv("ALFFEM_MESH_NETGEN")) {
                 const std::string s(v);
                 if (s == "1") netgen = true;
                 else if (s != "0") throw std::invalid_argument("mesher.optimize_netgen must be 0 or 1, got '" + s + "'");

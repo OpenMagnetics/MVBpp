@@ -1,5 +1,5 @@
 // mvbpp_mesh_roundtrip <mesh.msh>...: the round-trip gate on real meshes (ABT #1588).
-// Each file (an msh2 that gmsh or OMFEM's skin layer wrote) is read into the mesh model, written
+// Each file (an msh2 that gmsh or AlfFEM's skin layer wrote) is read into the mesh model, written
 // back in every format, read again and compared: msh2 exactly, the BDF in metres and millimetres
 // to its 16-character precision (11-13 significant digits, so 1e-11 relative), with every tet's volume keeping its sign and no new
 // |V| < 1e-18 m^3. A material is not known from an msh2, so every region is stated as having

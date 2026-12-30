@@ -1,5 +1,5 @@
 // The enamel gate's verdict is handed back to the caller of buildAllNamed, so a consumer can
-// rely on the proof (OMFEM skips welding a winding's parallels only when the gate CERTIFIED that
+// rely on the proof (AlfFEM skips welding a winding's parallels only when the gate CERTIFIED that
 // no two conductors share volume). A wrong Certified would silently skip a weld that is needed,
 // so every non-proof outcome is pinned here:
 //   - a certified build reports Certified;
@@ -183,9 +183,9 @@ TEST_CASE("Enamel gate: a toroid wrap's rim corner clears the ring-change wrap b
     CHECK(v == EnamelGateVerdict::Certified);
 }
 
-// ABT #2695 (Alf, 2026-11-30: "any check is only run with tests, never when we generate a 3D for OMFEM or the web").
+// ABT #2695 (Alf, 2026-11-30: "any check is only run with tests, never when we generate a 3D for AlfFEM or the web").
 // A builder told to run no judging pass draws the same design and reports NotRun: nothing was judged, so nothing is
-// certified. With the gate alone (the OMFEM export) and with every pass (the tests) the verdict is the gate's.
+// certified. With the gate alone (the AlfFEM export) and with every pass (the tests) the verdict is the gate's.
 TEST_CASE("Enamel gate verdict: a build with the checks off runs no gate and reports NotRun", "[gateverdict][realwinding][abt2695]") {
     auto verdictWith = [](mvb::Checks checks) {
         mvb::MagneticBuilder builder;

@@ -1,6 +1,6 @@
 #include "mvb/mesh/MeshSupport.h"
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace omfem -> mvb::mesh,
-// MasMeshOptions -> MeshOptions, file-local helpers shared with OMFEM's 2D mesher made external. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace alffem -> mvb::mesh,
+// MasMeshOptions -> MeshOptions, file-local helpers shared with AlfFEM's 2D mesher made external. No logic changed.
 
 #include <algorithm>
 #include <cerrno>
@@ -20,16 +20,16 @@ using nlohmann::json;
 // thread (gmsh's default) -- the "12" the corpus runner passes is the MVB++ faceting, not a thread count. Measured on
 // the ETD34 base mesh: 12 threads = mesh generation 175 s vs 337 s (HXT Delaunay parallel; surface meshing, boundary
 // recovery and optimisation stay largely serial), tet count 709k vs 635k (HXT's parallel insertion order gives a
-// different, equivalent mesh -- re-validate P_total on ETD34/03 before making it the default). Knob: OMFEM_GMSH_THREADS
+// different, equivalent mesh -- re-validate P_total on ETD34/03 before making it the default). Knob: ALFFEM_GMSH_THREADS
 // (recipe mesher.threads); unset = gmsh default (1) so running corpora are reproducible.
 void apply_gmsh_threads() {
-    if (const char* t = std::getenv("OMFEM_GMSH_THREADS")) {
+    if (const char* t = std::getenv("ALFFEM_GMSH_THREADS")) {
         const int n = std::atoi(t);
-        if (n < 1) throw std::runtime_error("OMFEM_GMSH_THREADS must be a positive integer");
+        if (n < 1) throw std::runtime_error("ALFFEM_GMSH_THREADS must be a positive integer");
         gmsh::option::setNumber("General.NumThreads", n);
         gmsh::option::setNumber("Mesh.MaxNumThreads2D", n);
         gmsh::option::setNumber("Mesh.MaxNumThreads3D", n);
-        std::fprintf(stderr, "[mesh3d] gmsh threads: %d (OMFEM_GMSH_THREADS)\n", n);
+        std::fprintf(stderr, "[mesh3d] gmsh threads: %d (ALFFEM_GMSH_THREADS)\n", n);
     }
 }
 
@@ -158,8 +158,8 @@ std::optional<std::string> classify_base(const std::string& name, const NameCont
     return std::nullopt;
 }
 
-// Classify an MVB++ shape NAME into an OMFEM FEM REGION role. Regions (the FEM
-// subdomain tagging) are OMFEM's responsibility — MVB++ only names the geometry, OMFEM
+// Classify an MVB++ shape NAME into an AlfFEM FEM REGION role. Regions (the FEM
+// subdomain tagging) are AlfFEM's responsibility — MVB++ only names the geometry, AlfFEM
 // interprets those names into simulation regions. Handles STEP-label prefixes/suffixes
 // and "_<int>" children from section/symmetry cuts. winding/index set for turns.
 //
@@ -205,7 +205,7 @@ std::string classify(const std::string& raw, std::string& winding, int& index,
         if (auto role = attempt(name.substr(0, slash))) return *role;
     throw std::runtime_error(
         "mesh: unclassified solid name '" + raw + "' (core '" + ctx.core_name + "', bobbin '" +
-        ctx.bobbin_name + "'). Every solid MVB++ draws must map to an OMFEM region — add a "
+        ctx.bobbin_name + "'). Every solid MVB++ draws must map to an AlfFEM region — add a "
         "branch to classify() rather than letting a new part be simulated as core (ABT #1169).");
 }
 

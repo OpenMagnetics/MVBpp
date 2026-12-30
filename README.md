@@ -486,7 +486,7 @@ The first four act on the library, so they also apply to the Python package;
 ```
 
 `mvbpp_generate_bobbins` generates the bobbin library, and `mvbpp_mesh_export`
-writes the mesh OMFEM solves from a recipe (`--recipe`, `--step`, `--format`,
+writes the mesh AlfFEM solves from a recipe (`--recipe`, `--step`, `--format`,
 `--unit`, `--parts-only`, `--report`).
 
 ---

@@ -3,7 +3,7 @@
 #include "mvb/WireAssembler.h"   // ABT #685: the centreline vocabulary + THE assembler
 #include "mvb/DisplayTube.h"
 #include "mvb/SectionClearance.h"
-#include "mvb/PortPlane.h"      // ABT #1400: the port-plane rule shared with OMFEM
+#include "mvb/PortPlane.h"      // ABT #1400: the port-plane rule shared with AlfFEM
 #include <mvb/TerminalFillet.h>
 #include "mvb/TurnBuilder.h"
 #include "mvb/Refusal.h"
@@ -3144,7 +3144,7 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
             // (dy/ds = 6.394e-3). Those two caps, each square to its own axis, crossed at
             // mid-thickness and opened a re-entrant 3.4 um wedge: the junction's single 1.000 mm
             // thickness edge came out as TWO 0.500 mm halves, the section never closed into a
-            // W-T-W-T ring, and OMFEM's mapped-hex path refused the design (8 incomplete rings,
+            // W-T-W-T ring, and AlfFEM's mapped-hex path refused the design (8 incomplete rings,
             // 2 blocks of 12 faces). The corner arc itself has no cap to shear (it is REVOLVED),
             // so the wrap SEG takes the corner's true end tangent instead. Every other condition
             // is unchanged (no trim, SEG, rect section, below the 0.05 rad elbow threshold), no
@@ -7482,7 +7482,7 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
 // what it really needs of them (Alf, 2026-10-28, "split the leg by real cost"); a lead corner that cannot
 // hold `leadBend` falls back to the smallest buildable bend, reported, and one that cannot hold even that
 // throws (drawn sharp and reported under --skip-collision-check). Returns the corners filleted.
-// OMFEM applies the 0.5-cap inset only to a cap whose normal is along an axis (|n_axis| > 0.99); see
+// AlfFEM applies the 0.5-cap inset only to a cap whose normal is along an axis (|n_axis| > 0.99); see
 // requireAxisAlignedPort.
 static bool capAlongAnAxis(const gp_XYZ& u) {
     return std::max({std::abs(u.X()), std::abs(u.Y()), std::abs(u.Z())}) > 0.99;
@@ -11448,7 +11448,7 @@ static void dropToroidLeadTipsToPlane(std::vector<ConductorPath>& paths, const g
 }
 
 // ---------------------------------------------------------------------------------------
-// THE PORT PLANE (ABT #1400). A terminal's lead tip is where OMFEM puts its port: it pulls the
+// THE PORT PLANE (ABT #1400). A terminal's lead tip is where AlfFEM puts its port: it pulls the
 // air-box face kPortPlaneInsetCaps cap half-diagonals INTO the lead and refuses any conductor
 // that does not cross that face yet sits within kPortPlaneGuardCaps of it (include/mvb/PortPlane.h
 // has the rule and its derivation). Toroids drop their tips to a copper-relative plane
@@ -11545,7 +11545,7 @@ double tipDepth(const PortTip& t) {
     return (t.atA ? pr.seg.a : pr.seg.b).XYZ().Dot(t.u);
 }
 
-// OMFEM applies the 0.5-cap inset only to a cap whose normal is along an axis (|n_axis| > 0.99);
+// AlfFEM applies the 0.5-cap inset only to a cap whose normal is along an axis (|n_axis| > 0.99);
 // an oblique cap gets 1.5, which PortPlane.h's rule does not cover. Concentric leads run along Z
 // and toroid drops along the mounting's down (-Y once exported), so an oblique port is a lead this
 // rule was never derived for: refuse it rather than certify it under the wrong inset.
@@ -11635,12 +11635,12 @@ static void dropConcentricLeadTipsToPortPlane(std::vector<ConductorPath>& paths,
     }
 }
 
-// THE PORT-PLANE GATE (ABT #1400): the rule OMFEM will apply, applied here first, and THROWN. For
+// THE PORT-PLANE GATE (ABT #1400): the rule AlfFEM will apply, applied here first, and THROWN. For
 // every port: its plane lies kPortPlaneInsetCaps cap half-diagonals inside the tip; every centreline
 // piece of every conductor that does not cross that plane must lie at least kPortPlaneGuardCaps cap
 // half-diagonals inside it. Piece by piece, not conductor by conductor: an unwelded assembly reaches
-// OMFEM as one solid per piece, and a piece that does not cross the plane is checked on its own
-// there too (a welded conductor that crosses is skipped by OMFEM, so this is the stricter reading).
+// AlfFEM as one solid per piece, and a piece that does not cross the plane is checked on its own
+// there too (a welded conductor that crosses is skipped by AlfFEM, so this is the stricter reading).
 static void checkPortPlanes(std::vector<ConductorPath>& paths,
                             const std::set<std::pair<std::string, bool>>& pinEnds) {
     for (const auto& t : collectPortTips(paths, pinEnds)) {
@@ -12904,7 +12904,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // exit bundles separately and anchors each at the plane -- has nothing left to tell them
         // apart. Both leads came out as the ONE segment [0,0,-17.4705] -> [0,0,-7.1185] mm and
         // its reverse: a dead short. No geometric check catches it, because a short is not an
-        // overlap -- watertight, self-intersection and overlap all passed -- and OMFEM ended
+        // overlap -- watertight, self-intersection and overlap all passed -- and AlfFEM ended
         // NO_PORTS. The fan's own diagnostic named it and shipped it anyway: "[fan] UNRESOLVED
         // at the final slots: verticals ci=0 (Primary) and ci=0 (Primary) are 0.0000 mm apart in
         // x, need 2.6770 mm".
@@ -15040,7 +15040,7 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
         // entrance fillet was called 12.5 um inside its sibling's first wrap, and the witness
         // sat EXACTLY on that wrap's az0 -- the corner point Secondary 1 parallel 0's own
         // entrance fillet had already rounded away. Three implementations measured the emitted
-        // pair clean (the certified gate, omfem_stepcheck on the conducting and on the coated
+        // pair clean (the certified gate, alffem_stepcheck on the conducting and on the coated
         // STEP).
         // The cut is not estimated. It is read back from the SAME filletTerminalCorners call,
         // on the same chain, that decides the corner: leadPrims3D hands back the helix the
@@ -23442,7 +23442,7 @@ smoothLinksOf(p, pi);
     // MVB_CHECK_TIME=1: what the judging passes cost, in process CPU seconds (the gate is single-threaded).
     const bool timeChecks = std::getenv("MVB_CHECK_TIME") != nullptr;
     const std::clock_t checksStart = std::clock();
-    // WHICH PASSES RUN (ABT #2695, see Checks): none unless the caller asked -- the tests, the corpus passes, the OMFEM
+    // WHICH PASSES RUN (ABT #2695, see Checks): none unless the caller asked -- the tests, the corpus passes, the AlfFEM
     // export for the gate alone. The debug drawing runs them all, to list what collides.
     const Checks checks = (skipChecks && !tlsDisplayOnly) ? Checks::All : opts.checks;
     if (checks == Checks::All && !pendingPinLeads.empty())

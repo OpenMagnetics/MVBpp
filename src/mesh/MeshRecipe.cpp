@@ -11,76 +11,76 @@ namespace mvb::mesh {
 const std::vector<RecipeKnob>& mesh_recipe_knobs() {
     static const std::vector<RecipeKnob> K = {
         // ---- what is drawn -------------------------------------------------------------------
-        {"wire", "dimension", "OMFEM_WIRE_DIM", "string", "-", "conducting",
+        {"wire", "dimension", "ALFFEM_WIRE_DIM", "string", "-", "conducting",
          "conducting = bare copper cross-section (winding-loss FEM); outer = insulated envelope"},
-        {"wire", "segments", "OMFEM_MESH_SEGMENTS", "number", "-", "12",
+        {"wire", "segments", "ALFFEM_MESH_SEGMENTS", "number", "-", "12",
          "MVB++ curve faceting of wires and core (0 = exact round surfaces)"},
         // ---- region sizes --------------------------------------------------------------------
-        {"conductor", "target_m", "OMFEM_COND_TARGET", "number", "m", "auto",
+        {"conductor", "target_m", "ALFFEM_COND_TARGET", "number", "m", "auto",
          "element size on and inside the conductors; auto = chord bound from the real turn clearances; corpus rule max(delta/2, dmin/4)"},
-        {"conductor", "halo", "OMFEM_COND_HALO", "number", "x target", "8",
+        {"conductor", "halo", "ALFFEM_COND_HALO", "number", "x target", "8",
          "reach of the conductor-size refinement into the air, in multiples of conductor.target_m; grows to the air ceiling by 2x that radius"},
-        {"conductor", "ridge_sag_share", "OMFEM_RIDGE_SAG_SHARE", "number", "x facet dip", "0.5",
+        {"conductor", "ridge_sag_share", "ALFFEM_RIDGE_SAG_SHARE", "number", "x facet dip", "0.5",
          "faceted round wire, ridge arcs on the convex side of a bend: the mesh edge is kept short enough that its chord sags "
          "at most this share of the facet's own dip (sag = dip leaves the wedge under the ridge edge flat: ABT #2572); 0 = no bound"},
-        {"core", "target_m", "OMFEM_CORE_TARGET", "number", "m", "3e-4",
+        {"core", "target_m", "ALFFEM_CORE_TARGET", "number", "m", "3e-4",
          "element size in the core (the core is a few % of the tets; it only gets fine where it touches the halo)"},
-        {"air", "target_m", "OMFEM_AIR_TARGET", "number", "m", "1e-3", "element size ceiling in the far air"},
-        {"air", "box_margin", "OMFEM_AIR_MARGIN", "number", "x bbox", "1.5",
+        {"air", "target_m", "ALFFEM_AIR_TARGET", "number", "m", "1e-3", "element size ceiling in the far air"},
+        {"air", "box_margin", "ALFFEM_AIR_MARGIN", "number", "x bbox", "1.5",
          "air box = assembly bounding box scaled about its centre (E4: 2.0 moved P_ac by -0.85 %)"},
-        {"gap", "divisions", "OMFEM_GAP_DIV_3D", "number", "-", "off",
+        {"gap", "divisions", "ALFFEM_GAP_DIV_3D", "number", "-", "off",
          "opt-in isotropic refinement across each core gap: elements per gap length"},
-        {"gap", "radius_m", "OMFEM_GAP_R_3D", "number", "m", "column radius", "lateral reach of the gap refinement"},
+        {"gap", "radius_m", "ALFFEM_GAP_R_3D", "number", "m", "column radius", "lateral reach of the gap refinement"},
         // ---- rectangular wire: mapped hex skin blocks (built inside mesh3d) -------------------
-        {"skin_mapped", "enabled", "OMFEM_SKIN_MAPPED", "flag", "-", "off",
+        {"skin_mapped", "enabled", "ALFFEM_SKIN_MAPPED", "flag", "-", "off",
          "rectangular/foil wire: graded hex blocks toward all four faces instead of tets"},
-        {"skin_mapped", "delta_m", "OMFEM_SKIN_DELTA", "number", "m", "required when enabled", "skin depth the blocks are graded to"},
-        {"skin_mapped", "cells", "OMFEM_SKIN_CELLS", "number", "cells/delta", "2", "cells per skin depth at the surface (E5: 1 = +0.9 % P_ac, -16 % time)"},
-        {"skin_mapped", "growth", "OMFEM_SKIN_GROWTH", "number", "-", "1.3", "geometric growth of the block layers toward the wire centre"},
-        {"skin_mapped", "h_along_m", "OMFEM_SKIN_HLONG", "number", "m", "1e-3", "block length along the wire"},
+        {"skin_mapped", "delta_m", "ALFFEM_SKIN_DELTA", "number", "m", "required when enabled", "skin depth the blocks are graded to"},
+        {"skin_mapped", "cells", "ALFFEM_SKIN_CELLS", "number", "cells/delta", "2", "cells per skin depth at the surface (E5: 1 = +0.9 % P_ac, -16 % time)"},
+        {"skin_mapped", "growth", "ALFFEM_SKIN_GROWTH", "number", "-", "1.3", "geometric growth of the block layers toward the wire centre"},
+        {"skin_mapped", "h_along_m", "ALFFEM_SKIN_HLONG", "number", "m", "1e-3", "block length along the wire"},
         // ---- mesher --------------------------------------------------------------------------
-        {"mesher", "algo3d", "OMFEM_ALGO3D", "number", "gmsh id", "auto (Delaunay 1 -> HXT 10 chain)",
+        {"mesher", "algo3d", "ALFFEM_ALGO3D", "number", "gmsh id", "auto (Delaunay 1 -> HXT 10 chain)",
          "gmsh Mesh.Algorithm3D override: 1 Delaunay, 10 HXT (parallel; heap crashes on some surfaces), 4 Frontal"},
-        {"mesher", "threads", "OMFEM_GMSH_THREADS", "number", "-", "1 (gmsh default)",
+        {"mesher", "threads", "ALFFEM_GMSH_THREADS", "number", "-", "1 (gmsh default)",
          "gmsh threads for surface + HXT volume meshing (ETD34 base: 12 threads 175 s vs 337 s; mesh differs, re-validate before default)"},
-        {"mesher", "retries", "OMFEM_MESH_RETRIES", "number", "-", "3", "extra attempts of the algorithm/size ladder after a failed 3D pass"},
-        {"mesher", "insert_volume_floor", "OMFEM_MESH_INSERT_VFLOOR", "number", "x lmax^3", "1e-6",
+        {"mesher", "retries", "ALFFEM_MESH_RETRIES", "number", "-", "3", "extra attempts of the algorithm/size ladder after a failed 3D pass"},
+        {"mesher", "insert_volume_floor", "ALFFEM_MESH_INSERT_VFLOOR", "number", "x lmax^3", "1e-6",
          "Delaunay refinement refuses a point whose new tets would fall below this volume times their longest edge "
          "cubed (a point coplanar with a cavity face up to rounding: 12_boost min gamma 1e-28); 0 inserts every point"},
-        {"mesher", "quality_floor", "OMFEM_MESH_QMIN", "number", "-", "1e-6", "a mesh holding a tet below this quality (gamma: 3 x inscribed / circumscribed radius) is refused; 0 accepts every mesh"},
-        {"mesher", "short_straight_curves", "OMFEM_SHORT_STRAIGHT_CURVES", "number", "0|1", "1",
+        {"mesher", "quality_floor", "ALFFEM_MESH_QMIN", "number", "-", "1e-6", "a mesh holding a tet below this quality (gamma: 3 x inscribed / circumscribed radius) is refused; 0 accepts every mesh"},
+        {"mesher", "short_straight_curves", "ALFFEM_SHORT_STRAIGHT_CURVES", "number", "0|1", "1",
          "1: a straight curve gmsh does not hold as a Line and that is shorter than the finest size of the mesh takes no middle node "
          "(two_switch_forward: 25,320 such curves, three tets of volume 0 on one of them: ABT #2572); 0: gmsh's own middle node on each"},
-        {"mesher", "optimize_netgen", "OMFEM_MESH_NETGEN", "number", "0|1", "0",
+        {"mesher", "optimize_netgen", "ALFFEM_MESH_NETGEN", "number", "0|1", "0",
          "run the Netgen optimiser before gmsh's own (serial, and it refines: 15_gan +65 % tets, +70-90 s, worst gamma 1e-6 -> 1e-3)"},
-        {"mesher", "fragment_tolerance_m", "OMFEM_FRAG_TOL", "number", "m", "0", "OCC fuzzy value for the solid fragment (0 = exact)"},
-        {"mesher", "fragment_parallel", "OMFEM_FRAG_PARALLEL", "number", "0|1", "0",
+        {"mesher", "fragment_tolerance_m", "ALFFEM_FRAG_TOL", "number", "m", "0", "OCC fuzzy value for the solid fragment (0 = exact)"},
+        {"mesher", "fragment_parallel", "ALFFEM_FRAG_PARALLEL", "number", "0|1", "0",
          "run the solid fragment on the recipe's threads (21_interleaved_flyback: 1120 s -> 180 s, but 7.6 GB -> 23.5 GB peak)"},
-        {"mesher", "port_inset", "OMFEM_PORT_INSET", "number", "x cap radius", "0.5 axis-aligned caps, 1.5 oblique",
+        {"mesher", "port_inset", "ALFFEM_PORT_INSET", "number", "x cap radius", "0.5 axis-aligned caps, 1.5 oblique",
          "how far a lead-end port face is pulled inside the air box, in cap radii"},
         // ---- knobs every corpus design plan sets but the table did not name (ABT #1588, 2026-10-03): a mesh made
         // with them recorded nothing in its recipe, so it could not be reproduced from it. Same env, same code
         // path: adding them changes no mesh, only what the recipe records.
-        {"mesher", "algo3d_chain", "OMFEM_ALGO3D_CHAIN", "string", "gmsh ids", "10,1 (HXT first, Delaunay fallback)",
+        {"mesher", "algo3d_chain", "ALFFEM_ALGO3D_CHAIN", "string", "gmsh ids", "10,1 (HXT first, Delaunay fallback)",
          "comma-separated 3D algorithm chain, in order; the real-winding corpus asks Delaunay first (\"1,10\")"},
-        {"conductor", "target_per_winding", "OMFEM_COND_TARGET_WINDINGS", "string", "name=m;...", "off (one design-wide target)",
+        {"conductor", "target_per_winding", "ALFFEM_COND_TARGET_WINDINGS", "string", "name=m;...", "off (one design-wide target)",
          "per-winding copper target, e.g. \"winding_Primary=1e-4;winding_Secondary=1.25e-4\"; a winding missing from the map throws"},
-        {"geometry", "no_bobbin", "OMFEM_NO_BOBBIN", "flag", "-", "off (the bobbin is meshed when the MAS has one)",
+        {"geometry", "no_bobbin", "ALFFEM_NO_BOBBIN", "flag", "-", "off (the bobbin is meshed when the MAS has one)",
          "leave the bobbin out of the meshed geometry"},
         {"geometry", "weld_all", "MVB_WELD_ALL", "flag", "-", "off (weld only the junctions the overlap gate selects)",
          "MVB++ welds EVERY bridged junction, tangent ones included (meshability over build speed)"},
-        // ---- omfem_skinlayer: MMG anisotropic layers on the conformal mesh (round wire) --------
-        {"layers", "enabled", "OMFEM_LAYERS_ENABLED", "flag", "-", "off", "run omfem_skinlayer after the conformal mesh (round/litz wire)"},
-        {"layers", "delta_m", "OMFEM_LAYERS_DELTA", "number", "m", "required when enabled",
+        // ---- alffem_skinlayer: MMG anisotropic layers on the conformal mesh (round wire) --------
+        {"layers", "enabled", "ALFFEM_LAYERS_ENABLED", "flag", "-", "off", "run alffem_skinlayer after the conformal mesh (round/litz wire)"},
+        {"layers", "delta_m", "ALFFEM_LAYERS_DELTA", "number", "m", "required when enabled",
          "layer depth = skin depth of the highest harmonic MKF keeps at a 10 % threshold (corpus rule)"},
         // Inputs have no default (the tool refuses a missing one; the design plan states them and why).
         // Everything else the tool derives and records under provenance.derived of its recipe.
-        {"layers", "cells", "OMFEM_LAYERS_CELLS", "number", "cells/delta", "required", "cells across one skin depth at the copper surface"},
-        {"layers", "h_tan_m", "OMFEM_LAYERS_HTAN", "number", "m", "required", "element size along the copper surface / wire"},
-        {"layers", "deep_m", "OMFEM_SKIN_DEEP", "number", "m", "required", "layer size cap through the conductor thickness (h_deep)"},
-        {"layers", "mmg_hgrad", "OMFEM_MMG_HGRAD", "number", "-", "required", "MMG gradation (max size ratio between neighbours); the layer count derives from it"},
-        {"layers", "n_layers", "OMFEM_SKIN_LAYERS", "number", "-", "derived: 1 + ceil(ln(h_deep/h_surface)/ln(hgrad))", "layers between the wall and deep_m; the growth derives from it"},
-        {"layers", "mmg_memory_mb", "OMFEM_MMG_MEM", "number", "MB", "derived: memory available to the process", "MMG memory cap"},
+        {"layers", "cells", "ALFFEM_LAYERS_CELLS", "number", "cells/delta", "required", "cells across one skin depth at the copper surface"},
+        {"layers", "h_tan_m", "ALFFEM_LAYERS_HTAN", "number", "m", "required", "element size along the copper surface / wire"},
+        {"layers", "deep_m", "ALFFEM_SKIN_DEEP", "number", "m", "required", "layer size cap through the conductor thickness (h_deep)"},
+        {"layers", "mmg_hgrad", "ALFFEM_MMG_HGRAD", "number", "-", "required", "MMG gradation (max size ratio between neighbours); the layer count derives from it"},
+        {"layers", "n_layers", "ALFFEM_SKIN_LAYERS", "number", "-", "derived: 1 + ceil(ln(h_deep/h_surface)/ln(hgrad))", "layers between the wall and deep_m; the growth derives from it"},
+        {"layers", "mmg_memory_mb", "ALFFEM_MMG_MEM", "number", "MB", "derived: memory available to the process", "MMG memory cap"},
     };
     return K;
 }
@@ -131,7 +131,7 @@ std::vector<std::string> apply_mesh_recipe(const std::string& path) {
     if (!unknown.empty()) {
         std::string m = "mesh recipe " + path + ": unknown key(s):";
         for (const auto& u : unknown) m += " " + u;
-        throw std::runtime_error(m + " (see omfem_mesh3d --recipe-template for the accepted set)");
+        throw std::runtime_error(m + " (see alffem_mesh3d --recipe-template for the accepted set)");
     }
     for (const auto& c : changes) {
         const char* was = std::getenv(c.k->env);
@@ -167,7 +167,7 @@ nlohmann::json effective_mesh_recipe(const std::vector<std::string>& sections, c
 
 nlohmann::json mesh_recipe_template() {
     nlohmann::json r; r["recipe_version"] = 1;
-    r["_doc"] = "OMFEM mesh recipe: null = tool default; lengths in metres unless the unit says otherwise; unknown keys are refused";
+    r["_doc"] = "AlfFEM mesh recipe: null = tool default; lengths in metres unless the unit says otherwise; unknown keys are refused";
     for (const auto& k : mesh_recipe_knobs()) {
         r[k.section][k.key] = nullptr;
         r[k.section]["_doc_" + std::string(k.key)] = std::string(k.doc) + " [" + k.unit + "; default " + k.def + "; env " + k.env + "]";

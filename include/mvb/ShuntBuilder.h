@@ -42,7 +42,7 @@ namespace mvb {
 // NAMES (decision, ABT #1176). `Shunt_<i>` with i the index in `magnetic.shunts[]`, and
 // `Shunt_<i>_<k>` for piece k of a segmented sheet. The MAS `name` is NOT used: it is optional,
 // free text and not unique, while the index is the one key a consumer can follow back to the
-// shunt's record (placement, material). OMFEM's strict classify() maps the `Shunt_` prefix to
+// shunt's record (placement, material). AlfFEM's strict classify() maps the `Shunt_` prefix to
 // the shunt region. Role::Shunt; `materialName` = the material string, or the `name` of the
 // inline core-material record.
 class ShuntBuilder {

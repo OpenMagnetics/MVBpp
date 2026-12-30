@@ -1,7 +1,7 @@
 // Round-trip gate for the mesh writers (ABT #1588): every format is read back and compared with
 // the mesh it was written from. The mesh here is a hand-made cell, not a magnetic: it pins the
 // format rules (ids, order, region names, units, refusals); the real meshes are round-tripped by
-// tools/mvbpp_mesh_roundtrip on OMFEM's reference outputs.
+// tools/mvbpp_mesh_roundtrip on AlfFEM's reference outputs.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -477,7 +477,7 @@ TEST_CASE("Rectangular conductors: corridors come from the curvature and the gap
     }
 }
 
-// meshMagnetic takes every knob from its recipe: an ambient OMFEM_*/MVB_* is refused before any
+// meshMagnetic takes every knob from its recipe: an ambient ALFFEM_*/MVB_* is refused before any
 // work, and a recipe the table rejects leaves no knob behind in the environment.
 TEST_CASE("The outer box faces' surface algorithm meshes a fine zone that lies strictly inside a coarse face",
           "[mesh-api][sizing]") {
@@ -616,7 +616,7 @@ TEST_CASE("The recipe's ridge sag share defaults to the bound's own default", "[
 
 TEST_CASE("meshMagnetic refuses knobs from the environment and leaves none behind", "[mesh-api]") {
     const nlohmann::json magnetic = {{"core", nlohmann::json::object()}, {"coil", nlohmann::json::object()}};
-    for (const char* var : {"OMFEM_NO_BOBBIN", "MVB_WELD_ALL"}) {
+    for (const char* var : {"ALFFEM_NO_BOBBIN", "OMFEM_NO_BOBBIN", "MVB_WELD_ALL"}) {   // OMFEM_: the former name of ALFFEM_
         setenv(var, "1", 1);
         REQUIRE_THROWS_WITH(meshMagnetic(magnetic, nlohmann::json::object()), ContainsSubstring(var));
         unsetenv(var);
@@ -626,7 +626,7 @@ TEST_CASE("meshMagnetic refuses knobs from the environment and leaves none behin
     REQUIRE_THROWS_WITH(meshMagnetic(magnetic, bad), ContainsSubstring("unknown key"));
     const nlohmann::json emptyTypo = {{"air_typo", nlohmann::json::object()}};   // an unknown section with nothing in it
     REQUIRE_THROWS_WITH(meshMagnetic(magnetic, emptyTypo), ContainsSubstring("unknown key(s): air_typo"));
-    REQUIRE(std::getenv("OMFEM_AIR_TARGET") == nullptr);
+    REQUIRE(std::getenv("ALFFEM_AIR_TARGET") == nullptr);
     REQUIRE_THROWS_WITH(meshMagnetic(nlohmann::json::array(), nlohmann::json::object()),
                         ContainsSubstring("expects a MAS magnetic"));
 }
@@ -836,7 +836,7 @@ std::set<std::string> regions2d(const std::string& path) {
 
 // ABT #1314 (a): a turn wound with P parallels is P conductors in the 2-D section, one region per
 // parallel ("turn_<w>_<t>_par<p>_<leg>"), so the solver can let the turn current split between
-// them. The fixture is MKF's one-turn, 16-parallel planar winding (OMFEM's own acceptance case).
+// them. The fixture is MKF's one-turn, 16-parallel planar winding (AlfFEM's own acceptance case).
 TEST_CASE("mesh2d_from_mas gives each parallel of a turn its own region", "[mesh-2d]") {
     std::ifstream f(MAS_COMPLETE_DIR "/planar_one_turn_16_parallels_100k.json");
     REQUIRE(f);
@@ -916,7 +916,7 @@ TEST_CASE("mesh2d_from_mas refuses two turns that overlap in the section", "[mes
 // tag as width, width, thickness, thickness (a fused junction had renumbered one edge), and gmsh
 // refused it: "Curve loop is not closed".
 // The corpus pass turns every judging pass on in the export with MVB_CHECKS=all; the mesher, which refuses to run beside
-// any other MVB_* or OMFEM_* variable, has to let that one through (2026-12-01: it refused it, and every mesh of the
+// any other MVB_* or ALFFEM_* variable, has to let that one through (2026-12-01: it refused it, and every mesh of the
 // batch's pass failed in 8 s).
 TEST_CASE("The mesher runs beside MVB_CHECKS in the environment and beside no other MVB++ switch", "[mesh-api][abt2695]") {
     struct Env {
@@ -926,14 +926,14 @@ TEST_CASE("The mesher runs beside MVB_CHECKS in the environment and beside no ot
     };
     const auto holds = [](const std::vector<std::string>& names, const std::string& n) { return std::find(names.begin(), names.end(), n) != names.end(); };
     Env checks("MVB_CHECKS", "all");
-    Env verbose("OMFEM_GMSH_VERBOSE", "1");
+    Env verbose("ALFFEM_GMSH_VERBOSE", "1");
     Env weld("MVB_WELD_ALL", "1");
-    Env target("OMFEM_COND_TARGET", "0.0004");
+    Env target("ALFFEM_COND_TARGET", "0.0004");
     const std::vector<std::string> refused = mvb::mesh::recipe_environment_conflicts();
     CHECK_FALSE(holds(refused, "MVB_CHECKS"));
-    CHECK_FALSE(holds(refused, "OMFEM_GMSH_VERBOSE"));
+    CHECK_FALSE(holds(refused, "ALFFEM_GMSH_VERBOSE"));
     CHECK(holds(refused, "MVB_WELD_ALL"));
-    CHECK(holds(refused, "OMFEM_COND_TARGET"));
+    CHECK(holds(refused, "ALFFEM_COND_TARGET"));
 }
 
 // ABT #2764 (Alf, 2026-12-03: "Mesh refuses, drawing shows"). A real-winding layout that leaves its winding window is

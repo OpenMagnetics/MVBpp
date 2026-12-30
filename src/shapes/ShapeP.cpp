@@ -153,7 +153,7 @@ TopoDS_Shape ShapeP::applyMachining(const TopoDS_Shape& piece,
         // THE KNIFE IS SIZED FROM THE PIECE ITSELF (ABT #1720). It used to be max(A, C)/2: right
         // for PQ/RM/PM, whose footprint is A x C, but a POT core is round -- its footprint is A
         // and the MAS shape carries no C (P 59/36: A,B,D,E,F,G,H,M,r1) -- so every pot core with
-        // side gaps threw "needs dimensions A, C and E". That is every pot core OMFEM meshes
+        // side gaps threw "needs dimensions A, C and E". That is every pot core AlfFEM meshes
         // without a functional gap: retype_residual_gaps turns MKF's 5 um residual gaps
         // (centre + one per side) into machined ones. The piece's bounding box is the outer
         // extent of whatever the family is, so no dimension is read for it at all.

@@ -22,12 +22,12 @@ namespace OpenMagnetics { class Coil; struct ConnectionReservedSpace; struct Con
 namespace mvb {
 
 // WHICH JUDGING PASSES A BUILD RUNS (ABT #2695; Alf, 2026-11-30: "any check is only run with tests, never when we generate
-// a 3D for OMFEM or the web"). A judging pass looks at copper that is already built and rules on it: the pin-lead
+// a 3D for AlfFEM or the web"). A judging pass looks at copper that is already built and rules on it: the pin-lead
 // clearance, the enamel gate with its certified prover, the port planes, the window containment, and the 2D mesher's
 // per-turn overlap scan. They belong to the tests and the corpus passes; a drawing made for someone runs none.
 //   Off             no judging pass. The default of the library: every caller that does not ask (the web, the Python
 //                   and WASM bindings, mvbpp_step_generator without --checks).
-//   EnamelGateOnly  the enamel gate alone. The OMFEM mesh export (Alf, 2026-12-01): the mesher consumes the gate's
+//   EnamelGateOnly  the enamel gate alone. The AlfFEM mesh export (Alf, 2026-12-01): the mesher consumes the gate's
 //                   verdict -- only a Certified build may skip cutting the conductors against each other.
 //   All             every pass. The test binary and the corpus scripts (MVB_CHECKS=all).
 // The collision debug drawing (diagnosticSkipCollisionCheck) always runs every pass: it exists to LIST what collides.

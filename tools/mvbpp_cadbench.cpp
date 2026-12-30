@@ -1,5 +1,5 @@
 // mvbpp_cadbench <mas.json> [out.step] [segments] — CAD-only build benchmark + volume manifest.
-// Moved verbatim from OMFEM tools/omfem_cadbench.cpp at faaf17a (ABT #1588, step 8); renamed; OMFEM's binary-freshness check dropped (it guards OMFEM's link to MVB++; this tool is part of MVB++). No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_cadbench.cpp at faaf17a (ABT #1588, step 8); renamed; AlfFEM's binary-freshness check dropped (it guards AlfFEM's link to MVB++; this tool is part of MVB++). No logic changed.
 //
 // PHASE 2 of the 3D plan (Alf, 2026-08-10): make geometry generation faster while PROVING the
 // result did not change. This tool exists because the meshing path must stay out of the way:
@@ -30,7 +30,8 @@
 //             exposes it for both 2D and 3D so a user can look at the real winding (leads,
 //             pitch, dragbacks) or the idealised closed rings. Applies to BOTH products.
 //
-// Env: OMFEM_BENCH_REPEAT=n  repeat the build n times and report the best (warm-cache) time.
+// Env: ALFFEM_BENCH_REPEAT=n  repeat the build n times and report the best (warm-cache) time.
+#include <mvb/mesh/FormerSettings.h>
 #include "mvb/MagneticBuilder.h"
 #include "constructive_models/Magnetic.h"
 #include "mvb/StepExporter.h"
@@ -70,6 +71,7 @@ double shapeVolume(const TopoDS_Shape& shape) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <mas.json> [out.step] [segments=0] [--volumes] [--verify]\n"
@@ -104,8 +106,8 @@ int main(int argc, char** argv) {
     if (fastVariant) {
         segments = 0;   // the visualisation variant is EXACT by definition
     }
-    const int repeat = std::getenv("OMFEM_BENCH_REPEAT")
-                           ? std::max(1, std::atoi(std::getenv("OMFEM_BENCH_REPEAT"))) : 1;
+    const int repeat = std::getenv("ALFFEM_BENCH_REPEAT")
+                           ? std::max(1, std::atoi(std::getenv("ALFFEM_BENCH_REPEAT"))) : 1;
 
     try {
         const auto tParse = Clock::now();

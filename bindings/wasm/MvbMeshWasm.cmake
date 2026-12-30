@@ -4,7 +4,7 @@
 #
 # Differences from native, all forced by the platform rather than chosen:
 #   - no OpenMP (single-threaded wasm): the mesh recipe pins threads = 1 anyway, which is what
-#     makes meshes repeatable (OMFEM measured 6 threads non-repeatable on 3/3 designs);
+#     makes meshes repeatable (AlfFEM measured 6 threads non-repeatable on 3/3 designs);
 #   - no GMP (gmsh's Kbipack homology only; not used by meshing).
 # MMG's build runs its own `genheader` tool to write Fortran headers; under Emscripten that tool
 # is a .js file the build cannot execute, so a host-compiled genheader is used instead (the same
@@ -53,7 +53,7 @@ ExternalProject_Add(
         -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
         -DCMAKE_BUILD_TYPE=Release
         -DENABLE_BUILD_LIB=ON
-        # gmsh compiles only its SHARED target with -fvisibility=hidden. OMFEM's reference meshes
+        # gmsh compiles only its SHARED target with -fvisibility=hidden. AlfFEM's reference meshes
         # were made with that shared library, and without the flag GCC inlines differently in
         # 460 of gmsh's 624 objects; with it, the static objects disassemble to the shared ones.
         "-DCMAKE_C_FLAGS=-fvisibility=hidden"

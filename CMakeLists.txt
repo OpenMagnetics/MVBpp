@@ -192,7 +192,7 @@ FetchContent_Declare(
     MKF
     GIT_REPOSITORY "${_MKF_LOCAL}"
     # Track MKF main (in lockstep with the MAS-main pin above). The header-only
-    # get_wire_insulation_relative_permittivity that OMFEM's electrostatic mesh needs is
+    # get_wire_insulation_relative_permittivity that AlfFEM's electrostatic mesh needs is
     # now upstreamed on main (StrayCapacitance.h), so the old 028b3b9c pin is no longer
     # needed; pinning it against MAS-main caused a quicktype schema-skew codegen failure.
     GIT_TAG        main

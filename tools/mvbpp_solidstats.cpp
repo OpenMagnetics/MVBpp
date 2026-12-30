@@ -1,6 +1,6 @@
 // mvbpp_solidstats -- per-solid geometry statistics, indexed by the SAME volume tags that
-// Moved verbatim from OMFEM tools/omfem_solidstats.cpp at d92be53 (ABT #1588, step 8); renamed. No logic changed.
-// omfem_stepcheck --isolate uses (both go through gmsh::model::occ::importShapes, so tag N
+// Moved verbatim from AlfFEM tools/alffem_solidstats.cpp at d92be53 (ABT #1588, step 8); renamed. No logic changed.
+// alffem_stepcheck --isolate uses (both go through gmsh::model::occ::importShapes, so tag N
 // here is tag N there).
 //
 // Written 2026-08-31 to answer a specific question: 21_interleaved_flyback's LATE solids cost
@@ -15,6 +15,7 @@
 // other solids' bounding boxes a solid overlaps) is reported alongside the face counts.
 //
 // Exit 0 on success, 2 on usage/read error.
+#include <mvb/mesh/FormerSettings.h>
 #include <gmsh.h>
 
 #include <algorithm>
@@ -48,6 +49,7 @@ bool bboxOverlap(const double a[6], const double b[6], double tol) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <in.step> [--range A-B] [--csv]\n", argv[0]);
         return 2;
@@ -135,7 +137,7 @@ int main(int argc, char** argv) {
     // marches numerically instead of solving, and separation grows only quadratically away
     // from the touch point. Needed because pair COUNT does not explain the cost -- early
     // 6..31 has MORE within-subset pairs (~69) than late 51..76 (~57) yet costs a third as much.
-    if (std::getenv("OMFEM_PAIRS") || [&] {
+    if (std::getenv("ALFFEM_PAIRS") || [&] {
             for (int i = 2; i < argc; ++i) if (!std::strcmp(argv[i], "--pairs")) return true;
             return false; }()) {
         int touch = 0, near_ = 0, apart = 0, pairs = 0;

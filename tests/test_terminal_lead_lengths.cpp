@@ -1,5 +1,5 @@
 // ABT #1215 ([leadlength]): the terminal-lead copper MVB++ draws, per winding, measured on the
-// finished real-winding centreline. OMFEM's 3D R_dc includes these leads; MKF's reference must be
+// finished real-winding centreline. AlfFEM's 3D R_dc includes these leads; MKF's reference must be
 // validated against the same number, so every piece is checked independently of primLength and
 // every end is proven to run contiguously from the free terminal tip into the conductor.
 #include <catch2/catch_test_macros.hpp>
@@ -47,7 +47,7 @@ struct Measured {
     std::vector<mvb::ConductorBuilder::PathPolyline> paths;
 };
 
-// The FEM product OMFEM meshes: bare copper, femReady -- the settings buildRealWindingPaths uses,
+// The FEM product AlfFEM meshes: bare copper, femReady -- the settings buildRealWindingPaths uses,
 // so the path free ends can be compared with the lead tips.
 Measured measure(const std::string& fixture) {
     auto enriched = mvb::magnetic_autocomplete_safe(loadLeadFixture(fixture),

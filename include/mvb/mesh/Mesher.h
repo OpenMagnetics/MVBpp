@@ -1,8 +1,8 @@
 #pragma once
 // mvbpp_mesh: MAS -> FEM mesh, for any solver (ABT #1588).
 //
-// The meshing stage moves here from OMFEM (MasMesher, SizeField, MeshRecipe, StepAudit, the MMG
-// skin-layer pass) so MVB++ meshes what it draws and OMFEM keeps only the MFEM simulation. It is
+// The meshing stage moves here from AlfFEM (MasMesher, SizeField, MeshRecipe, StepAudit, the MMG
+// skin-layer pass) so MVB++ meshes what it draws and AlfFEM keeps only the MFEM simulation. It is
 // built on libmvb++ (geometry) with gmsh and MMG, in every MVB++ build: native, pybind and WASM.
 //
 // THE CONTRACT. A caller hands over a MAS magnetic and a MESH RECIPE and gets back a finished
@@ -12,10 +12,10 @@
 // geometry it built. Unknown recipe keys throw; a knob left null takes its documented default,
 // and the effective recipe is returned with every mesh, so a mesh always records how it was made.
 //
-// WHILE THE MOVE IS UNDER WAY the recipe knobs are the ones OMFEM's MeshRecipe table names, with
-// the same keys, units and defaults, and the moved code must reproduce OMFEM's reference meshes
+// WHILE THE MOVE IS UNDER WAY the recipe knobs are the ones AlfFEM's MeshRecipe table names, with
+// the same keys, units and defaults, and the moved code must reproduce AlfFEM's reference meshes
 // node-for-node and tet-for-tet (gmsh fork om-4.15.2, threads as pinned in the recipe). The gate
-// compares PARSED meshes, not file bytes (OMFEM has two msh2 writers today, gmsh's and the skin
+// compares PARSED meshes, not file bytes (AlfFEM has two msh2 writers today, gmsh's and the skin
 // layer's own, formatted differently): node ids with exact coordinates, element ids, types, node
 // lists, physical and elementary tags, all in order. Sidecars stay byte-identical apart from the
 // recipe's provenance (paths, cwd, timings). Any change of output is its own, separately gated step.
@@ -74,7 +74,7 @@ struct Mesh {
 struct MeshResult {
     Mesh mesh;
     nlohmann::json recipe;                   // the EFFECTIVE recipe (defaults filled in, provenance)
-    // Sidecars, by the file suffix OMFEM writes them under today (".path", ".cadedges",
+    // Sidecars, by the file suffix AlfFEM writes them under today (".path", ".cadedges",
     // ".leads.json", ".recipe.json"), byte-for-byte what is written to disk.
     std::map<std::string, std::string> sidecars;
 };
@@ -84,8 +84,8 @@ struct MeshResult {
 // gmsh (millimetres, the conductors and core exactly as meshed) as sidecars[".step"].
 MeshResult meshMagnetic(const nlohmann::json& magnetic, const nlohmann::json& recipe, bool withStep = false);
 
-// The OMFEM_* and MVB_* variables of the process environment that meshMagnetic refuses to run beside (it takes every
-// meshing knob from the recipe). Two are let through, because they change no mesh: OMFEM_GMSH_VERBOSE (gmsh prints what
+// The ALFFEM_* (and former OMFEM_*) and MVB_* variables of the process environment that meshMagnetic refuses to run beside (it takes every
+// meshing knob from the recipe). Two are let through, because they change no mesh: ALFFEM_GMSH_VERBOSE (gmsh prints what
 // it does) and MVB_CHECKS (which judging passes run on the finished drawing, ABT #2695).
 std::vector<std::string> recipe_environment_conflicts();
 
@@ -99,7 +99,7 @@ nlohmann::json recipeTemplate();
 nlohmann::json buildRevision();
 
 // ---- Export ----------------------------------------------------------------------------------
-// format: "msh2" (gmsh 2.2, what OMFEM writes today: the identity-gate reference), "msh4", "bdf" (Nastran bulk data: large-field
+// format: "msh2" (gmsh 2.2, what AlfFEM writes today: the identity-gate reference), "msh4", "bdf" (Nastran bulk data: large-field
 // GRID* only, PSOLID/MAT1 or PSHELL per region with the region name, throws on an element with no
 // region), "inp" (Abaqus: *NODE/*ELEMENT with ELSET = region name), "vtk" (legacy ASCII
 // unstructured grid, ParaView), and further writers as they gain a round-trip gate. `unit` scales the coordinates

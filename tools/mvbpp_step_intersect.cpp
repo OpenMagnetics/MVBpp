@@ -1,8 +1,9 @@
 // The overlap audit's front end: read the STEP, name the solids, hand them to the shared
-// Moved verbatim from OMFEM tools/omfem_step_intersect.cpp at 00740b3 (ABT #1588, step 8); renamed; StepAudit.hpp -> mvb; omfem::cad:: -> mvb. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_step_intersect.cpp at 00740b3 (ABT #1588, step 8); renamed; StepAudit.hpp -> mvb; alffem::cad:: -> mvb. No logic changed.
 // implementation (mvb::cad::audit_overlaps). The logic itself moved into the library so the
 // CAD check can run it on the solids it has ALREADY imported -- reading a 10-20 MB STEP twice
 // was the most expensive thing the two checks did (Alf, 2026-09-03).
+#include <mvb/mesh/FormerSettings.h>
 #include "mvb/mesh/StepAudit.h"
 
 #include <BRepBndLib.hxx>
@@ -26,6 +27,7 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 2) {
         std::cerr << "usage: mvbpp_step_intersect <file.step> [volumeTolerance_mm3] [--adjacent]\n";
         return 2;
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
     // numerical noise from surfaces that merely touch, which is contact, not interpenetration.
     const double toleranceMm3 = (argc > 2 && argv[2][0] != '-') ? std::atof(argv[2]) : 1e-6;
     for (int i = 2; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--adjacent")) setenv("OMFEM_AUDIT_ADJACENT", "1", 1);
+        if (!std::strcmp(argv[i], "--adjacent")) setenv("ALFFEM_AUDIT_ADJACENT", "1", 1);
 
     Handle(TDocStd_Document) doc;
     XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);

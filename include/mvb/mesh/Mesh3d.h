@@ -1,6 +1,6 @@
 #pragma once
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace omfem -> mvb::mesh,
-// MasMeshOptions -> MeshOptions, file-local helpers shared with OMFEM's 2D mesher made external. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace alffem -> mvb::mesh,
+// MasMeshOptions -> MeshOptions, file-local helpers shared with AlfFEM's 2D mesher made external. No logic changed.
 
 #include <string>
 #include <vector>

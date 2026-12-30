@@ -1,5 +1,5 @@
 // mvbpp_faceknots <file.step> [topN]
-// Moved verbatim from OMFEM tools/omfem_faceknots.cpp at c12864b (ABT #1588, step 8); renamed. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_faceknots.cpp at c12864b (ABT #1588, step 8); renamed. No logic changed.
 // Which faces will make OCCT's booleans explode? BOPAlgo_PaveFiller::PerformEF projects edge points
 // onto faces with GeomAPI_ProjectPointOnSurf -> Extrema_GenExtPS::BuildGrid, whose sample grid scales
 // with the B-spline's knot counts. A faceted sweep (--segments N) turns every lateral strip into a

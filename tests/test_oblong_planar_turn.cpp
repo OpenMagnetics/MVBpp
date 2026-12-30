@@ -244,7 +244,7 @@ TEST_CASE("Oblong round wire turn: round cross-section preserved",
 // plus the board-to-column clearance the data states, never inside the ferrite. The cut-out used
 // to be the group's inner edge minus an invented 250 um, so a group wound 0.1 mm from the column
 // (the 16-parallel E 64/10/50 planar fixture) put the board edge 0.15 mm inside the 5.1 mm column
-// face, and the 2D fragment handed that sliver to the board: every OMFEM planar mesh had a
+// face, and the 2D fragment handed that sliver to the board: every AlfFEM planar mesh had a
 // recessed column.
 //
 //   ./mvb_tests "[fr4]"
@@ -379,7 +379,7 @@ void check_board_clears_core(const OpenMagnetics::Magnetic& magnetic, double cle
 
 TEST_CASE("A planar board without a pcb is cut out at the group's own inset from the column",
           "[fr4][planar]") {
-    // 0.1 mm: the inset the 16-parallel E 64/10/50 OMFEM fixture was wound with.
+    // 0.1 mm: the inset the 16-parallel E 64/10/50 AlfFEM fixture was wound with.
     const double coreToLayerDistance = 0.0001;
     for (const std::string shape : {"E 64/10/50", "ER 32/6/25", "ER 64/13/51", "PQ 32/20",
                                     "EQ 25/6", "EFD 25/13/9", "RM 10"}) {
@@ -420,7 +420,7 @@ TEST_CASE("A planar board with a pcb is cut out at its coreCutoutClearance, else
 
 // ABT #2547: a rectangular wire's section has its MAS edgeRadius corners (an IEC 60317 wire is
 // rounded with about half its thickness, its conductingArea W t - (4 - pi) r^2). The idealised
-// turns drew a sharp W x t rectangle, so a 2-D section of them (OMFEM's winding-loss reference)
+// turns drew a sharp W x t rectangle, so a 2-D section of them (AlfFEM's winding-loss reference)
 // carried 4-10 % too much copper and square ends where the skin current crowds.
 namespace {
 

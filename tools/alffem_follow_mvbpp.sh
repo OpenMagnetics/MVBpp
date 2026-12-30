@@ -1,38 +1,38 @@
 #!/bin/bash
-# Follow MVB++ and re-run the OMFEM corpus on every new version, never against a stale binary.
+# Follow MVB++ and re-run the AlfFEM corpus on every new version, never against a stale binary.
 #
-# Alf, 2026-09-20: "make sure all the designs start running in the OMFEM agent as soon as a new
+# Alf, 2026-09-20: "make sure all the designs start running in the AlfFEM agent as soon as a new
 # MVB++ version is available ... as many iterations over night as possible, and make sure they
 # don't use a stale binary."
 #
-# THE STALENESS RULE, and why this script exists at all. OMFEM links MVB++/build/libmvb++.so and
-# shares MAS/MKF types with it, so an OMFEM binary older than that library is not merely out of
-# date -- it can read a differently-laid-out object. OMFEM already refuses to run in that state
-# ("ERROR: OMFEM binary is STALE against MVB++"), which is correct and must not be worked around.
-# The only safe order is therefore: MVB++ builds -> OMFEM rebuilds -> corpus runs. This script is
+# THE STALENESS RULE, and why this script exists at all. AlfFEM links MVB++/build/libmvb++.so and
+# shares MAS/MKF types with it, so an AlfFEM binary older than that library is not merely out of
+# date -- it can read a differently-laid-out object. AlfFEM already refuses to run in that state
+# ("ERROR: AlfFEM binary is STALE against MVB++"), which is correct and must not be worked around.
+# The only safe order is therefore: MVB++ builds -> AlfFEM rebuilds -> corpus runs. This script is
 # that order in a loop, and it never starts a corpus it has not just rebuilt for.
 #
 # WHAT IT WATCHES: the MVB++ commit at HEAD *and* the mtime of libmvb++.so. Both, because a commit
 # with no rebuild is not yet in the library, and a rebuild with no commit (someone iterating in the
-# tree) still changes what OMFEM would link.
+# tree) still changes what AlfFEM would link.
 #
-# RUN IT FROM THE OMFEM SIDE. It builds OMFEM, which is OMFEM's build directory to write; this
+# RUN IT FROM THE AlfFEM SIDE. It builds AlfFEM, which is AlfFEM's build directory to write; this
 # script does not build MVB++ and must not. If MVB++'s library is newer than its own sources'
 # last build, it waits rather than guessing -- an unbuilt MVB++ change is the one case where
-# rebuilding OMFEM would bake in a half-finished state.
+# rebuilding AlfFEM would bake in a half-finished state.
 #
-#   usage: tools/omfem_follow_mvbpp.sh [--once] [--interval SECONDS] [--corpus "<command>"]
+#   usage: tools/alffem_follow_mvbpp.sh [--once] [--interval SECONDS] [--corpus "<command>"]
 #
 set -u
 
 MVBPP=/home/alf/OpenMagnetics/MVB++
-OMFEM=/home/alf/OpenMagnetics/OMFEM
+AlfFEM=/home/alf/OpenMagnetics/OMFEM
 LIB=$MVBPP/build/libmvb++.so
-STATE=${OMFEM_FOLLOW_STATE:-$OMFEM/.omfem_follow_state}
+STATE=${ALFFEM_FOLLOW_STATE:-$AlfFEM/.alffem_follow_state}
 INTERVAL=300
 ONCE=0
 # The corpus command. Override with --corpus to run a subset, a different lane, or a dry run.
-CORPUS=${OMFEM_CORPUS_CMD:-"python3 tools/omfem_corpus_real.py"}
+CORPUS=${ALFFEM_CORPUS_CMD:-"python3 tools/omfem_corpus_real.py"}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,7 +45,7 @@ done
 
 log() { echo "[follow $(date +%H:%M:%S)] $*"; }
 
-# The version of MVB++ that OMFEM would be linking right now: commit + library mtime.
+# The version of MVB++ that AlfFEM would be linking right now: commit + library mtime.
 mvbpp_version() {
   local sha lib_mtime
   sha=$(git -C "$MVBPP" rev-parse --short HEAD 2>/dev/null || echo nogit)
@@ -54,7 +54,7 @@ mvbpp_version() {
 }
 
 # Is the library actually built from the current sources? If a source file is newer than the
-# library, MVB++ is mid-edit: wait. Rebuilding OMFEM against a library that is about to change
+# library, MVB++ is mid-edit: wait. Rebuilding AlfFEM against a library that is about to change
 # just spends an hour to arrive stale.
 mvbpp_settled() {
   local newest
@@ -88,21 +88,21 @@ run_once() {
     return 1
   fi
 
-  log "new MVB++ version $version (was ${last:-none}) -- rebuilding OMFEM"
+  log "new MVB++ version $version (was ${last:-none}) -- rebuilding AlfFEM"
   wait_for_memory
-  if ! ( cd "$OMFEM" && CMAKE_BUILD_PARALLEL_LEVEL=3 cmake --build build -j3 ); then
-    log "OMFEM build FAILED against $version -- not running the corpus, and not recording the"
+  if ! ( cd "$AlfFEM" && CMAKE_BUILD_PARALLEL_LEVEL=3 cmake --build build -j3 ); then
+    log "AlfFEM build FAILED against $version -- not running the corpus, and not recording the"
     log "version, so the next tick retries rather than silently skipping this MVB++ change"
     return 1
   fi
 
-  # Record the version ONLY after a successful rebuild: the state file means "OMFEM is built
+  # Record the version ONLY after a successful rebuild: the state file means "AlfFEM is built
   # against this", not "this was seen".
   echo "$version" > "$STATE"
 
-  log "OMFEM rebuilt -- starting the corpus against MVB++ $version"
+  log "AlfFEM rebuilt -- starting the corpus against MVB++ $version"
   wait_for_memory
-  ( cd "$OMFEM" && eval "$CORPUS" )
+  ( cd "$AlfFEM" && eval "$CORPUS" )
   log "corpus finished for $version (exit $?)"
   return 0
 }

@@ -11,7 +11,7 @@ namespace mvb {
 // What the enamel gate (ConductorBuilder's collision check over the finished paths) proved
 // about one build. Only Certified is a proof: every pair of primitives of DISTINCT conductors
 // was shown at or beyond its coated envelope, so no two conductors share volume. A consumer
-// that relies on that proof (OMFEM skips welding a winding's parallels, which cannot overlap
+// that relies on that proof (AlfFEM skips welding a winding's parallels, which cannot overlap
 // when this holds) must treat every other value as "not proven". NotRun is the value a build
 // starts at, so a verdict nobody set -- a throw, an early return, a path that never reached
 // the gate -- is visible as such and never reads as a pass. Open to extension: a new gate

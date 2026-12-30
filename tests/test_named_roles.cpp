@@ -1,7 +1,7 @@
 // ABT #1169 (WP0): NamedShape::role — every solid buildAllNamed produces says what it IS,
 // not only what it is called.
 //
-// Names are the channel that survives a STEP round-trip, so OMFEM still classifies imported
+// Names are the channel that survives a STEP round-trip, so AlfFEM still classifies imported
 // geometry by name. The role is the in-process channel for consumers that hold the
 // NamedShape vector. If a producer forgets to set it, the shape silently claims to be a core
 // piece (the enum's default) — exactly the failure mode WP0 exists to remove — so this test
@@ -74,7 +74,7 @@ std::string bobbin_name_of(const OpenMagnetics::Magnetic& m) {
 // shape for it (the gap WP4/D1 fills with a real toroid base). Stated per fixture rather than
 // assumed, so the count stays a real assertion instead of a guess.
 // realWinding: the femReady real-winding build (ABT #1245), the only path that emits terminal caps
-// (and, for a foil, solder joints) beside the copper. Drawn without a bobbin, as OMFEM builds it.
+// (and, for a foil, solder joints) beside the copper. Drawn without a bobbin, as AlfFEM builds it.
 void check_roles(const std::string& fixture, int expectedBobbins, bool accessories = false,
                  bool realWinding = false, bool expectSolder = false) {
     const std::filesystem::path path = std::filesystem::path(MAS_COMPLETE_DIR) / fixture;

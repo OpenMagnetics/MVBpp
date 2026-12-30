@@ -1,5 +1,5 @@
 #pragma once
-// Moved verbatim from OMFEM include/omfem/StepAudit.hpp (ABT #1588, step 3): namespace omfem::cad -> mvb::cad. No logic changed.
+// Moved verbatim from AlfFEM include/alffem/StepAudit.hpp (ABT #1588, step 3): namespace alffem::cad -> mvb::cad. No logic changed.
 // THE COPPER OVERLAP AUDIT, as a function of the solids -- so the tool that has already imported
 // a STEP can run it without importing it again (Alf, 2026-09-03: "we are losing a lot of time
 // waiting for checks"). The audit and the CAD check each used to read the same 10-20 MB file

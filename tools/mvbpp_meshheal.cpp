@@ -1,5 +1,5 @@
 // mvbpp_meshheal <in.msh> <out.msh> [vmin_m3=1e-18] [passes=3]
-// Moved verbatim from OMFEM tools/omfem_meshheal.cpp at 9482f50 (ABT #1588, step 7); only the tool name changed.
+// Moved verbatim from AlfFEM tools/alffem_meshheal.cpp at 9482f50 (ABT #1588, step 7); only the tool name changed.
 //
 // HEAL the micron-scale sliver tets that break the hypre-AMS solve (ABT #1257): tets whose volume is below vmin carry
 // stiffness entries ~edge^2/V and destroy the preconditioner -- 0-7 of them solve, 42+ stagnate, and 318 (10_emi_filter)
@@ -9,6 +9,7 @@
 // Method: gmsh's own optimisers, which move interior nodes without touching the boundary (Netgen's optimiser then the
 // default Gmsh one, repeated while the sliver count still falls). Counts before and after, region by region, and NEVER
 // claims success it did not achieve: the exit code is non-zero if slivers remain, so the caller decides what to do.
+#include <mvb/mesh/FormerSettings.h>
 #include <gmsh.h>
 #include <cstdio>
 #include <cstdlib>
@@ -46,11 +47,12 @@ static long count_slivers(double vmin, std::map<int,long>& perRegion) {
 }
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 3) { std::fprintf(stderr, "usage: %s in.msh out.msh [vmin_m3=1e-18] [passes=3]\n", argv[0]); return 2; }
     const double vmin = (argc > 3) ? std::atof(argv[3]) : 1e-18;
     const int passes  = (argc > 4) ? std::atoi(argv[4]) : 3;
     gmsh::initialize();
-    gmsh::option::setNumber("General.Terminal", std::getenv("OMFEM_GMSH_VERBOSE") ? 1 : 0);
+    gmsh::option::setNumber("General.Terminal", std::getenv("ALFFEM_GMSH_VERBOSE") ? 1 : 0);
     gmsh::open(argv[1]);
     std::map<int,long> per;
     const long before = count_slivers(vmin, per);
@@ -94,7 +96,7 @@ int main(int argc, char** argv) {
         const double b[3] = {p2[0]-p0[0], p2[1]-p0[1], p2[2]-p0[2]};
         const double c[3] = {p3[0]-p0[0], p3[1]-p0[1], p3[2]-p0[2]};
         return (a[0]*(b[1]*c[2]-b[2]*c[1]) - a[1]*(b[0]*c[2]-b[2]*c[0]) + a[2]*(b[0]*c[1]-b[1]*c[0])) / 6.0; };
-    const double vtarget = vmin * (std::getenv("OMFEM_HEAL_TARGET") ? std::atof(std::getenv("OMFEM_HEAL_TARGET")) : 20.0);
+    const double vtarget = vmin * (std::getenv("ALFFEM_HEAL_TARGET") ? std::atof(std::getenv("ALFFEM_HEAL_TARGET")) : 20.0);
     long fixed_ = 0, stuck = 0, nofree = 0;
     for (int p = 0; p < passes; ++p) {
         long fixedThisPass = 0;

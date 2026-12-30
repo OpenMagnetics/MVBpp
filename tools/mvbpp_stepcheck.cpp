@@ -1,11 +1,11 @@
 // mvbpp_stepcheck <file.step> [options] — is this exported assembly WATERTIGHT and MESHABLE?
-// Moved verbatim from OMFEM tools/omfem_stepcheck.cpp at 8ed8a92 (ABT #1588, step 8); renamed; SizeField.hpp -> mvb; StepAudit.hpp -> mvb; omfem::cad:: -> mvb; omfem::mesh:: -> mvb. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_stepcheck.cpp at 8ed8a92 (ABT #1588, step 8); renamed; SizeField.hpp -> mvb; StepAudit.hpp -> mvb; alffem::cad:: -> mvb; alffem::mesh:: -> mvb. No logic changed.
 //
-// The CAD sweep proves MVB++ can *write* a STEP; omfem_step_intersect proves the solids do not
+// The CAD sweep proves MVB++ can *write* a STEP; alffem_step_intersect proves the solids do not
 // interpenetrate. Neither answers the question a mesher asks: can OCC hand every solid to gmsh
 // as a closed, valid, conformal volume, and does a tet mesh actually come out the other end?
 // This tool answers exactly that, on the artifact ON DISK — not on the in-memory shapes the
-// builder happened to have — because the file is what a customer (and OMFEM's own
+// builder happened to have — because the file is what a customer (and AlfFEM's own
 // mesh3d_from_mas STEP round-trip) actually consumes.
 //
 // STAGE A — B-Rep validity, per named solid (OCCT only, no booleans):
@@ -25,6 +25,7 @@
 //
 // A file is FEM-ready when stage A is clean, fragment conserves volume, and the mesh has no
 // inverted elements. Exit 0 = ready, 1 = not, 2 = usage/read error.
+#include <mvb/mesh/FormerSettings.h>
 #include <sys/stat.h>   // --contacts-cache keys on the STEP's size+mtime
 
 #include <thread>
@@ -162,6 +163,7 @@ std::string argStr(int argc, char** argv, const char* flag, const std::string& d
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 2) {
         std::fprintf(stderr,
             "usage: %s <file.step> [--mesh] [--airbox] [--max <m>] [--min <m>] [--curv <n>]\n"
@@ -177,7 +179,7 @@ int main(int argc, char** argv) {
     const bool airbox  = hasArg(argc, argv, "--airbox");
     const bool quiet   = hasArg(argc, argv, "--quiet");
     // --audit runs the pairwise overlap audit on the solids this tool has ALREADY read, instead
-    // of paying for a second import of the same 10-20 MB STEP in omfem_step_intersect. The
+    // of paying for a second import of the same 10-20 MB STEP in alffem_step_intersect. The
     // import dominated both checks (Alf, 2026-09-03: "is there no way to make them faster,
     // without losing accuracy") and the audit itself is byte-for-byte the same code.
     const bool doAudit = hasArg(argc, argv, "--audit");
@@ -220,8 +222,8 @@ int main(int argc, char** argv) {
     // parallel, and it was the single most expensive thing either checker did (measured on the
     // 2026-09-03 corpus sweep: 538 s of stage A on complete_current_transformer's 961 solids,
     // 481 s on 12_boost's 466). The answers are IDENTICAL to the serial pass; only the wall clock
-    // changes. OMFEM_CAD_JOBS sets the width (default 4, the same cap the OCC thread budget uses
-    // on this shared box); OMFEM_CAD_JOBS=1 restores the serial order for debugging.
+    // changes. ALFFEM_CAD_JOBS sets the width (default 4, the same cap the OCC thread budget uses
+    // on this shared box); ALFFEM_CAD_JOBS=1 restores the serial order for debugging.
     // ------------------------------------------------------------------------------------
     struct SolidItem { TopoDS_Shape shape; std::string name, body; };
     std::vector<SolidItem> items;
@@ -239,7 +241,7 @@ int main(int argc, char** argv) {
     }
     solids.assign(items.size(), SolidInfo{});
     {
-        int jobs = std::getenv("OMFEM_CAD_JOBS") ? std::atoi(std::getenv("OMFEM_CAD_JOBS")) : 4;
+        int jobs = std::getenv("ALFFEM_CAD_JOBS") ? std::atoi(std::getenv("ALFFEM_CAD_JOBS")) : 4;
         jobs = std::max(1, std::min<int>(jobs, static_cast<int>(items.size())));
         std::atomic<size_t> next{0};
         auto worker = [&]() {
@@ -253,10 +255,10 @@ int main(int argc, char** argv) {
         si.volume_mm3 = solidVolume(sol, &si.cx, &si.cy, &si.cz);
         si.analyzerOk = BRepCheck_Analyzer(sol, /*bopConsistency*/true).IsValid();
         // Self-intersection, the check BRepCheck above cannot make. On by default because a
-        // self-intersecting solid is a defect, not a preference; OMFEM_NO_SELFINT=1 skips it
+        // self-intersecting solid is a defect, not a preference; ALFFEM_NO_SELFINT=1 skips it
         // for the rare case where the analyzer itself is the thing being debugged (13's
         // --selfint has been measured taking >2400 s, so the cost is real and is reported).
-        if (!std::getenv("OMFEM_NO_SELFINT")) {
+        if (!std::getenv("ALFFEM_NO_SELFINT")) {
             try {
                 BOPAlgo_ArgumentAnalyzer an;
                 an.SetShape1(sol);
@@ -416,7 +418,7 @@ int main(int argc, char** argv) {
     };
     const double featP10_mm = featurePercentile(0.10);
     const double featP50_mm = featurePercentile(0.50);
-    if (std::getenv("OMFEM_SIZE_DIAG"))
+    if (std::getenv("ALFFEM_SIZE_DIAG"))
         std::printf("  SIZEDIAG solids=%zu minfeat=%.4f p10=%.4f p50=%.4f diag=%.3f "
                     "bboxRule=%.4f cap2xMin=%.4f\n",
                     solidFeature_mm.size(), minFeature_mm, featP10_mm, featP50_mm, diag_mm,
@@ -465,10 +467,10 @@ int main(int argc, char** argv) {
     //           Its thin solids are 0.196 mm -- 0.845 mm elements cannot resolve them. That is
     //           physics, not tuning, so the extremum-based cap is the safe rule and remains
     //           the DEFAULT.
-    // OMFEM_SIZE_RULE=p50 selects the bulk-scale variant below for measurement only; it is
+    // ALFFEM_SIZE_RULE=p50 selects the bulk-scale variant below for measurement only; it is
     // NOT the default precisely because it regresses 10_emi.
     //
-    // BULK feature scale, not the extremum (OMFEM_SIZE_RULE=p50). Measured across the corpus
+    // BULK feature scale, not the extremum (ALFFEM_SIZE_RULE=p50). Measured across the corpus
     // 2026-08-31 (per-solid smallest bbox extent, mm):
     //     design  minfeat   p10     p50     -> the wire is p50; minfeat is whatever sliver is
     //     02      0.3923  0.3950  0.4009      smallest anywhere.
@@ -489,7 +491,7 @@ int main(int argc, char** argv) {
     // by 10_emi instead: its thinnest solids are 0.196 mm and it needs szMax 0.3923 mm (2x) to
     // recover their boundary, failing 5/45 at 0.8455 mm.
     const double bulkFeature_m =
-        (std::getenv("OMFEM_SIZE_RULE") && std::string(std::getenv("OMFEM_SIZE_RULE")) == "p50")
+        (std::getenv("ALFFEM_SIZE_RULE") && std::string(std::getenv("ALFFEM_SIZE_RULE")) == "p50")
             ? featP50_mm * 1e-3
             : minFeature_m;
     const double szMax = argVal(argc, argv, "--max",
@@ -525,17 +527,17 @@ int main(int argc, char** argv) {
     try {
         gmsh::initialize();
         // First error ends the run: grinding past a failure only buries the signal.
-        // OMFEM_GMSH_RAW is the diagnostic exception: tetgen prints a PLC failure as an Error
+        // ALFFEM_GMSH_RAW is the diagnostic exception: tetgen prints a PLC failure as an Error
         // line FOLLOWED by the offending coordinates at Info level, so aborting on the error
         // throws the one datum we need away.
         gmsh::option::setNumber("General.AbortOnError",
-                                std::getenv("OMFEM_GMSH_RAW") ? 0 : 2);
+                                std::getenv("ALFFEM_GMSH_RAW") ? 0 : 2);
         // Capture gmsh's own log. The per-volume "unmeshed" tally OVERSTATES the defect: gmsh
         // stops the 3D stage after a 2D failure, so ONE surface with overlapping facets can
         // leave 400 volumes empty. The surface-level errors are the atomic defects; count them.
         gmsh::logger::start();
-        gmsh::option::setNumber("General.Terminal", std::getenv("OMFEM_GMSH_VERBOSE") ? 1 : 0);
-        gmsh::option::setNumber("General.Verbosity", std::getenv("OMFEM_GMSH_VERBOSE") ? 99 : 1);
+        gmsh::option::setNumber("General.Terminal", std::getenv("ALFFEM_GMSH_VERBOSE") ? 1 : 0);
+        gmsh::option::setNumber("General.Verbosity", std::getenv("ALFFEM_GMSH_VERBOSE") ? 99 : 1);
         gmsh::option::setString("Geometry.OCCTargetUnit", "M");
         gmsh::model::add("stepcheck");
 
@@ -612,7 +614,7 @@ int main(int argc, char** argv) {
                         gmsh::model::occ::getDistance(3, vols[i].second, 3, vols[j].second,
                                                       d, xx1, yy1, zz1, xx2, yy2, zz2);
                     } catch (...) { continue; }
-                    if (std::getenv("OMFEM_TOUCH_DEBUG")) {
+                    if (std::getenv("ALFFEM_TOUCH_DEBUG")) {
                         // Name both volumes by nearest stage-A centroid, as the UNMESHED
                         // reporter does -- reading gmsh tags back to pieces by hand across the
                         // toroid counter-rotation cost a debugging hour and two wrong frames.
@@ -695,7 +697,7 @@ int main(int argc, char** argv) {
         // 02 is a GREEN design through the default n-ary path, so switching it to --chainfrag
         // would turn minutes into hours. Make this the default only once the contact set is
         // obtained cheaply -- via --contacts-cache (a sweep re-checks the same STEP repeatedly),
-        // a parallel probe (the pairs are independent; omfem_step_intersect already forks a pool
+        // a parallel probe (the pairs are independent; alffem_step_intersect already forks a pool
         // for exactly this), or a screen that actually discriminates. NOTE the face-box screen
         // below does NOT: it rejected 6 of 400 on 21, because a helical turn's faces are long
         // strips whose boxes are nearly the solid's own.
@@ -822,7 +824,7 @@ int main(int argc, char** argv) {
                 std::chrono::steady_clock::now() - tProbe0).count();
             if (!cachePath.empty() && !cacheHit && haveStat) {
                 if (std::FILE* cf = std::fopen(cachePath.c_str(), "w")) {
-                    std::fprintf(cf, "# omfem chainfrag contacts v1\n");
+                    std::fprintf(cf, "# alffem chainfrag contacts v1\n");
                     std::fprintf(cf, "step %s\n", path.c_str());
                     std::fprintf(cf, "size %lld\n", (long long)stbuf.st_size);
                     std::fprintf(cf, "mtime %lld\n", (long long)stbuf.st_mtime);
@@ -959,7 +961,7 @@ int main(int argc, char** argv) {
         // have finer mesh around the wires?"). The uniform ceiling this gate derives from the
         // part's minimum feature is what folds the surface mesh on round wire: 01_simple gets
         // szMax 1.6 mm for a 1 mm tube, and gmsh lays triangles that overlap ("invalid boundary
-        // mesh"). OMFEM's own FEM mesher never does this -- mvb::mesh::SizeFieldBuilder
+        // mesh"). AlfFEM's own FEM mesher never does this -- mvb::mesh::SizeFieldBuilder
         // composes skin-depth, gap and component sizes into one Min field -- so the gate now
         // borrows the same builder for the one feature it can identify without part names:
         // a solid whose smallest bounding-box extent is far under the part's scale is a
@@ -973,7 +975,7 @@ int main(int argc, char** argv) {
             break;
         }
         if (wireRefineN > 0) {
-            // One implementation, shared with the FEM mesher: omfem::mesh composes every size
+            // One implementation, shared with the FEM mesher: alffem::mesh composes every size
             // source into a single Min background field (SizeField.hpp). Here the only feature
             // identifiable without part names is the conductor's own thinness.
             const double thinCut = 3.0 * minFeature_m;
@@ -1005,27 +1007,27 @@ int main(int argc, char** argv) {
             try { gmsh::write(argv[i + 1]); std::printf("  wrote post-fragment geometry %s\n", argv[i + 1]); }
             catch (const std::exception& e) { std::printf("  dump-frag failed: %s\n", e.what()); }
         }
-        // OMFEM_ALGO2D overrides the 2D algorithm (6 = frontal-Delaunay default; 5 = Delaunay,
+        // ALFFEM_ALGO2D overrides the 2D algorithm (6 = frontal-Delaunay default; 5 = Delaunay,
         // 1 = MeshAdapt) -- frontal-Delaunay can fold facets on trimmed bspline patches the
         // fragment carves at exact-abutment junctions (12_boost surface 4560).
         {
-            const char* a2 = std::getenv("OMFEM_ALGO2D");
+            const char* a2 = std::getenv("ALFFEM_ALGO2D");
             gmsh::option::setNumber("Mesh.Algorithm", a2 ? std::atof(a2) : 6);
         }
-        // OMFEM_ALGO3D overrides the 3D algorithm (1 = Delaunay default; 10 = HXT, parallel
+        // ALFFEM_ALGO3D overrides the 3D algorithm (1 = Delaunay default; 10 = HXT, parallel
         // and much faster in boundary recovery -- never MMG3D by default).
         {
-            const char* a3 = std::getenv("OMFEM_ALGO3D");
+            const char* a3 = std::getenv("ALFFEM_ALGO3D");
             gmsh::option::setNumber("Mesh.Algorithm3D", a3 ? std::atof(a3) : 1);
         }
         // A volume the mesher cannot fill makes gmsh throw, which would hide every OTHER
         // volume's verdict. The interesting answer is "which ones and how many", so swallow
         // the throw and let the per-volume audit below report the whole picture.
         std::string genErr;
-        // OMFEM_CURVE_PROBE="c1,c2,...": after the fragment, print each curve's bbox and its
+        // ALFFEM_CURVE_PROBE="c1,c2,...": after the fragment, print each curve's bbox and its
         // owning surfaces/volumes (named by stage-A centroid) and exit -- for chasing gmsh's
         // "There are N intersections in the 1D mesh (curves a b)" retry loop back to parts.
-        if (const char* cp = std::getenv("OMFEM_CURVE_PROBE")) {
+        if (const char* cp = std::getenv("ALFFEM_CURVE_PROBE")) {
             std::string list(cp);
             size_t pos = 0;
             while (pos < list.size()) {
@@ -1065,9 +1067,9 @@ int main(int argc, char** argv) {
             gmsh::finalize();
             return 0;
         }
-        // OMFEM_MESH_TRACE: stream gmsh's own Info lines live to the terminal so a hung run's
+        // ALFFEM_MESH_TRACE: stream gmsh's own Info lines live to the terminal so a hung run's
         // log tail names the exact surface/volume being meshed when the watchdog kills it.
-        if (std::getenv("OMFEM_MESH_TRACE")) {
+        if (std::getenv("ALFFEM_MESH_TRACE")) {
             gmsh::option::setNumber("General.Terminal", 1);
             gmsh::option::setNumber("General.Verbosity", 4);
         }
@@ -1279,10 +1281,10 @@ int main(int argc, char** argv) {
             while (!lvl.empty() && lvl.back() == ' ') lvl.pop_back();
             if (lvl != "Error") continue;
             ++nErr;
-            // OMFEM_GMSH_RAW: print every gmsh Error verbatim, before the collapsing below drops
+            // ALFFEM_GMSH_RAW: print every gmsh Error verbatim, before the collapsing below drops
             // the coordinates. The aggregate is right for a sweep, but a PLC intersection is only
             // actionable with the POINT it names -- that is what locates the offending solids.
-            if (std::getenv("OMFEM_GMSH_RAW")) std::printf("  GMSH_RAW %s\n", line.c_str());
+            if (std::getenv("ALFFEM_GMSH_RAW")) std::printf("  GMSH_RAW %s\n", line.c_str());
             std::string msg = line.substr(colon + 1);
             while (!msg.empty() && msg.front() == ' ') msg.erase(msg.begin());
             // strip trailing entity tags so the same failure class collapses to one key

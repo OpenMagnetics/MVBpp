@@ -44,7 +44,7 @@ INCLUDE_MKF_TESTS     = "OFF"
 INCLUDE_PYMKF         = "OFF"
 ENABLE_MATPLOTPP      = "OFF"
 ENABLE_NGSPICE        = "OFF"
-# The module does not use the FEM mesher (gmsh + MMG + GMP + OpenMP, for OMFEM); building it would
+# The module does not use the FEM mesher (gmsh + MMG + GMP + OpenMP, for AlfFEM); building it would
 # need those on every wheel runner.
 MVBPP_BUILD_MESH      = "OFF"
 # Nor MKF's converter models: MKF_USE_KIRCHHOFF=OFF drops KirchhoffBridge (as webMKF does), so the wheel does

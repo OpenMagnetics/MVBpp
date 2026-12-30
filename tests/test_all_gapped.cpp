@@ -281,7 +281,7 @@ TEST_CASE("All shapes build with additive gapping",
     run_gap_test("additive_gapping", gapping, 1);
 }
 
-// EVERY SUBTRACTIVE GAP MUST CUT. Found 2026-09-05 on the OMFEM 3D pipeline with 00_debug
+// EVERY SUBTRACTIVE GAP MUST CUT. Found 2026-09-05 on the AlfFEM 3D pipeline with 00_debug
 // (PQ 20/16, one turn, three 5 um residual gaps retyped to subtractive so the FEM sees them):
 // ShapeP::applyMachining -- which PQ, RM and PM inherit -- returned the piece untouched for any
 // side-column machining ("no outer column to cut"), and MagneticBuilder accepted a cut that
@@ -294,7 +294,7 @@ TEST_CASE("All shapes build with additive gapping",
 // and MagneticBuilder now throws on a cut that removes nothing, so a regression fails loudly
 // either way.
 TEST_CASE("PQ 20/16: a subtractive gap on each leg is machined, not just the centre post",
-          "[shapes][gapping][sidegap][abt-omfem-00debug]") {
+          "[shapes][gapping][sidegap][abt-alffem-00debug]") {
     std::ifstream f(std::string(MAS_DATA_DIR) + "/core_shapes.ndjson");
     REQUIRE(f.is_open());
     json pq;
@@ -343,7 +343,7 @@ TEST_CASE("PQ 20/16: a subtractive gap on each leg is machined, not just the cen
 
 // ABT #1720. A POT core is round: its MAS shape has no C (P 59/36 carries A,B,D,E,F,G,H,M,r1), and
 // the side-gap knife used to be sized max(A, C)/2, so every pot core with side gaps threw
-// "applyMachining: P-family side gap needs dimensions A, C and E". OMFEM retypes MKF's 5 um residual
+// "applyMachining: P-family side gap needs dimensions A, C and E". AlfFEM retypes MKF's 5 um residual
 // gaps -- centre + one per side of the skirt -- to subtractive whenever there is no functional gap,
 // so this blocked every ungapped pot core (the #2433 thermal reference: P 59/36, P 41/25). Same
 // question as the PQ case above: does each gap remove material? The gap layout is the one MKF emits

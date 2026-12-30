@@ -1,5 +1,5 @@
 // mvbpp_stepheal <in.step> [--diag] [--out out.step] [heal ops...]
-// Moved verbatim from OMFEM tools/omfem_stepheal.cpp at d92be53 (ABT #1588, step 8); renamed. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_stepheal.cpp at d92be53 (ABT #1588, step 8); renamed. No logic changed.
 //
 // WHY. The corpus audit (2026-08-24) found every produced STEP watertight yet only 7/30
 // conformally meshable. The mesher's complaints -- "Impossible to mesh periodic surface",
@@ -7,7 +7,7 @@
 // facets)" -- are SYMPTOMS reported against a gmsh entity tag, which says nothing about the
 // CAD feature that caused them. This tool measures the CAD features those symptoms come from,
 // and can apply the standard OCCT repairs so a proposed fix can be MEASURED (heal -> re-run
-// omfem_stepcheck --mesh) instead of argued.
+// alffem_stepcheck --mesh) instead of argued.
 //
 // --diag reports, per file and per named solid:
 //   * SEAM faces: a face whose surface closes on itself (full-revolution cylinder/torus/

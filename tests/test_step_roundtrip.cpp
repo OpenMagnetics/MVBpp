@@ -305,7 +305,7 @@ TEST_CASE("STEP round trip keeps every solid valid: CMC faceted", "[stepvalidity
 // MVB_FAN_TERMINALS_ON_PLANE=1, MVB_WELD_ALL=1). Both Primary parallels ended their top wrap with a
 // helix meeting the level run past its station at a 2.23 deg C0 kink; the assembler bridged it and
 // the weld left, on each, a 0.000856 mm^2 sliver face and an edge shared by THREE faces -- a solid
-// BRepCheck calls valid, OMFEM's stepcheck calls CAD DEFECTIVE, and gmsh cannot mesh. This asserts
+// BRepCheck calls valid, AlfFEM's stepcheck calls CAD DEFECTIVE, and gmsh cannot mesh. This asserts
 // the two properties directly, on EVERY solid of the product (copper, core, bobbin): each
 // non-degenerate edge used by exactly two faces, and BOPAlgo finds no self-intersection. Then the
 // STEP round trip, like every [stepvalidity] case.

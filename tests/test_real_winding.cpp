@@ -1589,7 +1589,7 @@ TEST_CASE("Real winding: rectangular-column RECTANGULAR wire builds", "[realwind
 // Each piece's cap is square to its OWN axis, so unless the coplanar-cap shear reaches this
 // junction the two cap planes cross at mid-thickness and leave a re-entrant wedge: the junction's
 // single 1.000 mm THICKNESS edge comes out as TWO 0.500 mm halves (twelve of them over the two
-// leads), the section never closes into a 4-curve W-T-W-T ring, and OMFEM's mapped-hex path
+// leads), the section never closes into a 4-curve W-T-W-T ring, and AlfFEM's mapped-hex path
 // correctly refuses the design (8 incomplete rings, 2 blocks of 12 faces instead of 6).
 // The wedge is ~0.0043 mm^3 against a solid of tens of thousands, so a volume or
 // builds-without-throwing check CANNOT see it and passes with the shear reverted -- which is why
@@ -2692,7 +2692,7 @@ TEST_CASE("Real winding: a faceted toroid has no exactly round corner and no lun
     // them is a radius-varying spiral. Without a round transition the chord's 12-gon met the
     // corner's circle on one plane and left 12 circular-segment faces per joint, each
     // r^2 (pi/6 - sin(pi/6)) / 2 = 0.0118 r^2 in area and r (1 - cos(pi/12)) = 3.4% r deep -- the
-    // micron lunes OMFEM's surface mesher fails on (current_transformer: 7,152 of them).
+    // micron lunes AlfFEM's surface mesher fails on (current_transformer: 7,152 of them).
     // 2026-11-15 (Alf, "Rewrite the check"): since 2026-11-14 ("why are round corners not using the 12
     // segments in their curvature") a corner is swept on the same 12-gon as the chords it joins, so the
     // circle-to-polygon joint the lunes came from no longer exists. The test used to require the exact
@@ -3682,16 +3682,16 @@ TEST_CASE("Assembler: the manifold gate throws on a non-manifold solid (ABT #140
 }
 
 // ---- ABT #1400: every port clears the copper it does not cut -----------------------------------
-// OMFEM's port rule (include/mvb/PortPlane.h), applied to the FEM product exactly as the mesher
+// AlfFEM's port rule (include/mvb/PortPlane.h), applied to the FEM product exactly as the mesher
 // meets it: for every "<conductor> terminal <k>" cap, h = the half-diagonal of the cap's bounding
 // box; the port face lies kPortPlaneInsetCaps h inside the cap (into the lead); every conductor
 // solid that does not cross that face must lie at least kPortPlaneGuardCaps h inside it. On the
 // two-switch forward (the corpus draw: --real --fem --segments 12, MVB_FAN_TERMINALS_ON_PLANE=1,
 // MVB_WELD_ALL=1) the Primary entrance Litz tip ended 0.6995 mm past the outermost Secondary
-// foil's copper, against the 0.7545 mm its 0.539 mm cap needs, and OMFEM refused the mesh. Bounding
+// foil's copper, against the 0.7545 mm its 0.539 mm cap needs, and AlfFEM refused the mesh. Bounding
 // boxes are AddOptimal (the true extent, not the pole hull): this measures the geometry.
 // Foil sheet ends and a foil lead's soldered end are joints, not ports: a cap touching another
-// conductor or solder body is skipped, as OMFEM now does, and so is a foil sheet's end cap (below).
+// conductor or solder body is skipped, as AlfFEM now does, and so is a foil sheet's end cap (below).
 TEST_CASE("Real winding: every port plane clears the copper it does not cut -- two-switch forward (ABT #1400)",
           "[realwinding][port]") {
     ScopedEnv1403 plane("MVB_FAN_TERMINALS_ON_PLANE", "1");
@@ -3733,7 +3733,7 @@ TEST_CASE("Real winding: every port plane clears the copper it does not cut -- t
         const std::string owner = ns.name.substr(0, at);
         const auto cb = boxOf(ns.shape);
         const double h = mvb::portCapHalfDiagonal(cb[0], cb[1], cb[2], cb[3], cb[4], cb[5]);
-        // A JOINT touches another body (OMFEM: exact contact within 1e-3 of the cap's own size).
+        // A JOINT touches another body (AlfFEM: exact contact within 1e-3 of the cap's own size).
         bool joint = false;
         for (const auto& b : joints) {
             if (b.name == owner) continue;
@@ -4306,7 +4306,7 @@ TEST_CASE("Real winding: a level ring refuses the lanes and rows it cannot be dr
 // the EP13 EMI filter were refused at 48 sides, built at 16..40. Capacitance meshes use 48 sides (Alf, 2026-12-15).
 TEST_CASE("Real winding: a 48-sided wire builds where a straight is too short for its two mitres",
           "[realwinding][connectivity][seg48]") {
-    // Built the way OMFEM's mesher builds it (Mesh3d.cpp): lead tips on one plane, welded pieces, no pins, the bobbin.
+    // Built the way AlfFEM's mesher builds it (Mesh3d.cpp): lead tips on one plane, welded pieces, no pins, the bobbin.
     ScopedEnv1403 plane("MVB_FAN_TERMINALS_ON_PLANE", "1");
     ScopedEnv1403 weld("MVB_WELD_ALL", "1");
     struct NoPins {

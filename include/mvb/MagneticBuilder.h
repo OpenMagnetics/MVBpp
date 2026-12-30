@@ -136,7 +136,7 @@ public:
     // ConductorBuilder::PathPolyline.
     // ABT #1248: a toroid's centrelines are returned in the EXPORTED frame (the frame
     // buildAllNamed's assembly and its STEP are in), so their terminal tips and directions are the
-    // caps OMFEM sees. Other cores are unaffected.
+    // caps AlfFEM sees. Other cores are unaffected.
     std::vector<ConductorBuilder::PathPolyline> buildRealWindingPaths(
         const OpenMagnetics::Magnetic& magnetic) const;
 
@@ -319,14 +319,14 @@ public:
     // Everything a real magnetic carries that is neither a core piece nor a conductor:
     // core spacers (WP1), bobbin dividers and pins (WP2/WP4), magnetic shunts (WP6), lead
     // sleeves (WP7), a toroid base (WP4). Those work packages add their builders HERE and
-    // nowhere else, so the whole assembly, the STEP export, the 2D sections and the OMFEM
+    // nowhere else, so the whole assembly, the STEP export, the 2D sections and the AlfFEM
     // meshers all pick them up from one place.
     //
     // Called once from each buildAllNamed overload, immediately after the bobbin block.
     // Names must follow D2 of the manufacturing-fidelity proposal ("Spacer_<i>",
     // "<bobbin> pin <name>", "<bobbin> divider <i>", "Shunt_<i>",
     // "<winding> parallel <p> <entrance|exit> sleeve", "<bobbin> base") because names are
-    // the only channel that survives the STEP round-trip into OMFEM's classify(); each
+    // the only channel that survives the STEP round-trip into AlfFEM's classify(); each
     // solid must also carry its Role. A solid that overlaps the former (a divider, a pin)
     // has to be added to the bobbin cutter list in buildAllNamed as well — the bobbin is
     // already cut by the time this runs.

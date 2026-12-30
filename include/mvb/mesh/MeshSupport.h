@@ -1,6 +1,6 @@
 #pragma once
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace omfem -> mvb::mesh,
-// MasMeshOptions -> MeshOptions, file-local helpers shared with OMFEM's 2D mesher made external. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace alffem -> mvb::mesh,
+// MasMeshOptions -> MeshOptions, file-local helpers shared with AlfFEM's 2D mesher made external. No logic changed.
 
 #include <map>
 #include <optional>
@@ -16,7 +16,7 @@ namespace mvb::mesh {
 
 // ---- ABT #1169 (WP0): strict solid-name classification -----------------------------------
 //
-// MVB++ names the geometry; OMFEM decides which FEM region each name becomes. Exposed so the
+// MVB++ names the geometry; AlfFEM decides which FEM region each name becomes. Exposed so the
 // mapping can be unit-tested directly — including the fact that an unrecognised name THROWS
 // instead of being simulated as ferrite.
 struct SolidNameContext {
@@ -25,7 +25,7 @@ struct SolidNameContext {
 };
 using NameContext = SolidNameContext;
 
-// gmsh threads from OMFEM_GMSH_THREADS (unset = gmsh default, 1).
+// gmsh threads from ALFFEM_GMSH_THREADS (unset = gmsh default, 1).
 void apply_gmsh_threads();
 // gmsh::write to "<out>.part.msh", then rename onto <out>.
 void write_mesh_atomically(const std::string& out);

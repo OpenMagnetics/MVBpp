@@ -34,8 +34,8 @@ SEGMENTS=${SEGMENTS:-0}
 # settings now: the earlier need for 40 GB was the weld's growing fuse accumulator, not the
 # faceted geometry, and gating the weld on real bridge growth removed it.
 GEN_VMEM=${GEN_VMEM:-16000000}
-STEPCHECK=${STEPCHECK:-/home/alf/OpenMagnetics/OMFEM/build/omfem_stepcheck}
-INTERSECT=${INTERSECT:-/home/alf/OpenMagnetics/OMFEM/build/omfem_step_intersect}
+STEPCHECK=${STEPCHECK:-/home/alf/OpenMagnetics/OMFEM/build/alffem_stepcheck}
+INTERSECT=${INTERSECT:-/home/alf/OpenMagnetics/OMFEM/build/alffem_step_intersect}
 OUT=${1:?usage: sweep_real_steps.sh <outdir> [jobs]}
 # ONE GENERATOR AT A TIME (Alf, 2026-08-23: "never run multiple mvbpp_step_generator --real;
 # if you launch another one, kill the previous ones"). This script used to default to THREE,
@@ -120,10 +120,10 @@ run_one() {
     local ovl=SKIPPED
     if [ "$status" = OK ] && [ -z "${SWEEP_NO_OVERLAP_GATE:-}" ] && [ -x "$INTERSECT" ]; then
         local olog="$dir/overlap.log"
-        # OMFEM_INTERSECT_JOBS: the intersect tool now runs its fork-isolated pair booleans
+        # ALFFEM_INTERSECT_JOBS: the intersect tool now runs its fork-isolated pair booleans
         # through a pool -- the serial gate was ~50 min on a 178-solid toroid, which is what
         # produced every OVL_TIMEOUT row in the 2026-08-28 sweep.
-        ( ulimit -v 50000000; OMFEM_INTERSECT_JOBS=${OMFEM_INTERSECT_JOBS:-4} \
+        ( ulimit -v 50000000; ALFFEM_INTERSECT_JOBS=${ALFFEM_INTERSECT_JOBS:-4} \
               timeout "${OVERLAP_GATE_TIMEOUT:-3600}" "$INTERSECT" "$step" ) \
             > "$olog" 2>&1 < /dev/null
         case $? in

@@ -1,5 +1,5 @@
 // step_probe <file.step> <nameSubstring> [nameSubstringB] — inspect named solids in a STEP:
-// Moved verbatim from OMFEM tools/omfem_step_probe.cpp at 14c2bde (ABT #1588, step 8); renamed. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_step_probe.cpp at 14c2bde (ABT #1588, step 8); renamed. No logic changed.
 // volume + bounding box; with a second filter, also the common shape's volume and bbox, so a
 // reported "overlap" can be located and judged (a tangency sliver is thin and sits ON a face;
 // a real interpenetration has depth).

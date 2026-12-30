@@ -111,7 +111,7 @@ void appendSpacerSolids(std::vector<NamedShape>& all, const MAS::MagneticCore& c
     auto spacers = SpacerBuilder::buildSpacers(*geometricalDescription);
     for (std::size_t i = 0; i < spacers.size(); ++i) {
         NamedShape ns{spacers[i].shape, "Spacer_" + std::to_string(i)};
-        // WP0 (ABT #1169) added Role to NamedShape and made OMFEM's classify() throw on an
+        // WP0 (ABT #1169) added Role to NamedShape and made AlfFEM's classify() throw on an
         // unrecognised name; `Spacer_` is its spacer branch.
         ns.role = Role::Spacer;   // mvb::Role, added by WP0
         ns.materialName = spacers[i].insulationMaterialName;

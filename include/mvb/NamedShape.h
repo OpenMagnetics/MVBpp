@@ -9,7 +9,7 @@ namespace mvb {
 
 // What a drawn solid IS, independent of how it happens to be named (ABT #1169, WP0/D2).
 //
-// Names remain the only channel that survives a STEP round-trip, so OMFEM still classifies
+// Names remain the only channel that survives a STEP round-trip, so AlfFEM still classifies
 // imported geometry by name. This enum is the SECOND, in-process channel: a consumer that
 // holds the NamedShape vector (the Python/WASM bindings, the mesher when it calls MVB++
 // directly, the geometry gates) reads the role instead of re-parsing a string. It is never
@@ -37,7 +37,7 @@ enum class Role {
 };
 
 // Stable, lower-case spelling of a Role — diagnostics and test failure messages only.
-// Not a serialisation format and not what OMFEM classifies on.
+// Not a serialisation format and not what AlfFEM classifies on.
 inline const char* role_name(Role r) {
     switch (r) {
         case Role::Core:        return "core";
@@ -77,7 +77,7 @@ struct NamedShape {
     std::vector<std::string> partNames;
     // ABT #1170 (WP1): the MAS material this solid is made of, when MAS names one — today the
     // `insulationMaterial` of a spacer. `role` (WP0) says WHAT the solid is; this says what it
-    // is MADE OF, so OMFEM can look the dielectric constant and the thermal conductivity up
+    // is MADE OF, so AlfFEM can look the dielectric constant and the thermal conductivity up
     // instead of assuming air for everything that is not core. Empty when MAS names nothing.
     std::string materialName;
     // ABT #1169: what this solid is. Set by every producer; carried through cuts, symmetry and

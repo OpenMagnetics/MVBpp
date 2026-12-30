@@ -1,7 +1,7 @@
 // mvbpp_selfint_probe: WHICH faces of one solid cross each other.
-// Moved verbatim from OMFEM tools/omfem_selfint_probe.cpp at 00740b3 (ABT #1588, step 8); renamed. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_selfint_probe.cpp at 00740b3 (ABT #1588, step 8); renamed. No logic changed.
 //
-// omfem_stepcheck counts self-intersections per solid (BOPAlgo_ArgumentAnalyzer) and names the
+// alffem_stepcheck counts self-intersections per solid (BOPAlgo_ArgumentAnalyzer) and names the
 // solid the way it labels it -- "<free shape name> [solid k]" -- but says nothing about where
 // the defect is. This tool takes exactly that label and prints the solid's faces (surface type,
 // area, extents) and the analyzer's faulty sub-shapes for every self-intersection it reports, so

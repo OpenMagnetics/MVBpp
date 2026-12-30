@@ -1,6 +1,6 @@
 #pragma once
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace omfem -> mvb::mesh,
-// MasMeshOptions -> MeshOptions, file-local helpers shared with OMFEM's 2D mesher made external. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace alffem -> mvb::mesh,
+// MasMeshOptions -> MeshOptions, file-local helpers shared with AlfFEM's 2D mesher made external. No logic changed.
 
 #include <string>
 
@@ -40,7 +40,7 @@ struct MeshOptions {
     // ---- 3D meshing (tetrahedral) -------------------------------------------
     // When set, mesh3d_from_mas builds the FULL 3D solids (real turns) and tets
     // them, producing volume physical groups core / winding / air plus the
-    // far-field boundary surface 'outer' that the 3D solvers (omfem_3d*) expect.
+    // far-field boundary surface 'outer' that the 3D solvers (alffem_3d*) expect.
     // WIRE DIMENSIONS -- the one setting deciding what size the conductors are drawn at,
     // everywhere, with no per-path exceptions (Alf, 2026-08-06):
     //   false (DEFAULT) = CONDUCTING: the bare copper cross-section -- diameter for round
@@ -48,7 +48,7 @@ struct MeshOptions {
     //   true            = OUTER: the insulated envelope (coating included), same shape rule.
     // Conducting is what winding-loss FEM needs (the eddy currents live in the copper);
     // outer is for electrostatics/clearance visualisation. Tools may set it from the
-    // OMFEM_WIRE_DIM env var ("conducting" | "outer"); any other value must throw.
+    // ALFFEM_WIRE_DIM env var ("conducting" | "outer"); any other value must throw.
     bool        paint_coating = false;
     // MVB++ symmetry reduction: "none"/"half"/"quarter"/"eighth" ("auto" -> none).
     // analyze_symmetry tests the REAL solids (turns included) and keeps only the

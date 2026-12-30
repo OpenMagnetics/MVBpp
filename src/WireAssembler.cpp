@@ -490,7 +490,7 @@ static TopoDS_Wire mitreCutWire(const TopoDS_Shape& s, const gp_Pnt& P, const gp
 // the prism's own vertex k than either of its neighbours (after the wire is restarted to pair
 // them), the same pairing mitredFacetPrism itself demands. A cut
 // half a facet out of phase (06_llc, flyback, 24_margin: 48-228 um) can only be met by twisting
-// the prism, which OMFEM's layered mesh punishes; such a corner keeps the knife construction.
+// the prism, which AlfFEM's layered mesh punishes; such a corner keeps the knife construction.
 // Returns the reason it does not qualify, empty when it does.
 static TopoDS_Wire wireStartingAt(const TopoDS_Wire& w, const gp_Pnt& first, const gp_Pnt& second);
 static std::string cutHandoffRefusal(const TopoDS_Wire& cut, int segments, double r,
@@ -796,7 +796,7 @@ TopoDS_Edge primEdge(const Primitive& pr, double wireRadius, double overA, doubl
     // centreline model is exact (the ride-over sits 1.115499990 mm from the dragback run, one
     // coated OD to the bit), and the bare-to-bare gap that leaves is 80 nm -- so the
     // approximation alone puts the swept wrap 1.50 um INSIDE the exact cylinder of the run
-    // (omfem_step_intersect: OVERLAP on 8 ride-over pairs; every helix-vs-straight pair in the
+    // (alffem_step_intersect: OVERLAP on 8 ride-over pairs; every helix-vs-straight pair in the
     // corpus is exposed to it, helix-vs-helix neighbours only hide it because they share the
     // error). MakePipeShell's own surface fit (mm frame, 1e-4 mm) is within 1 nm and is not
     // the deficit. 1e-8 m = 10 nm: the linear helix and cone fit to <= 1 nm with 8 and 6 poles
@@ -1572,7 +1572,7 @@ static TopoDS_Shape rawGrownSolid(const Primitive& pr, double r, double overA, d
         // world reference: 08_pq's lead fillet leans 0.8 deg off it, so the next arc's
         // break-points landed 0.98 um from the previous arc's, and a faceted neighbour's
         // polygon vertex 2.3-4.2 um from an arc's -- circumferential micro-edges on the shared
-        // section that OMFEM meshed into 22 slivers. At an ungrown tangent start the circle
+        // section that AlfFEM meshed into 22 slivers. At an ungrown tangent start the circle
         // now breaks at a vertex of the received section and its antipode; the arc hands on
         // its true end section below; the assembler passes it on to a faceted neighbour only
         // where that neighbour's own vertex would otherwise miss a break-point by less than the
@@ -4131,7 +4131,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             // arrives at the seam with its polygon rotated by the helix's torsion. The two
             // coplanar 12-gons then overlapped only partially, and the glue fuse left 24
             // micron-wide triangles in the seam plane (1.05-4.0 um wide on 20_iso, one ring
-            // per closed turn: 907 of 2,086 faces), which cost OMFEM its last skin-layer
+            // per closed turn: 907 of 2,086 faces), which cost AlfFEM its last skin-layer
             // slivers.
             // No silent fallback: a faceted seam that cannot continue the first half's section
             // would rebuild exactly those rings, so it throws naming the primitive. Only the

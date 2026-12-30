@@ -1,11 +1,12 @@
 // mvbpp_mmgadapt <in.msh> <out.msh> [axis Y|Z|X] [across_mm] [along_mm] [coarse_mm]
-// Moved verbatim from OMFEM tools/omfem_mmgadapt.cpp at b536a9a (ABT #1588, step 7); only the tool name changed.
+// Moved verbatim from AlfFEM tools/alffem_mmgadapt.cpp at b536a9a (ABT #1588, step 7); only the tool name changed.
 //
 // Standalone MMG3D anisotropic REMESH (the proper MMG workflow gmsh's integrated path
 // can't do): take a VALID isotropic tet mesh, attach an anisotropic tensor metric -- fine
 // ACROSS each wire, coarse ALONG it (azimuthal about the column axis), in the winding;
 // coarse isotropic elsewhere -- and call MMG3D_mmg3dlib to coarsen along the wires.
 // Reports element counts + runtime. Pure C++: gmsh reads/writes, libmmg adapts.
+#include <mvb/mesh/FormerSettings.h>
 #include <gmsh.h>
 extern "C" {
 #include <mmg/mmg3d/libmmg3d.h>
@@ -24,6 +25,7 @@ using clk = std::chrono::steady_clock;
 static double since(clk::time_point t){ return std::chrono::duration<double>(clk::now()-t).count(); }
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc < 3) { std::fprintf(stderr,"usage: %s in.msh out.msh [axis] [across_mm] [along_mm] [coarse_mm]\n",argv[0]); return 2; }
     const char  axis    = (argc>3)? argv[3][0] : 'Y';
     const double h_across = (argc>4? std::atof(argv[4]) : 0.20) * 1e-3;
@@ -124,9 +126,9 @@ int main(int argc, char** argv) {
         MMG3D_Set_tensorSol(sol, m11,m12,m13,m22,m23,m33, i+1);
     }
     // options: be quiet, allow size gradation jumps, preserve geometry tightly.
-    MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_verbose, std::getenv("OMFEM_MMG_VERBOSE")?5:-1);
-    MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgrad, std::getenv("OMFEM_MMG_HGRAD")?std::atof(std::getenv("OMFEM_MMG_HGRAD")):3.0);
-    MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hausd, std::getenv("OMFEM_MMG_HAUSD")?std::atof(std::getenv("OMFEM_MMG_HAUSD")):0.05e-3);
+    MMG3D_Set_iparameter(mmg, sol, MMG3D_IPARAM_verbose, std::getenv("ALFFEM_MMG_VERBOSE")?5:-1);
+    MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hgrad, std::getenv("ALFFEM_MMG_HGRAD")?std::atof(std::getenv("ALFFEM_MMG_HGRAD")):3.0);
+    MMG3D_Set_dparameter(mmg, sol, MMG3D_DPARAM_hausd, std::getenv("ALFFEM_MMG_HAUSD")?std::atof(std::getenv("ALFFEM_MMG_HAUSD")):0.05e-3);
 
     const int ier = MMG3D_mmg3dlib(mmg, sol);
     const double adapt_s = since(t0);

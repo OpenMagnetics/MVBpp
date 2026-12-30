@@ -19,7 +19,7 @@ namespace mvb {
 struct Spacer {
     TopoDS_Shape shape;
     // `insulationMaterial` off the MAS element — a material NAME, or the name of the inline
-    // insulation-material record. Carried through so OMFEM can give the region a dielectric
+    // insulation-material record. Carried through so AlfFEM can give the region a dielectric
     // constant and a thermal conductivity instead of guessing.
     std::string  insulationMaterialName;
 };

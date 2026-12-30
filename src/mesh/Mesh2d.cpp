@@ -1,9 +1,10 @@
+#include "mvb/mesh/FormerSettings.h"
 #include "mvb/Refusal.h"
 #include "mvb/mesh/Mesh2d.h"
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp at 59cc050 (ABT #1588, step 6): namespace omfem ->
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp at 59cc050 (ABT #1588, step 6): namespace alffem ->
 // mvb::mesh, MasMeshOptions -> MeshOptions, mesh_from_mas -> mesh2d_from_mas taking the parsed magnetic
-// (the caller applies its modelling choices, retype_residual_gaps, first; the OMFEM-binary freshness
-// check stays in OMFEM, as for step 2). No logic changed.
+// (the caller applies its modelling choices, retype_residual_gaps, first; the AlfFEM-binary freshness
+// check stays in AlfFEM, as for step 2). No logic changed.
 
 
 #include "mvb/mesh/MeshSupport.h"
@@ -79,7 +80,7 @@ namespace mvb::mesh {
 using nlohmann::json;
 
 // Elements per unit distance from a gap mouth in the graded fringing field (ABT #1305), overridable
-// with OMFEM_GAP_GRADE_N. MEASURED 2026-09-21 on two geometries (Five_Turns PQ 20/16, Seven_Turns
+// with ALFFEM_GAP_GRADE_N. MEASURED 2026-09-21 on two geometries (Five_Turns PQ 20/16, Seven_Turns
 // PQ 27/17, 5 um residual gaps, mkf-57's Ampere loops), N = 2/4/8/16:
 //   per-turn P_cu, max change N -> 2N:  five 0.05 / 0.21 / 0.25 %   seven 0.09 / 0.37 %
 //   gap-adjacent Ampere loops (expect 0 / 1 / 3 A):
@@ -139,6 +140,7 @@ static std::set<std::string> parallel_split_windings(const OpenMagnetics::Magnet
 
 
 std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
+    refuse_former_settings();
 
     // --- MVB++: enrich + build 3D solids + 2D section (axisymmetric +X half). ---
     auto step = [](const char* s){ std::fprintf(stderr, "[mesh] %s\n", s); };
@@ -172,7 +174,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     mvb::MagneticBuilder builder;
     // Geometry comes from MVB++. For the magnetics mesh at the conducting diameter we ask
     // MVB++ for the COPPER footprint directly (paintCoating=false) — it resolves the
-    // conducting cross-section for round, rectangular, foil AND litz wire. OMFEM therefore
+    // conducting cross-section for round, rectangular, foil AND litz wire. AlfFEM therefore
     // no longer carves a copper disk itself (which only worked for centred round wire and
     // gave up on foil/rect). The electrostatic mesh still needs the OUTER footprint so the
     // enamel annulus exists as a dielectric, so it keeps painting the coating.
@@ -187,8 +189,8 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     const int core_segs = 0;
     // Mesh the bobbin too (magnetically inert -> the field solver treats any non-core/non-turn
     // region as air) so the THERMAL FEA can conduct winding->bobbin->core. Opt out with
-    // OMFEM_NO_BOBBIN if a bobbin geometry ever breaks meshing.
-    const bool include_bobbin = !std::getenv("OMFEM_NO_BOBBIN");
+    // ALFFEM_NO_BOBBIN if a bobbin geometry ever breaks meshing.
+    const bool include_bobbin = !std::getenv("ALFFEM_NO_BOBBIN");
     std::vector<mvb::NamedShape> named =
         builder.buildAllNamed(enriched, include_bobbin, /*symmetryPlanes=*/0,
                               opt.polygon_segments, core_segs, paint_coating);
@@ -225,7 +227,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             for (auto& ns : coreS)
                 for (TopExp_Explorer ex(ns.shape, TopAbs_SOLID); ex.More(); ex.Next())
                     cls.push_back(new BRepClass3d_SolidClassifier(TopoDS::Solid(ex.Current())));
-            if (std::getenv("OMFEM_DEBUG_FACES")) {
+            if (std::getenv("ALFFEM_DEBUG_FACES")) {
                 std::fprintf(stderr, "[coverage] extracted %zu core solids from %zu shapes\n", cls.size(), coreS.size());
                 auto test = [&](double X,double Y,double Z){ gp_Pnt pt(X,Y,Z); int st=-1;
                     for(auto*c:cls){c->Perform(pt,1e-7); if(c->State()==TopAbs_IN){st=1;break;} if(c->State()==TopAbs_ON)st=0;}
@@ -250,7 +252,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             }
             for (auto* c : cls) delete c;
             const double f_cov = double(ncov)/N;
-            if (std::getenv("OMFEM_DEBUG_FACES")) {
+            if (std::getenv("ALFFEM_DEBUG_FACES")) {
                 const auto cb = mvb::aggregate_bbox(coreS);
                 std::fprintf(stderr, "[coverage] %zu core solids, core bbox x[%.1f,%.1f] y[%.1f,%.1f] z[%.1f,%.1f] mm\n",
                     coreS.size(), cb.xmin*1e3,cb.xmax*1e3,cb.ymin*1e3,cb.ymax*1e3,cb.zmin*1e3,cb.zmax*1e3);
@@ -263,7 +265,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         }
     }
 
-    // Plates of a round-post core in a planar section (OMFEM Problem::plates). The section extrudes every element by the
+    // Plates of a round-post core in a planar section (AlfFEM Problem::plates). The section extrudes every element by the
     // post depth, but a yoke plate between the post (r = a) and the window wall (r = b) is a radial path whose ferrite
     // covers a fraction K(r) of each circle, so its real reluctance per plate is int_a^b dr / (2 pi r K(r) h mu). The two
     // sides of the section carry it in parallel, each (b - a) / (h d mu): the plate cells' mu is scaled by
@@ -271,7 +273,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     // K(r) measured on this core's solid at mid-plate height (180 angles, 12 Gauss radii), not assumed. On an ungapped
     // PQ 27/17 the uncorrected plates left the planar section's L 7.9 % under MKF's and its residual gaps 10-13 % short of
     // MKF's MMF. Written to <mesh>.plates as "a b windowHalfHeight coreHalfHeight I" (m, and I = int_a^b dr / (pi r K)
-    // dimensionless), for OMFEM to scale with its section depth d; the corners above the post and
+    // dimensionless), for AlfFEM to scale with its section depth d; the corners above the post and
     // the legs keep their section. Not written for a toroid or a non-round post.
     std::remove((opt.out_msh + ".plates").c_str());   // never leave an earlier core's plates for this mesh
     if (opt.planar && !is_toroid_core) {
@@ -342,7 +344,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         }
     }
 
-    if (std::getenv("OMFEM_DEBUG_FACES")) {
+    if (std::getenv("ALFFEM_DEBUG_FACES")) {
         auto bb = [](const std::vector<mvb::NamedShape>& v){ auto b=mvb::aggregate_bbox(v);
             std::fprintf(stderr, "  bbox x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f] mm\n",
                 b.xmin*1e3,b.xmax*1e3,b.ymin*1e3,b.ymax*1e3,b.zmin*1e3,b.zmax*1e3); };
@@ -353,7 +355,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         if(!cores.empty()){ std::fprintf(stderr,"[bbox] core:"); bb(cores); }
         if(!turns.empty()){ std::fprintf(stderr,"[bbox] turn0:"); bb({turns[0]}); }
     }
-    if (const char* sd = std::getenv("OMFEM_DUMP_SECTIONS")) {
+    if (const char* sd = std::getenv("ALFFEM_DUMP_SECTIONS")) {
         for (const char* pl : {"XY", "XZ", "YZ"}) {
             try {
                 auto faces = mvb::SectionBuilder::cut2DFaces(named, mvb::parseSectionPlane(pl), 0.0);
@@ -370,7 +372,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             }
         }
     }
-    if (const char* p3d = std::getenv("OMFEM_DUMP_3D_STEP")) {
+    if (const char* p3d = std::getenv("ALFFEM_DUMP_3D_STEP")) {
         // Export the full 3D named solids (pre-symmetry, pre-section) for review. This is
         // the geometry buildAllNamed produces — a route to the 3D STEP when the standalone
         // mvbpp_step_generator (drawMagnetic path) crashes on the same core.
@@ -379,12 +381,12 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         std::cout.rdbuf(old);
         std::fprintf(stderr, "[mesh] dumped 3D STEP -> %s (%s)\n", p3d, ok ? "ok" : "FAILED");
     }
-    // Section/cut plane (default XY). OMFEM_SECTION_PLANE=YZ|XZ is a diagnostic to see how the 2D
+    // Section/cut plane (default XY). ALFFEM_SECTION_PLANE=YZ|XZ is a diagnostic to see how the 2D
     // temperature depends on which plane is sliced. Rather than section a different plane (which
     // collapses a coordinate and degenerates the 2D mesh), ROTATE the 3D geometry 90 deg so the
     // requested plane lands in XY, then run the normal (validated) XY pipeline -- boundary tagging,
     // half-symmetry and all. YZ (normal +X) -> rotate +90 about Y; XZ (normal +Y) -> +90 about X.
-    if (const char* sp = std::getenv("OMFEM_SECTION_PLANE")) {
+    if (const char* sp = std::getenv("ALFFEM_SECTION_PLANE")) {
         const std::string secpl = sp;
         if (secpl == "YZ" || secpl == "XZ") {
             gp_Trsf t;
@@ -403,12 +405,12 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         // "axis" downstream; both 2D solvers (magnetostatic + harmonic) pin A=0 there and
         // scale L/loss by the multiplicity, so the result is unchanged while the mesh is
         // halved. Falls back to the full section when not YZ-symmetric (e.g. an asymmetric
-        // winding layout). OMFEM_NO_SYM forces the full section (A/B validation).
+        // winding layout). ALFFEM_NO_SYM forces the full section (A/B validation).
         // A TOROID must never be half-cut: although the ring is YZ-symmetric, the flux runs
         // azimuthally around the FULL ring and the winding wraps the whole circumference —
         // cutting at x=0 and pinning A=0 there severs the closed flux path and discards half
         // the turns (CMC example 07 collapsed to -99.8%). Keep the full ring.
-        bool half = !std::getenv("OMFEM_NO_SYM") && !is_toroid_core;
+        bool half = !std::getenv("ALFFEM_NO_SYM") && !is_toroid_core;
         if (half) {
             half = false;
             for (auto pl : mvb::analyze_symmetry(named).valid_planes)
@@ -420,7 +422,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             named = mvb::cut_to_region(named, {{mvb::SymmetryPlane::YZ, mvb::SymmetryHalf::Positive}},
                                        mvb::aggregate_bbox(named));
         }
-        const double cutoff = std::getenv("OMFEM_CUT_OFFSET") ? std::atof(std::getenv("OMFEM_CUT_OFFSET")) : 0.0;
+        const double cutoff = std::getenv("ALFFEM_CUT_OFFSET") ? std::atof(std::getenv("ALFFEM_CUT_OFFSET")) : 0.0;
         step(half ? "cut2DFaces XY (+X half)" : "cut2DFaces XY (full planar section)");
         named = mvb::SectionBuilder::cut2DFaces(named, mvb::parseSectionPlane("XY"), cutoff);
     } else if (opt.axisymmetric) {
@@ -436,7 +438,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         // in half -> the gap was lost -> L collapsed (~14x low). Cutting only YZ is correct
         // for every axisymmetric core; the axial extent stays full so the gap sits inside.
         auto planes = mvb::analyze_symmetry(named).valid_planes;
-        if (std::getenv("OMFEM_DEBUG_FACES")) {
+        if (std::getenv("ALFFEM_DEBUG_FACES")) {
             std::string s; for (auto p : planes) s += (p==mvb::SymmetryPlane::XY?"XY ":p==mvb::SymmetryPlane::YZ?"YZ ":p==mvb::SymmetryPlane::XZ?"XZ ":"? ");
             std::fprintf(stderr, "[sym] axisym valid_planes = [ %s]\n", s.c_str());
         }
@@ -530,7 +532,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         for (TopExp_Explorer ex(ns.shape, TopAbs_FACE); ex.More(); ex.Next()) {
             GProp_GProps gp; BRepGProp::SurfaceProperties(TopoDS::Face(ex.Current()), gp);
             const gp_Pnt c = gp.CentreOfMass();
-            if (std::getenv("OMFEM_DEBUG_FACES") && role == "core")
+            if (std::getenv("ALFFEM_DEBUG_FACES") && role == "core")
                 std::fprintf(stderr, "[coreface] %s centroid=(%.3f,%.3f)mm area=%.4g mm^2\n",
                              region.c_str(), c.X()*1e3, c.Y()*1e3, gp.Mass()*1e6);
             name_centroids.push_back({c.X(), c.Y(), region});
@@ -545,7 +547,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
                      [](const NamedCentroid& nc){ return nc.region.rfind("core_", 0) == 0; }))
         throw std::runtime_error(
             "mesh_from_mas: the 2D section contains no core region — the core did not intersect "
-            "the cut plane. The geometry may be degenerate; OMFEM_CUT_OFFSET can move the section.");
+            "the cut plane. The geometry may be degenerate; ALFFEM_CUT_OFFSET can move the section.");
     // Diagnostic: radial/axial extent of each winding's turn centroids (leakage is
     // governed by where MVB++ places primary vs secondary in the window).
     {
@@ -582,10 +584,10 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     if (own_init) gmsh::initialize(); apply_gmsh_threads();
     gmsh::option::setNumber("General.Terminal", 0);
     gmsh::option::setNumber("Geometry.OCCImportLabels", 1);
-    gmsh::model::add("omfem_mas");
+    gmsh::model::add("alffem_mas");
     gmsh::vectorpair imported_dimtags;
     // MVB++ exportSTEP owns the metres->millimetres conversion (ABT #317), so the file on disk
-    // declares MILLIMETRES while everything in OMFEM -- mesh size targets, sigma, mu0, the
+    // declares MILLIMETRES while everything in AlfFEM -- mesh size targets, sigma, mu0, the
     // solvers -- is SI metres. Without this the round-trip silently returns geometry 1000x too
     // big (measured: a core bbox of x[-6.325,6.325] mm came back as x[-6325,6325]), which also
     // wrecks the bbox-based region matching. Ask OCC to convert to metres on import so the unit
@@ -695,7 +697,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
 
     // ABT #2513: no two conductors may claim the same piece of the section. The descending-area rule hands an overlap
     // to one of them, so MKF's four toroid bore turns placed 2.3 mm apart for a 3.72 mm wire (ABT #2512) were meshed
-    // with 'turn 48_inner' at 5.31 mm^2 instead of 10.56, and it surfaced only as a fill factor of 1.02 in OMFEM's
+    // with 'turn 48_inner' at 5.31 mm^2 instead of 10.56, and it surfaced only as a fill factor of 1.02 in AlfFEM's
     // litz homogenisation. A turn's own copper disk lies inside its own face by construction: the same conductor.
     // A judging pass (ABT #2695): run where the checks are asked for (the tests, a corpus pass), not when a mesh is made.
     for (const auto& [surf, claims] : surf_claims) {
@@ -861,13 +863,13 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     }
     // FERRITE SIZE (ABT #1292 study): without it the ferrite away from the gap and the conductors is meshed at the
     // air ceiling, and the iGSE loss (B^beta, beta ~ 2.9) is resolved only where some other feature's band happens
-    // to reach. OMFEM_2D_FERRITE_SIZE [m] gives the ferrite a size of its own.
-    if (const char* fs = std::getenv("OMFEM_2D_FERRITE_SIZE")) {
+    // to reach. ALFFEM_2D_FERRITE_SIZE [m] gives the ferrite a size of its own.
+    if (const char* fs = std::getenv("ALFFEM_2D_FERRITE_SIZE")) {
         const double h = std::atof(fs);
-        if (!(h > 0.0)) throw std::runtime_error("OMFEM_2D_FERRITE_SIZE must be a positive size in metres");
+        if (!(h > 0.0)) throw std::runtime_error("ALFFEM_2D_FERRITE_SIZE must be a positive size in metres");
         std::vector<double> ferrite;
         for (auto& [name, surfs] : groups) if (name.rfind("core", 0) == 0) for (int sf : surfs) ferrite.push_back(sf);
-        if (ferrite.empty()) throw std::runtime_error("OMFEM_2D_FERRITE_SIZE: the section has no core face");
+        if (ferrite.empty()) throw std::runtime_error("ALFFEM_2D_FERRITE_SIZE: the section has no core face");
         sizer.add_region_size(ferrite, h);
         cmin = std::min(cmin, h);
         std::fprintf(stderr, "[mesh] ferrite: %zu face(s) at %.3g mm\n", ferrite.size(), h * 1e3);
@@ -876,7 +878,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     // length, in a fringing band around the centre leg. The gap is explicit conforming geometry,
     // so this refines the FRINGING field (gross reluctance is already captured by the air slab);
     // gt only ever refines below core_target, never coarsens. Section is (r=x, axial=y).
-    const double gapdiv = std::getenv("OMFEM_GAP_DIV") ? std::atof(std::getenv("OMFEM_GAP_DIV")) : 6.0;
+    const double gapdiv = std::getenv("ALFFEM_GAP_DIV") ? std::atof(std::getenv("ALFFEM_GAP_DIV")) : 6.0;
     // ABT #1305: each gap is refined in ITS OWN column. The centre post keeps its box from the axis
     // (it carries the gap's return flux, unchanged); a lateral column gets its own footprint plus the
     // same 4-gap-length fringing margin. The section may hold only ONE of a mirrored pair of legs:
@@ -918,8 +920,8 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
                                      std::to_string(ax_lo * 1e3) + ", " + std::to_string(ax_hi * 1e3) + "] mm");
         std::fprintf(stderr, "[mesh] gap y=%.3fmm len=%.4gmm in %s column at x=%.3fmm: box x[%.3f, %.3f]mm, size %.3gum\n",
                      g.yc * 1e3, g.len * 1e3, c.central ? "the CENTRAL" : "a LATERAL", c.x * 1e3, x0 * 1e3, x1 * 1e3, gt * 1e6);
-        const double gradeN = std::getenv("OMFEM_GAP_GRADE_N") ? std::atof(std::getenv("OMFEM_GAP_GRADE_N")) : kGapGradeN;
-        if (!(gradeN > 0.0)) throw std::runtime_error("OMFEM_GAP_GRADE_N must be positive");
+        const double gradeN = std::getenv("ALFFEM_GAP_GRADE_N") ? std::atof(std::getenv("ALFFEM_GAP_GRADE_N")) : kGapGradeN;
+        if (!(gradeN > 0.0)) throw std::runtime_error("ALFFEM_GAP_GRADE_N must be positive");
         const double span_lo = c.central ? -post_half : cx - 0.5 * c.width;
         const double span_hi = c.central ?  post_half : cx + 0.5 * c.width;
         const double lo = std::min(span_lo, span_hi), hi = std::max(span_lo, span_hi);
@@ -949,7 +951,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         // (P_core with the volume-quantile iGSE cap; with the old count cap the two read 3.4 % apart.) The
         // multicolumn E42 section went from 4.08M unknowns (bad_alloc / >90 min) to a 13-min, 2.8 GB pass.
         // FACE mode is kept only to reproduce the #1305 reference.
-        const char* modeEnv = std::getenv("OMFEM_GAP_REFINE");
+        const char* modeEnv = std::getenv("ALFFEM_GAP_REFINE");
         const std::string mode = modeEnv ? modeEnv : "corner";
         if (mode == "face") {
             // FACE MODE (ABT #1305, the measured reference): a box over the whole column plus a size graded
@@ -965,7 +967,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             // to wherever copper and flux paths sit: a size that GROWS WITH DISTANCE from the gap's own
             // faces, h(d) ~ gt + d/N, defined everywhere. gmsh's Threshold ramps linearly from gt at the
             // faces to the air ceiling at DistMax, so DistMax = N * air_target gives slope 1/N. N is the
-            // number of elements per distance-to-mouth, OMFEM_GAP_GRADE_N; its default is the smallest
+            // number of elements per distance-to-mouth, ALFFEM_GAP_GRADE_N; its default is the smallest
             // value that passes the Ampere loops (see the commit that set it), not a chosen number.
             sizer.add_distance_refinement(faces, gt, gt, gradeN * opt.air_target, 400);
             std::fprintf(stderr, "[mesh]   FACE mode: graded from %zu gap-face curve(s): h = %.3gum + d/%.3g up to %.3gmm\n",
@@ -975,7 +977,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             // design with a fine mesh"). The field in a thin gap is uniform except within a few gap lengths
             // of its MOUTHS; the singularities are the mouth corners. So the fine size is a POINT halo
             // around each corner, graded at the same measured slope 1/N, and the gap faces carry only a
-            // along-gap cap of OMFEM_GAP_FACE_CAP x the gap length (the strip between them is then a few
+            // along-gap cap of ALFFEM_GAP_FACE_CAP x the gap length (the strip between them is then a few
             // layers of elongated elements, which represent its uniform field). No box over the column.
             // The mouth corners, from the GEOMETRY: a column's MAS width is not where its leg meets the section
             // (a PQ leg is not a rectangle -- PQ 20/16's outer leg starts at 9.176 mm, not the 9.000 mm of
@@ -1018,14 +1020,14 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
             sizer.add_point_refinement(corners, gt, gt, gradeN * opt.air_target);
             // Along-gap size in gap lengths. 2 is measured, not chosen: caps of 10 / 5 / 2 / 1 / 0.5 / 0.17 move
             // L by < 0.001 % and P_cu by < 0.002 % (Five_Turns); 2 is where the gap-adjacent loops settle.
-            const char* capEnv = std::getenv("OMFEM_GAP_FACE_CAP");
+            const char* capEnv = std::getenv("ALFFEM_GAP_FACE_CAP");
             const double cap = (capEnv ? std::atof(capEnv) : kGapFaceCapLengths) * g.len;
-            if (!(cap >= gt)) throw std::runtime_error("OMFEM_GAP_FACE_CAP must give a size >= the corner size");
+            if (!(cap >= gt)) throw std::runtime_error("ALFFEM_GAP_FACE_CAP must give a size >= the corner size");
             sizer.add_distance_refinement(faces, cap, cap, gradeN * opt.air_target, 400);
             std::fprintf(stderr, "[mesh]   CORNER mode: %zu mouth corner(s) h = %.3gum + d/%.3g; %zu gap face(s) capped at %.3gum\n",
                          corners.size(), gt * 1e6, gradeN, faces.size(), cap * 1e6);
         } else {
-            throw std::runtime_error("OMFEM_GAP_REFINE must be 'face' or 'corner', got '" + mode + "'");
+            throw std::runtime_error("ALFFEM_GAP_REFINE must be 'face' or 'corner', got '" + mode + "'");
         }
         cmin = std::min(cmin, gt);
     }
@@ -1037,7 +1039,7 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     write_mesh_atomically(opt.out_msh);
     gmsh::model::remove();
     if (own_init) gmsh::finalize();
-    if (!std::getenv("OMFEM_KEEP_STEP"))
+    if (!std::getenv("ALFFEM_KEEP_STEP"))
         std::remove(step_path.c_str());                // drop the temporary STEP (keep it for review)
     return opt.out_msh;
 }

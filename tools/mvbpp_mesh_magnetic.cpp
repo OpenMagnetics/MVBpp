@@ -4,8 +4,9 @@
 // the reference run recorded (<reference.msh>.recipe.json, its provenance and documentation keys
 // dropped) and compares with what that run wrote: the mesh parsed and exact (diffMeshes), the
 // .cadedges/.path/.leads.json sidecars byte for byte, and the effective recipe apart from its
-// provenance. Exits 1 on any difference. The process environment must not set OMFEM_*/MVB_*:
+// provenance. Exits 1 on any difference. The process environment must not set ALFFEM_*/MVB_*:
 // every knob comes from the recipe.
+#include <mvb/mesh/FormerSettings.h>
 #include "mvb/mesh/Mesher.h"
 
 #include <fstream>
@@ -49,6 +50,7 @@ nlohmann::json withoutProvenance(nlohmann::json r) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--write")) {
         std::cerr << "usage: mvbpp_mesh_magnetic <mas.json> <reference.msh> [--write <out.msh>]\n";
         return 2;

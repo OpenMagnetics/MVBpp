@@ -7,8 +7,8 @@
 # fixed gmsh. Override the prefixes to isolate a build.
 #
 # gmsh comes from our fork (github.com/AlfVII/gmsh, branch om-4.15.2: upstream 4.15.2 plus the
-# OMFEM patches -- Steiner re-homing, pyramid apices inside the tet region, the O(1) OCC _unbind,
-# the RAII generator lock). Its options and compile flags are those of the shared gmsh OMFEM's
+# AlfFEM patches -- Steiner re-homing, pyramid apices inside the tet region, the O(1) OCC _unbind,
+# the RAII generator lock). Its options and compile flags are those of the shared gmsh AlfFEM's
 # reference meshes were made with (gmsh-om415-build), checked object by object: every ENABLE_*
 # the same (METIS off, gmsh's default is on) and -fvisibility=hidden as gmsh gives its shared
 # target. A module switched on or off changes which algorithms exist, and so the mesh.
@@ -18,7 +18,7 @@ set(MVBPP_MMG_PREFIX "$ENV{HOME}/OpenMagnetics/mmg-5.8.0-install"
 # The prefix names the build flags as well as the version: an existing install is reused and
 # never rebuilt, so new flags need a new prefix. gmsh-om-4.15.2-install was built before the
 # flags below (METIS on, no -fvisibility=hidden) and meshes differently from the reference;
-# -vis- is the matched build (OMFEM 15_gan at 1 thread: byte-identical to the shared
+# -vis- is the matched build (AlfFEM 15_gan at 1 thread: byte-identical to the shared
 # reference gmsh, where the old install was not). -vis-sd- is -vis- plus the Distance field's
 # "SamplingDistance" option (fork commit 9d6c39f51c), which SizeField.cpp requires: with the
 # option left at 0 it meshes exactly as -vis- does. -vis-sd2- adds Geometry.OCCBooleanDisjointTools
@@ -78,7 +78,7 @@ ExternalProject_Add(
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
         -DENABLE_BUILD_LIB=ON
-        # gmsh compiles only its SHARED target with -fvisibility=hidden. OMFEM's reference meshes
+        # gmsh compiles only its SHARED target with -fvisibility=hidden. AlfFEM's reference meshes
         # were made with that shared library, and without the flag GCC inlines differently in
         # 460 of gmsh's 624 objects; with it, the static objects disassemble to the shared ones.
         "-DCMAKE_C_FLAGS=-fvisibility=hidden"
@@ -146,19 +146,19 @@ target_link_libraries(mvbpp_mesh
 add_executable(mvbpp_mesh_roundtrip tools/mvbpp_mesh_roundtrip.cpp)
 target_link_libraries(mvbpp_mesh_roundtrip PRIVATE mvbpp_mesh)
 
-# The skin-layer remesh (moved from OMFEM tools/omfem_skinlayer.cpp, ABT #1588 step 5).
+# The skin-layer remesh (moved from AlfFEM tools/alffem_skinlayer.cpp, ABT #1588 step 5).
 add_executable(mvbpp_skinlayer tools/mvbpp_skinlayer.cpp)
 target_include_directories(mvbpp_skinlayer PRIVATE ${MVBPP_GMSH_PREFIX}/include ${MVBPP_MMG_PREFIX}/include)
 target_link_libraries(mvbpp_skinlayer PRIVATE mvbpp_mesh)
 
-# Mesh tools moved from OMFEM (ABT #1588 step 7): MMG anisotropic remesh, sliver healing, plane slice.
+# Mesh tools moved from AlfFEM (ABT #1588 step 7): MMG anisotropic remesh, sliver healing, plane slice.
 foreach(_tool mvbpp_mmgadapt mvbpp_meshheal mvbpp_meshslice)
     add_executable(${_tool} tools/${_tool}.cpp)
     target_include_directories(${_tool} PRIVATE ${MVBPP_GMSH_PREFIX}/include ${MVBPP_MMG_PREFIX}/include)
     target_link_libraries(${_tool} PRIVATE mvbpp_mesh)
 endforeach()
 
-# CAD/STEP diagnostics moved from OMFEM (ABT #1588 step 8): meshability, healing, overlaps, probes.
+# CAD/STEP diagnostics moved from AlfFEM (ABT #1588 step 8): meshability, healing, overlaps, probes.
 foreach(_tool mvbpp_anisotest mvbpp_faceknots mvbpp_selfint_probe mvbpp_solidstats mvbpp_step_probe
               mvbpp_stepheal mvbpp_stepcheck mvbpp_step_intersect mvbpp_cadbench)
     add_executable(${_tool} tools/${_tool}.cpp)
@@ -170,7 +170,7 @@ endforeach()
 add_executable(mvbpp_mesh_export tools/mvbpp_mesh_export.cpp)
 target_link_libraries(mvbpp_mesh_export PRIVATE mvbpp_mesh)
 
-# The identity gate for meshMagnetic against an OMFEM reference run (tools/mvbpp_mesh_magnetic.cpp).
+# The identity gate for meshMagnetic against an AlfFEM reference run (tools/mvbpp_mesh_magnetic.cpp).
 add_executable(mvbpp_mesh_magnetic tools/mvbpp_mesh_magnetic.cpp)
 target_link_libraries(mvbpp_mesh_magnetic PRIVATE mvbpp_mesh)
 

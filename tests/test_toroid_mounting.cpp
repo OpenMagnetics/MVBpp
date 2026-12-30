@@ -1,7 +1,7 @@
 // ABT #1248 ([toroidmount]): toroid mounting VERTICAL (MKF Settings toroid_mounting default) /
 // HORIZONTAL. In the EXPORTED frame (buildAllNamed / the STEP / buildRealWindingPaths) every toroid
 // terminal exits toward -Y and ends in a planar cap on ONE XZ plane, which sits far enough below
-// every other solid for OMFEM's port snap (face inset 0.5 cap radii, refused within 0.9 cap radii
+// every other solid for AlfFEM's port snap (face inset 0.5 cap radii, refused within 0.9 cap radii
 // of other copper). VERTICAL stands the ring on its rim (hole axis Z) turned so the terminals sit
 // at the bottom; HORIZONTAL lays it flat (hole axis Y), with the entrance lead entering straight
 // through the middle of the hole. Only the leads and the rigid placement differ between the two:
@@ -130,7 +130,7 @@ Plane requireCapsOnOneXZPlaneBelowEverything(const Mounted& r, const std::string
     CHECK(planeHi - planeLo < 1e-9);
     double capR = 0.0;
     for (const auto& t : tips) capR = std::max(capR, t.second);
-    const double guard = (0.9 + 0.5) * capR;   // OMFEM: face inset 0.5 cap radii, 0.9 cap radii clear
+    const double guard = (0.9 + 0.5) * capR;   // AlfFEM: face inset 0.5 cap radii, 0.9 cap radii clear
 
     // Non-drop copper: a sampled point whose (x, z) is not a tip's (a drop runs straight in -Y).
     double lowestCopper = std::numeric_limits<double>::max();
@@ -145,7 +145,7 @@ Plane requireCapsOnOneXZPlaneBelowEverything(const Mounted& r, const std::string
     double xmin, ymin, zmin, xmax, ymax, zmax;
     r.coreBox.Get(xmin, ymin, zmin, xmax, ymax, zmax);
     INFO(what << ": plane " << planeLo * 1e3 << " mm; lowest non-drop copper " << lowestCopper * 1e3
-              << " mm; core bottom " << ymin * 1e3 << " mm; OMFEM guard 1.4 cap radii = "
+              << " mm; core bottom " << ymin * 1e3 << " mm; AlfFEM guard 1.4 cap radii = "
               << guard * 1e3 << " mm");
     CHECK(planeLo <= lowestCopper - guard);
     CHECK(planeLo <= ymin - guard);

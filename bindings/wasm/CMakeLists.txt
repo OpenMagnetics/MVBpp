@@ -265,7 +265,7 @@ file(GLOB_RECURSE _mvb_all_srcs "${REPO_ROOT}/src/*.cpp")
 # Deliberately native-only sources, each with its reason. A listed file that no longer exists
 # stops the configure too, so an exception cannot outlive what it excuses.
 #  - StepAudit.cpp (ABT #1588 step 3): the CAD overlap audit runs its OCCT booleans in a fork()
-#    pool (waitpid); wasm has no fork. Only OMFEM's audit tools call it, never the mesher.
+#    pool (waitpid); wasm has no fork. Only AlfFEM's audit tools call it, never the mesher.
 set(_mvb_native_only "${REPO_ROOT}/src/mesh/StepAudit.cpp")
 foreach(_s ${_mvb_native_only})
     if(NOT EXISTS "${_s}")

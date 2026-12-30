@@ -1,4 +1,4 @@
-// Moved verbatim from OMFEM src/meshing/StepAudit.cpp (ABT #1588, step 3): namespace omfem::cad -> mvb::cad. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/StepAudit.cpp (ABT #1588, step 3): namespace alffem::cad -> mvb::cad. No logic changed.
 #include <STEPCAFControl_Reader.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFApp_Application.hxx>
@@ -303,9 +303,9 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
     // without a verdict (measured 2026-08-27).
     // The caller asks for the scoped audit through the environment now that this is a library
     // function shared by both tools (the standalone tool still accepts --adjacent and sets it).
-    const bool adjacentOnly = std::getenv("OMFEM_AUDIT_ADJACENT") != nullptr;
+    const bool adjacentOnly = std::getenv("ALFFEM_AUDIT_ADJACENT") != nullptr;
     // Phase 1: collect the candidate pairs (cheap filters, serial). Phase 2 runs the
-    // fork-isolated booleans through a bounded pool -- OMFEM_INTERSECT_JOBS children at a
+    // fork-isolated booleans through a bounded pool -- ALFFEM_INTERSECT_JOBS children at a
     // time (default 4, the same cap the OCC thread budget uses on this shared box).
     std::vector<std::pair<size_t, size_t>> candidates;
     size_t boxPruned = 0;   // pairs PROVEN clear by the box-overlap volume bound
@@ -347,7 +347,7 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
     // old fixed 4 left most of the machine idle while the sweep waited. One third of the cores,
     // capped at 8, keeps a comfortable margin for the generator and the other agents' work.
     int poolJobs = std::max(4, std::min(8, static_cast<int>(std::thread::hardware_concurrency()) / 3));
-    if (const char* pj = std::getenv("OMFEM_INTERSECT_JOBS")) poolJobs = std::max(1, std::atoi(pj));
+    if (const char* pj = std::getenv("ALFFEM_INTERSECT_JOBS")) poolJobs = std::max(1, std::atoi(pj));
     struct InFlight { size_t a, b; PendingCommon pc; };
     std::vector<InFlight> inFlight;
     // A pair whose boolean proves nothing is decided by the independent proof: each solid's surface is mesh-sampled, stepped
@@ -382,7 +382,7 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
             // Name the pair BEFORE the boolean and flush: when OCCT segfaults there is no
             // unwinding and no destructor, so a buffered line is simply lost -- which is why
             // the first crash report had no output at all to say which pair did it.
-            if (std::getenv("OMFEM_INTERSECT_TRACE"))
+            if (std::getenv("ALFFEM_INTERSECT_TRACE"))
                 std::cerr << "[intersect.trace] '" << parts[na].name << "' x '" << parts[nb].name
                           << "'" << std::endl;
             InFlight f{na, nb, spawnCommon(parts[na].shape, parts[nb].shape)};

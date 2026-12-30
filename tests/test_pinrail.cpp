@@ -9,7 +9,7 @@
 // Pins are separate solids that START on the rail underside: they touch the rail, they do not
 // pass through it, so the pin cutters of the bobbin cut remove nothing from a rail and no volume
 // is shared in the FEM assembly. The rails are part of the bottom-flange solid of the bobbin
-// compound, under the bobbin's own name (Role::Bobbin), which OMFEM classifies as bobbin.
+// compound, under the bobbin's own name (Role::Bobbin), which AlfFEM classifies as bobbin.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 

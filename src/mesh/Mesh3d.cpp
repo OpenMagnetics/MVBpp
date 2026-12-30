@@ -1,6 +1,7 @@
+#include "mvb/mesh/FormerSettings.h"
 #include "mvb/mesh/Mesh3d.h"
-// Moved verbatim from OMFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace omfem -> mvb::mesh,
-// MasMeshOptions -> MeshOptions, file-local helpers shared with OMFEM's 2D mesher made external. No logic changed.
+// Moved verbatim from AlfFEM src/meshing/MasMesher.cpp (ABT #1588, step 2): namespace alffem -> mvb::mesh,
+// MasMeshOptions -> MeshOptions, file-local helpers shared with AlfFEM's 2D mesher made external. No logic changed.
 
 #include "mvb/mesh/MeshSupport.h"
 #include "mvb/mesh/SizeField.h"
@@ -96,7 +97,7 @@ using nlohmann::json;
 // CAD EDGES SIDECAR (<out>.cadedges, 2026-09-29). Every mesh edge that lies on a CAD CURVE bounding a
 // face between two different regions (or on the model boundary): the facet creases of the swept
 // conductors, the mitres where MVB++ primitives join, the core's and the box's edges, the port faces'
-// rims. omfem_skinlayer hands exactly these to MMG as ridges, with MMG's angle-based ridge detection
+// rims. alffem_skinlayer hands exactly these to MMG as ridges, with MMG's angle-based ridge detection
 // off: the base mesh's own triangulation of a curved face (20_iso: ~4 deg between 0.4 mm triangles on a
 // 5.6 mm turn) and a real junction mitre (1.4-10 deg) overlap in angle, so no angle can tell them
 // apart -- only the CAD can. Format: "cadedges 1", the number of edges, then "tagA tagB" per edge
@@ -448,7 +449,7 @@ ChordPoints chord_points_3d(const Paths& paths, double condT, const std::vector<
 // tets them. Volume groups: core / winding / air. Boundary surface: outer.
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------------------------
-// MAPPED COPPER (OMFEM_SKIN_MAPPED, ABT #1156, Alf 2026-09-11). The skin-effect mesh of a
+// MAPPED COPPER (ALFFEM_SKIN_MAPPED, ABT #1156, Alf 2026-09-11). The skin-effect mesh of a
 // rectangular conductor is a MAPPED hex grid graded toward all four faces (Flux: "mapped or
 // extruded structured elements"; COMSOL: boundary layers, first cell delta/2..delta, coarse
 // along the perimeter). MVB++ sweeps the wire as one solid per parallel whose lateral faces are
@@ -548,7 +549,7 @@ struct BumpFit { int n = 0; double coef = 0.0, first = 0.0, grow = 0.0, maxCell 
 BumpFit mapped_calibrate_bump(double length, double hs, double growth) {
     std::string cur; gmsh::model::getCurrent(cur);
     auto probe = [&](int n, double coef, double& first, double& grow, double& maxc) {
-        gmsh::model::add("__omfem_bump_cal");
+        gmsh::model::add("__alffem_bump_cal");
         const int p0 = gmsh::model::geo::addPoint(0, 0, 0), p1 = gmsh::model::geo::addPoint(length, 0, 0);
         const int c = gmsh::model::geo::addLine(p0, p1); gmsh::model::geo::synchronize();
         gmsh::model::mesh::setTransfiniteCurve(c, n, "Bump", coef);
@@ -704,51 +705,52 @@ int seat_turns_on_bobbin(std::vector<mvb::NamedShape>& named, double seat) {
 }
 
 std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
+    refuse_former_settings();
 
     auto step = [](const char* s){ std::fprintf(stderr, "[mesh3d] %s\n", s); };
     // REAL-WINDING geometry is the DEFAULT: ONE continuous copper body per (winding, parallel)
     // (MVB++ useRealWindingGeometry+femReady) with the actual helical pitch and lead-in/out, and NO
     // symmetry (the leads break every mirror plane). The magnetostatic solver's stranded J=j0*e_phi
     // coil model is geometry-agnostic, so it drives the continuous winding region directly; drive
-    // full amp-turns with OMFEM_SYMMULT=1.
+    // full amp-turns with ALFFEM_SYMMULT=1.
     //
-    // OMFEM_CLOSED_TURNS restores the old per-turn CLOSED-LOOP model -- independent idealised
+    // ALFFEM_CLOSED_TURNS restores the old per-turn CLOSED-LOOP model -- independent idealised
     // rings, no pitch, no leads -- which is TO BE DEPRECATED for FEM use: it is a geometry
     // approximation (rings carry no net axial transport, terminals must be faked from symmetry cut
     // planes, and the SERIES bordered machinery exists solely to compensate for it). It remains
     // available for now because it admits mirror symmetry (quarter/eighth meshes the continuous
     // winding cannot) and the thermal path can place per-turn losses on its turn_<w>_<i> regions.
     // Do not build new work on it. (The per-turn compound remains fully supported for DRAWING in
-    // MVB++ -- this deprecation is about FEM meshing only.) OMFEM_CONTINUOUS is accepted for
-    // backward compatibility and overrides OMFEM_CLOSED_TURNS.
-    const bool continuous = std::getenv("OMFEM_CONTINUOUS") != nullptr ||
-                            std::getenv("OMFEM_CLOSED_TURNS") == nullptr;
+    // MVB++ -- this deprecation is about FEM meshing only.) ALFFEM_CONTINUOUS is accepted for
+    // backward compatibility and overrides ALFFEM_CLOSED_TURNS.
+    const bool continuous = std::getenv("ALFFEM_CONTINUOUS") != nullptr ||
+                            std::getenv("ALFFEM_CLOSED_TURNS") == nullptr;
     if (!continuous)
         std::fprintf(stderr,
-            "[mesh3d] WARNING: OMFEM_CLOSED_TURNS selects the per-turn closed-loop winding model "
+            "[mesh3d] WARNING: ALFFEM_CLOSED_TURNS selects the per-turn closed-loop winding model "
             "(idealised rings, no pitch, no leads). This model is TO BE DEPRECATED for FEM use; "
             "the real/continuous winding is the default and the supported path.\n");
     else if (opt.symmetry != "none" && !opt.symmetry.empty())
         std::fprintf(stderr,
             "[mesh3d] note: symmetry '%s' ignored -- the real/continuous winding's helical "
-            "lead-in/out breaks every mirror plane (use OMFEM_CLOSED_TURNS for the deprecated "
+            "lead-in/out breaks every mirror plane (use ALFFEM_CLOSED_TURNS for the deprecated "
             "symmetric per-turn model)\n", opt.symmetry.c_str());
     // ACCESSORIES OUT (Alf, 2026-09-21): "make sure that all work for sleeves, bobbins, pins, etc is
-    // flagged out for OMFEM for now". OMFEM simulates core + copper; the manufacturing accessories
+    // flagged out for AlfFEM for now". AlfFEM simulates core + copper; the manufacturing accessories
     // MVB++ has started drawing (WP0-WP7: bobbin, pins, dividers, toroid bases, spacers, shunts,
     // sleeves) stay out until they are validated as FEM inputs. Two halves:
     //   (a) WP3 routes terminal leads to the bobbin's pins when MKF's coil_connect_leads_to_pins is
     //       on. MKF defaults it OFF, but a default is not a decision: set it here, so the lead
-    //       geometry OMFEM meshes cannot change because some other caller flipped a global.
+    //       geometry AlfFEM meshes cannot change because some other caller flipped a global.
     //   (b) the accessory solids themselves are dropped by ROLE after buildAllNamed, below.
-    // OMFEM_ACCESSORIES=1 restores both. Every dropped solid is named on stderr -- never silent.
-    const bool accessories = std::getenv("OMFEM_ACCESSORIES") != nullptr;
+    // ALFFEM_ACCESSORIES=1 restores both. Every dropped solid is named on stderr -- never silent.
+    const bool accessories = std::getenv("ALFFEM_ACCESSORIES") != nullptr;
     if (!accessories) {
         auto& mkfs = OpenMagnetics::Settings::GetInstance();
         mkfs.set_coil_connect_leads_to_pins(false);
         mkfs.set_coil_quick_bobbin_generate_pins(false);
         std::fprintf(stderr, "[mesh3d] accessories OUT: leads not routed to bobbin pins, no pins generated "
-                             "(OMFEM_ACCESSORIES=1 restores)\n");
+                             "(ALFFEM_ACCESSORIES=1 restores)\n");
     }
     step(continuous ? "enrich (real winding)" : "enrich");
     OpenMagnetics::Magnetic enriched =
@@ -776,7 +778,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         FanOnPlane& operator=(const FanOnPlane&) = delete;
     } fanOnPlane;
     // CENTRELINE SIDECAR (<out>.path, metres): the conductors' real centrelines, one polyline per
-    // primitive, for omfem_skinlayer's wire tangent (round wire has no perpendicular faces to
+    // primitive, for alffem_skinlayer's wire tangent (round wire has no perpendicular faces to
     // derive it from). Written for the continuous (real-winding) build only.
     // the same centrelines place the local chord-bound refinement (chord_points_3d), so they are kept
     using RealPaths = decltype(std::declval<mvb::MagneticBuilder&>().buildRealWindingPaths(enriched));
@@ -806,36 +808,36 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // a corpus pass with MVB_CHECKS=all) this build does too.
     builder.setChecks(mvb::defaultChecks() == mvb::Checks::All ? mvb::Checks::All : mvb::Checks::EnamelGateOnly);
     // Turn-part fusing (MVB++ global): OFF by default here to preserve the existing solids-path
-    // behaviour (thermal FEA meshes the unfused compound fine). OMFEM_FUSE_TURNS=1 fuses each turn
+    // behaviour (thermal FEA meshes the unfused compound fine). ALFFEM_FUSE_TURNS=1 fuses each turn
     // into ONE solid -- needed for the winding-loss eddy mesh (overlapping compound sub-solids crash
     // tet meshing), at the cost of a boolean per turn. NB: fusing alone is not yet sufficient for a
     // clean eddy mesh -- the turn sub-solids overlap by design, so the fuse leaves artifact faces;
     // the real fix is a single swept-solid turn with proper corners (see 3D_SERIES_WINDING doc).
-    mvb::TurnBuilder::setFuseTurnParts(std::getenv("OMFEM_FUSE_TURNS") != nullptr);
+    mvb::TurnBuilder::setFuseTurnParts(std::getenv("ALFFEM_FUSE_TURNS") != nullptr);
     // Real winding has no usable symmetry plane -> force full geometry.
     const int symPlanes = continuous ? 0 : mvb::parse_symmetry_spec(opt.symmetry);
     // Include the bobbin (default) so the 3D thermal FEA has a winding->bobbin->core conduction
     // bridge -- without it the winding is thermally isolated (sheds all loss by convection alone,
-    // over-hot, and the core stays at ambient). Opt out with OMFEM_NO_BOBBIN.
-    const bool include_bobbin = !std::getenv("OMFEM_NO_BOBBIN");
-    // OMFEM_COATING: emit each turn as bare-copper core + outer insulated shell ("<turn> coating"),
+    // over-hot, and the core stays at ambient). Opt out with ALFFEM_NO_BOBBIN.
+    const bool include_bobbin = !std::getenv("ALFFEM_NO_BOBBIN");
+    // ALFFEM_COATING: emit each turn as bare-copper core + outer insulated shell ("<turn> coating"),
     // so the thermal FEA resolves the low-k wire enamel between turns (the mesh fragment splits the
     // overlap into copper + coating annulus). Forces copper turns (paint_coating ignored for turns).
-    const bool emit_coating = std::getenv("OMFEM_COATING") != nullptr;
-    // OMFEM_INSULATION: also build inter-layer/inter-section insulation solids ("insulation_layer_*")
+    const bool emit_coating = std::getenv("ALFFEM_COATING") != nullptr;
+    // ALFFEM_INSULATION: also build inter-layer/inter-section insulation solids ("insulation_layer_*")
     // when they carry real thickness, tagged as a low-k conduction barrier between windings.
-    const bool incl_insul = std::getenv("OMFEM_INSULATION") != nullptr;
+    const bool incl_insul = std::getenv("ALFFEM_INSULATION") != nullptr;
     // Core coating (epoxy/parylene) as a conformal shell solid around the core. The thickness MUST
     // come from the MAS core's EXPLICIT coating: MKF shrinks the winding window by exactly that
     // thickness (Core.cpp, TOROIDAL/CLOSED_SHAPE) only for an explicit catalogue coating, so the
     // turns are placed on the COATED surface and the shell fills the reserved gap -- no collision.
     // Forcing a thickness on an uncoated core (where MKF reserved no space) makes the shell collide
-    // with the turns, so OMFEM_CORE_COATING is a manual override for testing geometry only.
+    // with the turns, so ALFFEM_CORE_COATING is a manual override for testing geometry only.
     double core_coat_t = 0.0;
     if (enriched.get_core().get_functional_description().get_coating()) {
         try { core_coat_t = enriched.get_core().get_coating_thickness(); } catch (...) { core_coat_t = 0.0; }
     }
-    if (const char* e = std::getenv("OMFEM_CORE_COATING")) core_coat_t = std::atof(e);  // testing override
+    if (const char* e = std::getenv("ALFFEM_CORE_COATING")) core_coat_t = std::atof(e);  // testing override
     // Enriched json for adaptive gap sizing (concentric core axis is Y). Cheap (no re-enrich).
     json enr3; OpenMagnetics::to_json(enr3, enriched);
     const std::vector<CoreGap> core_gaps3 = extract_core_gaps(enr3);
@@ -937,7 +939,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             } else {
                 throw std::runtime_error("mesh3d auto-sizing: winding '" + wname + "' wire has "
                                          "neither conductingDiameter nor conductingWidth/Height "
-                                         "nor outerDiameter -- set OMFEM_COND_TARGET explicitly");
+                                         "nor outerDiameter -- set ALFFEM_COND_TARGET explicitly");
             }
             const double rs = emit_coating ? ro : rc;
             if (!(rs > 0.0))
@@ -960,7 +962,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         const auto& tdW = coilW.get_turns_description();
         if (!tdW || tdW->empty())
             throw std::runtime_error("mesh3d auto-sizing: enriched MAS has no turnsDescription -- "
-                                     "set OMFEM_COND_TARGET explicitly");
+                                     "set ALFFEM_COND_TARGET explicitly");
         struct TP { double x, y, rs; std::string name, layer; bool rect = false; double target = 0.0; };
         std::vector<TP> tps;
         // EACH WINDING'S OWN TARGET. A round or rectangular wire is meshed at 1.2 x its surface radius (half the thin
@@ -1141,7 +1143,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             throw std::runtime_error(
                 "mesh3d auto-sizing: the emitted contact clearance (" +
                 std::to_string(ls.coat_corridor * 1e6) + " um) demands elements under 20 um -- "
-                "an infeasible mesh. Fix the layout, or set OMFEM_COND_TARGET explicitly.");
+                "an infeasible mesh. Fix the layout, or set ALFFEM_COND_TARGET explicitly.");
         std::fprintf(stderr, "[mesh3d] auto conductor target: %.4g mm  (min surface radius %.4g "
                      "mm, min measured pair clearance %.4g mm, %zu local corridor(s), touching "
                      "pairs %d (%d across layers with nothing between them), contact floor %s)\n", t * 1e3, ls.rsmin * 1e3,
@@ -1154,7 +1156,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // of radius ~r is much smaller than the element size, the corridor triangulates into degenerate
     // tets and the AMS solve stops converging -- or worse, returns a spurious answer
     // (10_emi_filter: 318 slivers, 99 W instead of 0.2 W). This runs on the enriched layout alone,
-    // so it costs milliseconds and precedes the hours of CAD + meshing. OMFEM_PREDICT_ONLY=1
+    // so it costs milliseconds and precedes the hours of CAD + meshing. ALFFEM_PREDICT_ONLY=1
     // prints it and stops.
     //
     // WHAT THE REFUSAL TESTS NOW (2026-09-20). It used to test the requested target against the
@@ -1164,16 +1166,16 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // gets its own size. What still cannot be meshed is a corridor whose OWN bound is below the
     // feasibility floor -- no local field can rescue a channel that demands sub-20-um elements --
     // so THAT is what is refused here, per corridor, naming the corridor. The global-vs-target
-    // comparison survives only under OMFEM_CHORD_GLOBAL=1, where the operator has explicitly
+    // comparison survives only under ALFFEM_CHORD_GLOBAL=1, where the operator has explicitly
     // asked for the old single-size behaviour and there is no local field to save it.
-    if (opt.conductor_target > 0.0 && !std::getenv("OMFEM_NO_SLIVER_PREDICT")) {
+    if (opt.conductor_target > 0.0 && !std::getenv("ALFFEM_NO_SLIVER_PREDICT")) {
         // The measurement itself may legitimately fail (a layout it cannot measure) -- that is
         // caught and reported. The REFUSALS must not be: they are thrown AFTER the try block,
         // because a throw inside it was swallowed by this very catch and printed as "not
         // predictable", which read like a harmless diagnostic while the mesher carried on into
         // the degenerate mesh. Verified 2026-09-19: the guard fired, was caught here, and meshing
         // continued as if nothing had happened.
-        const bool global_mode = std::getenv("OMFEM_CHORD_GLOBAL") != nullptr;
+        const bool global_mode = std::getenv("ALFFEM_CHORD_GLOBAL") != nullptr;
         bool infeasible = false, above_bound = false;
         double worst = 0.0, worst_x = 0.0, worst_y = 0.0, worst_g = 0.0;
         std::string worst_pair;
@@ -1200,7 +1202,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 bound = ls.corridors.empty() ? 1.2 * ls.rsmin : ls.corridors.front().size;
                 ratio = opt.conductor_target / bound;
                 above_bound = (ratio > 1.0);
-                std::fprintf(stderr, "[mesh3d] OMFEM_CHORD_GLOBAL: one size for every conductor -- "
+                std::fprintf(stderr, "[mesh3d] ALFFEM_CHORD_GLOBAL: one size for every conductor -- "
                              "target %.4g mm vs global bound %.4g mm -> ratio %.2f%s\n",
                              opt.conductor_target * 1e3, bound * 1e3, ratio,
                              above_bound ? "  *** ABOVE THE BOUND ***" : "");
@@ -1213,24 +1215,24 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         // that is what gmsh's HXT kernel turns into a heap corruption and what leaves slivers
         // behind when it does not crash. The mesher does NOT substitute a size of its own -- it
         // names the corridor and stops, so the choice is visible in the corpus row.
-        if (infeasible && !std::getenv("OMFEM_ALLOW_ABOVE_CHORD_BOUND"))
+        if (infeasible && !std::getenv("ALFFEM_ALLOW_ABOVE_CHORD_BOUND"))
             throw std::runtime_error(
                 "mesh3d: the corridor at layout (" + std::to_string(worst_x * 1e3) + ", " +
                 std::to_string(worst_y * 1e3) + ") mm between " + worst_pair + " has a clearance of " +
                 std::to_string(worst_g * 1e6) + " um and demands " + std::to_string(worst * 1e3) +
                 " mm elements -- under the 20 um feasibility floor, so no local refinement can "
-                "mesh it. Fix the layout, or set OMFEM_ALLOW_ABOVE_CHORD_BOUND=1 to mesh it "
+                "mesh it. Fix the layout, or set ALFFEM_ALLOW_ABOVE_CHORD_BOUND=1 to mesh it "
                 "anyway. (No CHORD_BOUND_MM is emitted: this is not a target the caller can "
                 "lower into -- re-meshing at 0.95x a sub-20-um bound is not a mesh.)");
-        if (above_bound && !std::getenv("OMFEM_ALLOW_ABOVE_CHORD_BOUND"))
+        if (above_bound && !std::getenv("ALFFEM_ALLOW_ABOVE_CHORD_BOUND"))
             throw std::runtime_error(
                 "mesh3d: conductor target " + std::to_string(opt.conductor_target * 1e3) +
                 " mm is ABOVE the layout's global chord bound " + std::to_string(bound * 1e3) +
-                " mm (ratio " + std::to_string(ratio) + ") and OMFEM_CHORD_GLOBAL disabled the "
+                " mm (ratio " + std::to_string(ratio) + ") and ALFFEM_CHORD_GLOBAL disabled the "
                 "local refinement that would otherwise handle it. Choose a target below the "
-                "bound, drop OMFEM_CHORD_GLOBAL, or set OMFEM_ALLOW_ABOVE_CHORD_BOUND=1. "
+                "bound, drop ALFFEM_CHORD_GLOBAL, or set ALFFEM_ALLOW_ABOVE_CHORD_BOUND=1. "
                 "CHORD_BOUND_MM=" + std::to_string(bound * 1e3));
-        if (std::getenv("OMFEM_PREDICT_ONLY")) { std::fprintf(stderr, "[mesh3d] OMFEM_PREDICT_ONLY: stopping after the prediction\n"); return opt.out_msh; }
+        if (std::getenv("ALFFEM_PREDICT_ONLY")) { std::fprintf(stderr, "[mesh3d] ALFFEM_PREDICT_ONLY: stopping after the prediction\n"); return opt.out_msh; }
     }
     // What MVB++'s enamel gate proved about THIS build (NotRun unless the build completed). Only
     // Certified is a proof that no two conductors share volume; the same-region weld below relies
@@ -1335,10 +1337,10 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                      e.what(), lp.c_str());
       }
     }
-    // OMFEM_MESH_DEBUG: what MVB++ actually handed us, BEFORE any STEP round-trip / import /
+    // ALFFEM_MESH_DEBUG: what MVB++ actually handed us, BEFORE any STEP round-trip / import /
     // region matching. Without this the geometry stage is a black box -- a winding that arrives
     // as a lead stub instead of a coil looks identical to a solver bug downstream.
-    if (std::getenv("OMFEM_MESH_DEBUG")) {
+    if (std::getenv("ALFFEM_MESH_DEBUG")) {
         for (const auto& ns : named) {
             GProp_GProps gp; BRepGProp::VolumeProperties(ns.shape, gp);
             Bnd_Box bb; BRepBndLib::Add(ns.shape, bb);
@@ -1351,12 +1353,12 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                          x0*1e3,x1*1e3, y0*1e3,y1*1e3, z0*1e3,z1*1e3);
         }
     }
-    // OMFEM_VERIFY_CAD=1: per-solid WATERTIGHTNESS battery on everything MVB++ handed over,
+    // ALFFEM_VERIFY_CAD=1: per-solid WATERTIGHTNESS battery on everything MVB++ handed over,
     // BEFORE any meshing -- BRepCheck validity, every shell topologically CLOSED, positive
     // volume. One "[verify-cad]" line per named shape plus a final verdict line the sweep
     // runner can gate on. Reports rather than throws: the runner decides, and a failed check
     // must not mask the mesh-stage diagnosis that would otherwise follow.
-    if (std::getenv("OMFEM_VERIFY_CAD")) {
+    if (std::getenv("ALFFEM_VERIFY_CAD")) {
         int bad = 0;
         for (const auto& ns : named) {
             if (ns.name.find(" terminal ") != std::string::npos) continue;   // port cap faces
@@ -1380,11 +1382,11 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                      bad == 0 ? "ALL WATERTIGHT" : "FAILURES", bad);
     }
 
-    // OMFEM_STEP_ONLY: dump the real-winding 3D solids to STEP for VISUAL review and stop (no mesh).
+    // ALFFEM_STEP_ONLY: dump the real-winding 3D solids to STEP for VISUAL review and stop (no mesh).
     // This is the exact geometry buildAllNamed produced (core + bobbin + one continuous conductor per
     // winding-parallel), and it sidesteps the swept-winding tet mesher entirely. Terminal cap faces
     // are dropped (degenerate sheets that clutter a CAD viewer); the winding solids carry them anyway.
-    if (std::getenv("OMFEM_STEP_ONLY")) {
+    if (std::getenv("ALFFEM_STEP_ONLY")) {
         std::vector<mvb::NamedShape> solids;
         solids.reserve(named.size());
         for (const auto& ns : named)
@@ -1409,8 +1411,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // "turn_<winding>_<index>" (not a single lumped "winding") so the thermal FEA can place the
     // real per-turn loss and resolve the hot-spot turn. We match imported volumes by bbox, not by
     // volume alone: identical wire turns share a volume, but each sits at a distinct axial/radial
-    // position so their bboxes differ. (OMFEM_LUMP_WINDING falls back to one "winding" region.)
-    const bool lump_winding = std::getenv("OMFEM_LUMP_WINDING") != nullptr;
+    // position so their bboxes differ. (ALFFEM_LUMP_WINDING falls back to one "winding" region.)
+    const bool lump_winding = std::getenv("ALFFEM_LUMP_WINDING") != nullptr;
     const NameContext nctx3d = name_context(enriched);   // ABT #1169
     struct NV { double cx,cy,cz, ex,ey,ez; std::string region; int group; };
     std::vector<NV> nvs;
@@ -1797,9 +1799,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
 
     bool own_init = !gmsh::isInitialized();
     if (own_init) gmsh::initialize(); apply_gmsh_threads();
-    // OMFEM_GMSH_VERBOSE: let gmsh name the entity it choked on. Without it a mesh failure is a
+    // ALFFEM_GMSH_VERBOSE: let gmsh name the entity it choked on. Without it a mesh failure is a
     // bare "the 1D mesh seems not to be forming a closed loop" with no surface/curve tag.
-    const bool gmsh_verbose = std::getenv("OMFEM_GMSH_VERBOSE") != nullptr;
+    const bool gmsh_verbose = std::getenv("ALFFEM_GMSH_VERBOSE") != nullptr;
     gmsh::option::setNumber("General.Terminal", gmsh_verbose ? 1 : 0);
     if (gmsh_verbose) gmsh::option::setNumber("General.Verbosity", 99);
     // NO SILENT ALGORITHM SWITCH. When the 2D surface mesher fails on a surface, gmsh by default
@@ -1807,9 +1809,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // (reproduced on PQ5050: BDS_Mesh::add_edge <- collapse_edge_parametric, killing the process
     // with no error at all; ETD34/ETD49/ETD3920 died the same way). A crash is strictly worse than
     // a failure: it cannot be caught, classified or retried. With the switch off the surface fails
-    // CLEANLY and the retry ladder gets to do its job. OMFEM_ALGO_SWITCH=1 restores the old
+    // CLEANLY and the retry ladder gets to do its job. ALFFEM_ALGO_SWITCH=1 restores the old
     // behaviour for comparison.
-    if (!std::getenv("OMFEM_ALGO_SWITCH"))
+    if (!std::getenv("ALFFEM_ALGO_SWITCH"))
         gmsh::option::setNumber("Mesh.AlgorithmSwitchOnFailure", 0);
     // FACET-OVERLAP ANGLE TOLERANCE. gmsh flags two facets as "overlapping" when they are within
     // this dihedral angle (default 0.1 deg) AND project onto each other -- a heuristic aimed at
@@ -1819,13 +1821,13 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // provably non-intersecting (measured: the flagged pair on ETD34 met at 0.0077 deg, and the
     // CAD clearance there is 27.5 um against a 3 um chord error). Tighten it for the whole
     // pipeline so the DELAUNAY stage judges real intersections rather than parallel proximity.
-    // OMFEM_FACET_ANGLE_TOL overrides (degrees).
+    // ALFFEM_FACET_ANGLE_TOL overrides (degrees).
     double facet_tol = 1e-4;
-    if (const char* ft = std::getenv("OMFEM_FACET_ANGLE_TOL")) {
+    if (const char* ft = std::getenv("ALFFEM_FACET_ANGLE_TOL")) {
         char* ftEnd = nullptr;
         facet_tol = std::strtod(ft, &ftEnd);
         if (ftEnd == ft || !(facet_tol > 0.0))
-            throw std::runtime_error("mesh3d_from_mas: OMFEM_FACET_ANGLE_TOL must be a positive "
+            throw std::runtime_error("mesh3d_from_mas: ALFFEM_FACET_ANGLE_TOL must be a positive "
                                      "number in degrees (got '" + std::string(ft) + "')");
     }
     gmsh::option::setNumber("Mesh.AngleToleranceFacetOverlap", facet_tol);
@@ -1837,19 +1839,19 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             if (gmsh::isInitialized()) gmsh::option::setNumber("Mesh.AngleToleranceFacetOverlap", 0.1);
         }
     } facet_tol_restore;
-    // Optional geometry healing (env OMFEM_HEAL=1) for faceted turns. NOTE: OCCSewFaces
+    // Optional geometry healing (env ALFFEM_HEAL=1) for faceted turns. NOTE: OCCSewFaces
     // /OCCMakeSolids are too aggressive here -- they merge/destroy the separate turn solids
     // (-> "no volumes classified"), so healing is OFF by default. Kept env-gated for
     // experiments; the real fix for faceting is sizing, not healing.
-    if (std::getenv("OMFEM_HEAL")) {
+    if (std::getenv("ALFFEM_HEAL")) {
         gmsh::option::setNumber("Geometry.OCCFixSmallEdges", 1);
         gmsh::option::setNumber("Geometry.OCCFixSmallFaces", 1);
         gmsh::option::setNumber("Geometry.Tolerance", 1e-6);
     }
-    gmsh::model::add("omfem_mas3d");
+    gmsh::model::add("alffem_mas3d");
     gmsh::vectorpair imported;
     // MVB++ exportSTEP owns the metres->millimetres conversion (ABT #317), so the file on disk
-    // declares MILLIMETRES while everything in OMFEM -- mesh size targets, sigma, mu0, the
+    // declares MILLIMETRES while everything in AlfFEM -- mesh size targets, sigma, mu0, the
     // solvers -- is SI metres. Without this the round-trip silently returns geometry 1000x too
     // big (measured: a core bbox of x[-6.325,6.325] mm came back as x[-6325,6325]), which also
     // wrecks the bbox-based region matching. Ask OCC to convert to metres on import so the unit
@@ -1904,7 +1906,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                          "', which is the name of no shape written to it; its region is unknown");
             }
             if (region) imps.push_back({dt.second, *region, m, group, label});
-            if (std::getenv("OMFEM_MESH_DEBUG"))
+            if (std::getenv("ALFFEM_MESH_DEBUG"))
                 std::fprintf(stderr, "[mesh3d.dbg] imported vol tag=%d '%s' mass=%.4gmm3 -> region '%s' group %d "
                              "(match L1=%.4gmm) bbox x[%.3f,%.3f] y[%.3f,%.3f] z[%.3f,%.3f] mm\n",
                              dt.second, label.c_str(), m*1e9, region?region->c_str():"<none>", group, best*1e3,
@@ -2078,7 +2080,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
 
     // MAPPED COPPER: cut every rectangular-wire conductor at its junction rings into 6-face blocks
     // (see the helpers above). Wire dimensions come from MKF's resolved wire, never from the geometry.
-    const bool skinMapped = std::getenv("OMFEM_SKIN_MAPPED") != nullptr;
+    const bool skinMapped = std::getenv("ALFFEM_SKIN_MAPPED") != nullptr;
     std::map<std::string, std::pair<double,double>> mappedDims;   // region -> (W, T) in metres
     if (skinMapped) {
         OpenMagnetics::Coil coilM = enriched.get_coil();
@@ -2087,7 +2089,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             auto wire = coilM.resolve_wire(i);
             const auto cw = wire.get_conducting_width(), ch = wire.get_conducting_height();
             if (!(cw && ch))
-                throw std::runtime_error("mesh3d_from_mas: OMFEM_SKIN_MAPPED needs a rectangular wire (conductingWidth/Height); winding '"
+                throw std::runtime_error("mesh3d_from_mas: ALFFEM_SKIN_MAPPED needs a rectangular wire (conductingWidth/Height); winding '"
                                          + fdM[i].get_name() + "' has none -- round-wire O-grids are not implemented");
             const double W = OpenMagnetics::resolve_dimensional_values(cw.value());
             const double T = OpenMagnetics::resolve_dimensional_values(ch.value());
@@ -2134,11 +2136,11 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // (their RHS is zero) and the current rows 16% short, and UMFPACK called the gauged matrix
     // singular (ABT #1150). Closed rings never showed it because a ring satisfies the first case.
     // Fix without inventing geometry: pull the air-box face back onto the terminal plane, so each
-    // lead END IS a boundary face. OMFEM_NO_PORT_SNAP disables.
+    // lead END IS a boundary face. ALFFEM_NO_PORT_SNAP disables.
     std::vector<int> snapAxis;
     struct SnapPlane { int axis; int side; double plane; double rad; int idx; };
     std::vector<SnapPlane> snaps;
-    if (!termFaces.empty() && !std::getenv("OMFEM_NO_PORT_SNAP")) {
+    if (!termFaces.empty() && !std::getenv("ALFFEM_NO_PORT_SNAP")) {
         for (const auto& tf : termFaces) {
             struct Cand { double d; double* bound; double val; };
             const Cand c[6] = {{std::fabs(tf.cx-bx0), &bx0, tf.cx}, {std::fabs(tf.cx-bx1), &bx1, tf.cx},
@@ -2164,17 +2166,17 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             // in z): the cap then touches the boundary along a line while the rest of the conduction
             // path stays inside, and the system is still ill-posed -- the straight-bar case, whose
             // caps are flush and planar, solves to 5e-13 while 03 blew up to 1e8 V.
-            // OMFEM_PORT_INSET (default 1.5): the inset in cap radii; a probe knob for the CMC HXT crash
+            // ALFFEM_PORT_INSET (default 1.5): the inset in cap radii; a probe knob for the CMC HXT crash
             // (the snapped face passes 1.5 rad below the caps, i.e. ~1.2 mm from the wrap copper).
             // INSET RULE (2026-09-12, ABT #1159 with mvb-ab): a cap that is already an axis-aligned
             // planar cross-section (|n_axis| > 0.99 -- every MVB++ drop lead) only needs the face to
             // pass 0.5 cap radii into the lead; the 1.5 radii were for OBLIQUE caps (03_buck's 12 um
             // tilt), and on common_mode_choke 1.5 radii put the box face 1.2 mm from the wrap copper,
-            // where gmsh's HXT kernel aborted (inset 0.5 and no-snap both mesh). OMFEM_PORT_INSET
+            // where gmsh's HXT kernel aborted (inset 0.5 and no-snap both mesh). ALFFEM_PORT_INSET
             // overrides both.
             const double nAxis = an[axis];
             const double insetDefault = nAxis > 0.99 ? 0.5 : 1.5;
-            const double insetFactor = std::getenv("OMFEM_PORT_INSET") ? std::atof(std::getenv("OMFEM_PORT_INSET")) : insetDefault;
+            const double insetFactor = std::getenv("ALFFEM_PORT_INSET") ? std::atof(std::getenv("ALFFEM_PORT_INSET")) : insetDefault;
             const double inset = insetFactor * tf.rad;
             *c[best].bound = (best % 2 == 0) ? c[best].val + inset : c[best].val - inset;
             snaps.push_back({axis, best % 2, *c[best].bound, tf.rad, tf.idx});
@@ -2222,7 +2224,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // while the box started at -20.94, i.e. the conduction path pierced the boundary instead of
     // ENDING on it, and the solve stayed ill-posed. Intersect each solid that pokes out with the
     // box first, so every lead ends in a clean planar cross-section lying in the boundary face.
-    if (!termFaces.empty() && !std::getenv("OMFEM_NO_PORT_SNAP")) {
+    if (!termFaces.empty() && !std::getenv("ALFFEM_NO_PORT_SNAP")) {
         int nclip = 0; std::vector<int> clippedTags;
         std::vector<std::pair<int,std::string>> extraSolids;   // (tag, region) from multi-piece clips
         for (auto& im : imps) {
@@ -2329,18 +2331,18 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         for (auto& im : imps) tools.push_back({3, im.tag});
         gmsh::option::setNumber("Geometry.OCCBooleanDisjointTools", nDisjoint);
         gmsh::vectorpair outdt; std::vector<gmsh::vectorpair> outMap0;
-        // OMFEM_FRAG_TOL starts the ladder at a given fuzzy value: a butt-joined conductor
+        // ALFFEM_FRAG_TOL starts the ladder at a given fuzzy value: a butt-joined conductor
         // CHAIN can fragment "successfully" at exact tolerance yet leave a face with a broken
         // edge loop that only surfaces at 2D meshing ("the 1D mesh seems not to be forming a
         // closed loop") -- a fuzzy fragment glues those coincident discs properly.
-        const double fragTol0 = std::getenv("OMFEM_FRAG_TOL")
-                              ? std::atof(std::getenv("OMFEM_FRAG_TOL")) : 0.0;
+        const double fragTol0 = std::getenv("ALFFEM_FRAG_TOL")
+                              ? std::atof(std::getenv("ALFFEM_FRAG_TOL")) : 0.0;
         // gmsh >= 4.13: BOPAlgo GLUE (shift mode) + NON-DESTRUCTIVE for the fragment. The
         // conformal winding abuts on EXACTLY coincident faces with no true intersections --
         // precisely the input class SetGlue is specified for (2026-08 research: OCCT boolean
         // spec + gmsh 4.13 CHANGELOG); non-destructive stops tolerance creep on the inputs.
-        // OMFEM_NO_GLUE=1 restores the old behaviour for comparison.
-        if (!std::getenv("OMFEM_NO_GLUE")) {
+        // ALFFEM_NO_GLUE=1 restores the old behaviour for comparison.
+        if (!std::getenv("ALFFEM_NO_GLUE")) {
             gmsh::option::setNumber("Geometry.OCCBooleanGlue", 1);
             gmsh::option::setNumber("Geometry.OCCBooleanNonDestructive", 1);
         }
@@ -2354,7 +2356,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         // 1446 s, but the peak rose from 7.6 GB to 23.5 GB -- with 6 threads as with 24, so the cost is
         // the parallel filler's, not the thread count's. The recipe's thread count still caps the pool.
         bool fragParallel = false;
-        if (const char* v = std::getenv("OMFEM_FRAG_PARALLEL")) {
+        if (const char* v = std::getenv("ALFFEM_FRAG_PARALLEL")) {
             const std::string fp(v);
             if (fp == "1") fragParallel = true;
             else if (fp != "0") throw std::runtime_error("mesher.fragment_parallel must be 0 or 1, got '" + fp + "'");
@@ -2446,7 +2448,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     // stays ill-posed (03_buck: 1e8 V, while the flush straight bar solves to 5e-13). Delete the
     // volumes whose centre of mass is outside the box, so each lead ENDS in a clean planar
     // cross-section lying in the boundary face, which is what the port needs.
-    if (!termFaces.empty() && !std::getenv("OMFEM_NO_PORT_SNAP")) {
+    if (!termFaces.empty() && !std::getenv("ALFFEM_NO_PORT_SNAP")) {
         gmsh::vectorpair allv; gmsh::model::occ::getEntities(allv, 3);
         gmsh::vectorpair outside;
         const double tol = 1e-9;
@@ -2489,11 +2491,11 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         std::fprintf(stderr, "[mesh3d] group %-8s %zu vols\n", name.c_str(), vs.size());
     }
 
-    // OMFEM_MESH_DEBUG: report DUPLICATE faces left by the fragment. Two coincident faces that
+    // ALFFEM_MESH_DEBUG: report DUPLICATE faces left by the fragment. Two coincident faces that
     // were not unified give the 3D stage identical triangles from two different surfaces
     // ("Invalid boundary mesh (overlapping facets) on surface A surface B") and no mesh at all;
     // the error names only tags, so locate and size them here.
-    if (std::getenv("OMFEM_MESH_DEBUG")) {
+    if (std::getenv("ALFFEM_MESH_DEBUG")) {
         struct FInfo { int tag; double cx, cy, cz, area; };
         std::vector<FInfo> fi;
         gmsh::vectorpair fs; gmsh::model::getEntities(fs, 2);
@@ -2516,7 +2518,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 ++ndup;
             }
         std::fprintf(stderr, "[mesh3d.dbg] %zu faces, %d duplicate pair(s)\n", fi.size(), ndup);
-        if (std::atoi(std::getenv("OMFEM_MESH_DEBUG")) >= 2)
+        if (std::atoi(std::getenv("ALFFEM_MESH_DEBUG")) >= 2)
             for (const auto& f : fi) {
                 double a,b,c,d,e2,f2; gmsh::model::occ::getBoundingBox(2,f.tag,a,b,c,d,e2,f2);
                 std::fprintf(stderr, "[mesh3d.dbg] face %d area=%.4gmm2 bbox x[%.3f,%.3f] "
@@ -2681,19 +2683,19 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         }
     }
 
-    // ---- ANISOTROPIC winding mesh (OMFEM_ANISO): fine ACROSS each wire, coarse ALONG it.
+    // ---- ANISOTROPIC winding mesh (ALFFEM_ANISO): fine ACROSS each wire, coarse ALONG it.
     // The wire runs azimuthally about the column axis (MVB++ revolves round-column turns
     // about Y), so the metric is the SAME analytic frame everywhere: fine in radial+axial,
     // coarse in azimuthal. We build it as a MathEvalAniso metric (1/h^2 convention),
     // Restrict it to the winding volumes (coarse isotropic elsewhere), and mesh with BAMG
     // (2D anisotropic surface) + MMG3D (3D anisotropic) -- the only combo gmsh honours.
     const auto t_mesh0 = std::chrono::steady_clock::now();
-    const bool aniso = std::getenv("OMFEM_ANISO");
+    const bool aniso = std::getenv("ALFFEM_ANISO");
     if (aniso) {
-        const char axis = std::getenv("OMFEM_AXIS") ? std::getenv("OMFEM_AXIS")[0] : 'Y';
-        const double h_across = std::getenv("OMFEM_HACROSS") ? std::atof(std::getenv("OMFEM_HACROSS"))
+        const char axis = std::getenv("ALFFEM_AXIS") ? std::getenv("ALFFEM_AXIS")[0] : 'Y';
+        const double h_across = std::getenv("ALFFEM_HACROSS") ? std::atof(std::getenv("ALFFEM_HACROSS"))
                                 : std::max(opt.conductor_target, 2.0e-4);
-        const double h_along  = std::getenv("OMFEM_HALONG") ? std::atof(std::getenv("OMFEM_HALONG")) : 2.0e-3;
+        const double h_along  = std::getenv("ALFFEM_HALONG") ? std::atof(std::getenv("ALFFEM_HALONG")) : 2.0e-3;
         const double a = 1.0/(h_across*h_across);
         const double b = 1.0/(h_along*h_along) - a;     // < 0: coarsen the azimuthal direction
         auto F = [](double v){ char s[64]; std::snprintf(s, sizeof s, "%.10g", v); return std::string(s); };
@@ -2707,7 +2709,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         gmsh::model::mesh::field::setString(fa,"m33",m33); gmsh::model::mesh::field::setString(fa,"m12",m12);
         gmsh::model::mesh::field::setString(fa,"m13",m13); gmsh::model::mesh::field::setString(fa,"m23",m23);
         // Region names: "winding" (level-set), "winding_<name>" (REAL/continuous conductor,
-        // OMFEM_CONTINUOUS) and "turn_<w>_<i>" (per-turn solids). An exact lookup of "winding"
+        // ALFFEM_CONTINUOUS) and "turn_<w>_<i>" (per-turn solids). An exact lookup of "winding"
         // matches only the first, so on the continuous and per-turn paths the Restrict field got an
         // EMPTY volume list: the anisotropic metric then applied NOWHERE, leaving BAMG to mesh
         // curved conductor CAD under the bare air target -- which is why it failed outright
@@ -2734,7 +2736,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary",0);
         // 2D surface algorithm: BAMG(7) is the anisotropic one but fragile on curved CAD;
         // MeshAdapt(1)/Frontal(6) are robust isotropic and let MMG3D do the 3D anisotropy.
-        int algo2d = std::getenv("OMFEM_ALGO2D") ? std::atoi(std::getenv("OMFEM_ALGO2D")) : 7;
+        int algo2d = std::getenv("ALFFEM_ALGO2D") ? std::atoi(std::getenv("ALFFEM_ALGO2D")) : 7;
         gmsh::option::setNumber("Mesh.Algorithm", algo2d);
         gmsh::option::setNumber("Mesh.Algorithm3D",7);   // MMG3D: 3D anisotropic
         std::fprintf(stderr,"[mesh3d] ANISO axis=%c across=%.3gmm along=%.3gmm winding_vols=%zu (BAMG+MMG3D)\n",
@@ -2755,8 +2757,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         // of those clearance signatures, retry with the conductor target scaled by 0.65 -- LOUDLY,
         // and rethrowing after the ladder is exhausted. This is adaptive search, not a silent
         // fallback: every retry is printed and the final failure carries the whole ladder.
-        const int max_attempts = 1 + (std::getenv("OMFEM_MESH_RETRIES")
-                                      ? std::atoi(std::getenv("OMFEM_MESH_RETRIES")) : 3);
+        const int max_attempts = 1 + (std::getenv("ALFFEM_MESH_RETRIES")
+                                      ? std::atoi(std::getenv("ALFFEM_MESH_RETRIES")) : 3);
         // conductor_target contract: > 0 = use as-is; 0 (default) = derive from the layout's
         // real clearances (compute_auto_cond_target); < 0 = NO conductor refinement at all.
         // CONTACT FLOOR: is there an emitted solid the wire RESTS on? When a bobbin wall, an
@@ -2801,20 +2803,20 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 }
                 if (cond_t > 0.0) {
                     std::vector<double> cond_faces;
-                    // PER-WINDING TARGETS (OMFEM_COND_TARGET_WINDINGS "winding_<name>=<m>;..."): each
+                    // PER-WINDING TARGETS (ALFFEM_COND_TARGET_WINDINGS "winding_<name>=<m>;..."): each
                     // winding's copper refined at its own target, from its own wire. The design-wide
                     // cond_t is the finest of them; a retry that lowers cond_t scales all of them by the
                     // same factor, so the ladder keeps its meaning. A named winding group missing from the
                     // map is an error, not a default.
                     std::map<std::string, double> perW;
-                    if (const char* pw = std::getenv("OMFEM_COND_TARGET_WINDINGS"); pw && *pw) {
+                    if (const char* pw = std::getenv("ALFFEM_COND_TARGET_WINDINGS"); pw && *pw) {
                         std::stringstream ss(pw); std::string item;
                         while (std::getline(ss, item, ';')) {
                             const auto eq = item.rfind('=');
                             if (eq == std::string::npos || eq == 0)
-                                throw std::runtime_error("OMFEM_COND_TARGET_WINDINGS: bad entry '" + item + "'");
+                                throw std::runtime_error("ALFFEM_COND_TARGET_WINDINGS: bad entry '" + item + "'");
                             const double t = std::stod(item.substr(eq + 1));
-                            if (!(t > 0.0)) throw std::runtime_error("OMFEM_COND_TARGET_WINDINGS: non-positive target in '" + item + "'");
+                            if (!(t > 0.0)) throw std::runtime_error("ALFFEM_COND_TARGET_WINDINGS: non-positive target in '" + item + "'");
                             perW[item.substr(0, eq)] = t;
                         }
                     }
@@ -2842,7 +2844,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     std::vector<int> faceted_faces;                          // the faces of round (faceted) wires
                     for (auto& [name, vs] : groups) {
                         // Region names: "winding" (level-set), "turn_<w>_<i>" (per-turn solids) and
-                        // "winding_<name>" (REAL/continuous conductor, OMFEM_CONTINUOUS). The last one
+                        // "winding_<name>" (REAL/continuous conductor, ALFFEM_CONTINUOUS). The last one
                         // matched NEITHER test, so the continuous path silently skipped conductor
                         // refinement entirely — e138 came out at 5k tets with an unresolved 0.4 mm wire,
                         // i.e. no skin/proximity physics at all. Match the "winding" prefix too.
@@ -2853,7 +2855,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                             const auto it = perW.find(ownWinding ? "winding_" + *ownWinding : name);
                             if (it == perW.end())
                                 throw std::runtime_error("mesh3d: conductor group '" + name + "' has no entry in "
-                                                         "OMFEM_COND_TARGET_WINDINGS");
+                                                         "ALFFEM_COND_TARGET_WINDINGS");
                             into = &faces_by_target[it->second * perWscale];
                         }
                         // a round wire is drawn as a faceted prism; a rectangular wire or a foil has no facets
@@ -2878,8 +2880,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     // coarsening air 4->8 mm and core 3->6 mm changed the mesh by only 10%, because the
                     // window is halo, not far field). Tighten it when the direct solve must fit in RAM;
                     // the wire surfaces stay resolved either way.
-                    const double halo = std::getenv("OMFEM_COND_HALO")
-                                      ? std::atof(std::getenv("OMFEM_COND_HALO")) : 8.0;
+                    const double halo = std::getenv("ALFFEM_COND_HALO")
+                                      ? std::atof(std::getenv("ALFFEM_COND_HALO")) : 8.0;
                     // DistMin must cover the conductor's own INTERIOR, not just a skin around it.
                     // It used to be conductor_target (0.08 mm) while a 0.4 mm wire has a 0.2 mm radius,
                     // so the wire centre sat in the growth band and got ~0.5 mm elements — coarser than
@@ -2894,14 +2896,14 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     // ~6% more junction metric nodes. A coarser target producing a bigger mesh is the
                     // surprise this coupling creates.
                     // The comment above says what the band is FOR: covering the wire's own interior.
-                    // That is a property of the WIRE, so OMFEM_COND_HALO_WIRE expresses it in wire
-                    // radii and is independent of the target. OMFEM_COND_HALO (x target) still works
+                    // That is a property of the WIRE, so ALFFEM_COND_HALO_WIRE expresses it in wire
+                    // radii and is independent of the target. ALFFEM_COND_HALO (x target) still works
                     // and still wins when set, so nothing outside the corpus changes behaviour.
                     double fine_radius = halo * cond_t;
-                    if (const char* hw = std::getenv("OMFEM_COND_HALO_WIRE")) {
+                    if (const char* hw = std::getenv("ALFFEM_COND_HALO_WIRE")) {
                         const double rw = layout_sizing().rsmin;
                         if (!(rw > 0.0))
-                            throw std::runtime_error("OMFEM_COND_HALO_WIRE: the layout has no positive "
+                            throw std::runtime_error("ALFFEM_COND_HALO_WIRE: the layout has no positive "
                                                      "wire surface radius to scale the fine band by");
                         fine_radius = std::atof(hw) * rw;
                         std::fprintf(stderr, "[mesh3d] fine band from the WIRE: %.4g x r_wire %.4g mm "
@@ -2929,9 +2931,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                         cmin = std::min(cmin, cond_t);
                     }
                     for (const auto& [t, faces] : faces_by_target) {
-                        // the fine band is the WIRE's (OMFEM_COND_HALO_WIRE) when set; else it scales
+                        // the fine band is the WIRE's (ALFFEM_COND_HALO_WIRE) when set; else it scales
                         // with this winding's own target, as the design-wide band does with cond_t
-                        const double fr = std::getenv("OMFEM_COND_HALO_WIRE") ? fine_radius : halo * t;
+                        const double fr = std::getenv("ALFFEM_COND_HALO_WIRE") ? fine_radius : halo * t;
                         std::fprintf(stderr, "[mesh3d]   per-winding refinement: %zu faces target=%.4gmm fine_r=%.4gmm\n",
                                      faces.size(), t * 1e3, fr * 1e3);
                         sizer.add_distance_refinement(faces, t, fr, graded_max(t, fr), 100);
@@ -2961,7 +2963,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     // of the curve's own costs a set lookup.
                     {
                         double share = mvb::mesh::ridge_sag_share_default();
-                        if (const char* shareText = std::getenv("OMFEM_RIDGE_SAG_SHARE")) {
+                        if (const char* shareText = std::getenv("ALFFEM_RIDGE_SAG_SHARE")) {
                             char* end = nullptr;
                             share = std::strtod(shareText, &end);
                             if (end == shareText || *end != '\0' || !(share >= 0.0) || !(share < 1.0))
@@ -2984,7 +2986,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                         }
                     }
                     // ---- CURVE CENSUS (diagnostic, MESH3D_CURVE_DIAG="x,y,z,r" in mm) -----------------
-                    // Changes no mesh, which is why it is not a recipe knob (and why its name is outside the OMFEM_ / MVB_
+                    // Changes no mesh, which is why it is not a recipe knob (and why its name is outside the ALFFEM_ / MVB_
                     // variables the mesher refuses to run beside).
                     // gmsh gives a curve it does not hold as a 3D straight line at least Mesh.MinimumCurveNodes (3) nodes,
                     // however short the curve (OCCEdge::minimumMeshSegments). The census counts the curves by gmsh's type
@@ -3053,7 +3055,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     // is not asserted, it is VERIFIED below against the built geometry, and the
                     // mesher refuses rather than guess when the verification fails.
                     std::vector<mvb::mesh::SizeFieldBuilder::RingBand> bands;
-                    if (!std::getenv("OMFEM_CHORD_GLOBAL")) {
+                    if (!std::getenv("ALFFEM_CHORD_GLOBAL")) {
                         const LayoutSizing& ls = layout_sizing();
                         std::vector<TurnCorridor> tight;
                         // a corridor binds the coarser of its two surfaces: under per-winding targets that is the
@@ -3237,8 +3239,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                              (cp->h.size() + stride - 1) / stride);
                             }
                         } else if (!tight.empty()) {
-                            const char axis = std::getenv("OMFEM_AXIS")
-                                            ? std::getenv("OMFEM_AXIS")[0] : 'Y';
+                            const char axis = std::getenv("ALFFEM_AXIS")
+                                            ? std::getenv("ALFFEM_AXIS")[0] : 'Y';
                             std::vector<int> cond_vols;
                             for (auto& [gname, gvs] : groups) {
                                 if (gname.rfind("winding", 0) != 0 && gname.rfind("turn_", 0) != 0)
@@ -3300,7 +3302,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                     std::to_string(fy * 1e3) + ") mm). That mapping holds for a "
                                     "winding revolved about the column axis; it does not hold for "
                                     "a stadium/rectangular-column path or a toroid. Refusing to "
-                                    "place the refinement by guesswork -- set OMFEM_CHORD_GLOBAL=1 "
+                                    "place the refinement by guesswork -- set ALFFEM_CHORD_GLOBAL=1 "
                                     "to mesh this design with one size for every conductor.");
                             // VERIFICATION 2 -- a corridor is AIR. A mid-channel point that is
                             // inside copper at every azimuth is not a corridor; the mapping (or
@@ -3339,7 +3341,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                         }
                     }
                 }
-                // GAP REFINEMENT (opt-in, OMFEM_GAP_DIV_3D). Off by default because isotropic 3D
+                // GAP REFINEMENT (opt-in, ALFFEM_GAP_DIV_3D). Off by default because isotropic 3D
                 // refinement of the wide thin gap disk is expensive -- a 5 mm-radius disk at 0.08 mm is
                 // O(1e5) tets -- and the level-set path resolves gap fringing far more cheaply with an
                 // anisotropic MMG metric. The gap being explicit conforming geometry does NOT by itself
@@ -3351,24 +3353,24 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 // turns. Symptom when it bites: the answer stops responding to the core at all (measured:
                 // mu_r 1 -> 1109 moved R_ac by 5e-5 relative on the 91k mesh while moving it 13% on the
                 // 39k one -- the magnetic circuit was not resolved on either, so the sensitivity was
-                // numerical, not physical). Set OMFEM_GAP_DIV_3D=N to put >= N elements across each gap.
-                if (const char* gd3 = std::getenv("OMFEM_GAP_DIV_3D")) {
+                // numerical, not physical). Set ALFFEM_GAP_DIV_3D=N to put >= N elements across each gap.
+                if (const char* gd3 = std::getenv("ALFFEM_GAP_DIV_3D")) {
                     const double gapdiv = std::atof(gd3);
                     if (!(gapdiv > 0.0))
-                        throw std::runtime_error("mesh3d_from_mas: OMFEM_GAP_DIV_3D must be positive");
+                        throw std::runtime_error("mesh3d_from_mas: ALFFEM_GAP_DIV_3D must be positive");
                     // Radial extent of the refined slab: the gap RETURN FLUX runs gap -> inner air ->
                     // winding window, so it must cover at least the centre post plus the fringing that
                     // reaches the innermost turn. A box tight to the post alone under-resolves that path
                     // (the level-set path records L collapsing 42% on PQ50 when it was tightened).
-                    const double rgap = std::getenv("OMFEM_GAP_R_3D")
-                                      ? std::atof(std::getenv("OMFEM_GAP_R_3D"))
+                    const double rgap = std::getenv("ALFFEM_GAP_R_3D")
+                                      ? std::atof(std::getenv("ALFFEM_GAP_R_3D"))
                                       : (post_half3 > 0.0 ? 2.0 * post_half3 : 0.0);
                     for (const auto& g : core_gaps3) {
                         const double gt = g.len / gapdiv;
                         const double yb = 0.5 * g.len + 4.0 * gt;    // gap + a fringing band each side
                         if (!(rgap > 0.0)) {
                             std::fprintf(stderr, "[mesh3d] gap %.4gmm: no central-column half-width and no "
-                                         "OMFEM_GAP_R_3D -- cannot size the refinement box, skipping\n",
+                                         "ALFFEM_GAP_R_3D -- cannot size the refinement box, skipping\n",
                                          g.len*1e3);
                             continue;
                         }
@@ -3380,7 +3382,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 }
                 (void)post_half3;
                 sizer.finalize(ridge_floor ? std::min(cmin, *ridge_floor) : cmin);
-                // ---- SKIN-DEPTH BOUNDARY LAYERS (OMFEM_SKIN_DELTA, 2026-09-11) ------------------
+                // ---- SKIN-DEPTH BOUNDARY LAYERS (ALFFEM_SKIN_DELTA, 2026-09-11) ------------------
                 // What Ansys Maxwell's skin-depth refinement and gmsh's advancing-layer method do:
                 // mesh the copper SURFACE, extrude that surface mesh INWARD in layers whose thickness
                 // grows geometrically from the skin depth (COMSOL: first layer delta/2 .. delta, 2-8
@@ -3390,20 +3392,20 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 // size, gamma median 0.67, zero non-manifold faces. Every copper face is extruded --
                 // caps included -- so the tops CLOSE; extruding the lateral faces alone left the old
                 // volume under the layers and reproduced ABT #1154's "interior triangular face".
-                // Parameters: OMFEM_SKIN_DELTA (m, required), OMFEM_SKIN_CELLS (first layer =
-                // delta/cells, default 2), OMFEM_SKIN_GROWTH (1.3), OMFEM_SKIN_LAYERS (4),
-                // OMFEM_SKIN_DMIN (m; the band is capped at 0.45*dmin so the layers never meet).
+                // Parameters: ALFFEM_SKIN_DELTA (m, required), ALFFEM_SKIN_CELLS (first layer =
+                // delta/cells, default 2), ALFFEM_SKIN_GROWTH (1.3), ALFFEM_SKIN_LAYERS (4),
+                // ALFFEM_SKIN_DMIN (m; the band is capped at 0.45*dmin so the layers never meet).
                 if (skinMapped) {
                     // MAPPED COPPER: transfinite hex blocks (see the helpers above mesh3d_from_mas).
-                    // OMFEM_SKIN_DELTA (m, required), OMFEM_SKIN_CELLS (first cell = delta/cells, 2),
-                    // OMFEM_SKIN_GROWTH (1.3), OMFEM_SKIN_HLONG (m, along the wire, 1e-3).
-                    const char* sd = std::getenv("OMFEM_SKIN_DELTA");
-                    if (!sd) throw std::runtime_error("mesh3d_from_mas: OMFEM_SKIN_MAPPED needs OMFEM_SKIN_DELTA (skin depth, metres)");
+                    // ALFFEM_SKIN_DELTA (m, required), ALFFEM_SKIN_CELLS (first cell = delta/cells, 2),
+                    // ALFFEM_SKIN_GROWTH (1.3), ALFFEM_SKIN_HLONG (m, along the wire, 1e-3).
+                    const char* sd = std::getenv("ALFFEM_SKIN_DELTA");
+                    if (!sd) throw std::runtime_error("mesh3d_from_mas: ALFFEM_SKIN_MAPPED needs ALFFEM_SKIN_DELTA (skin depth, metres)");
                     const double delta  = std::atof(sd);
-                    if (!(delta > 0.0)) throw std::runtime_error("mesh3d_from_mas: OMFEM_SKIN_DELTA must be > 0 (metres)");
-                    const double cells  = std::getenv("OMFEM_SKIN_CELLS")  ? std::atof(std::getenv("OMFEM_SKIN_CELLS"))  : 2.0;
-                    const double growth = std::getenv("OMFEM_SKIN_GROWTH") ? std::atof(std::getenv("OMFEM_SKIN_GROWTH")) : 1.3;
-                    const double hlong  = std::getenv("OMFEM_SKIN_HLONG")  ? std::atof(std::getenv("OMFEM_SKIN_HLONG"))  : 1.0e-3;
+                    if (!(delta > 0.0)) throw std::runtime_error("mesh3d_from_mas: ALFFEM_SKIN_DELTA must be > 0 (metres)");
+                    const double cells  = std::getenv("ALFFEM_SKIN_CELLS")  ? std::atof(std::getenv("ALFFEM_SKIN_CELLS"))  : 2.0;
+                    const double growth = std::getenv("ALFFEM_SKIN_GROWTH") ? std::atof(std::getenv("ALFFEM_SKIN_GROWTH")) : 1.3;
+                    const double hlong  = std::getenv("ALFFEM_SKIN_HLONG")  ? std::atof(std::getenv("ALFFEM_SKIN_HLONG"))  : 1.0e-3;
                     const double hs = delta / cells;
                     std::map<double, BumpFit> fits;
                     auto fitFor = [&](double L) -> const BumpFit& {
@@ -3448,21 +3450,21 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                     std::fprintf(stderr, "[mesh3d] mapped copper: %zu transfinite hex blocks\n", nblocks);
                 }
 
-                else if (const char* sd = std::getenv("OMFEM_SKIN_DELTA")) {
+                else if (const char* sd = std::getenv("ALFFEM_SKIN_DELTA")) {
                     const double delta  = std::atof(sd);
-                    if (!(delta > 0.0)) throw std::runtime_error("mesh3d_from_mas: OMFEM_SKIN_DELTA must be > 0 (metres)");
-                    const double cells  = std::getenv("OMFEM_SKIN_CELLS")  ? std::atof(std::getenv("OMFEM_SKIN_CELLS"))  : 2.0;
-                    const double growth = std::getenv("OMFEM_SKIN_GROWTH") ? std::atof(std::getenv("OMFEM_SKIN_GROWTH")) : 1.3;
-                    const int    nlay   = std::getenv("OMFEM_SKIN_LAYERS") ? std::atoi(std::getenv("OMFEM_SKIN_LAYERS")) : 4;
-                    const double dmin   = std::getenv("OMFEM_SKIN_DMIN")   ? std::atof(std::getenv("OMFEM_SKIN_DMIN"))   : 0.0;
+                    if (!(delta > 0.0)) throw std::runtime_error("mesh3d_from_mas: ALFFEM_SKIN_DELTA must be > 0 (metres)");
+                    const double cells  = std::getenv("ALFFEM_SKIN_CELLS")  ? std::atof(std::getenv("ALFFEM_SKIN_CELLS"))  : 2.0;
+                    const double growth = std::getenv("ALFFEM_SKIN_GROWTH") ? std::atof(std::getenv("ALFFEM_SKIN_GROWTH")) : 1.3;
+                    const int    nlay   = std::getenv("ALFFEM_SKIN_LAYERS") ? std::atoi(std::getenv("ALFFEM_SKIN_LAYERS")) : 4;
+                    const double dmin   = std::getenv("ALFFEM_SKIN_DMIN")   ? std::atof(std::getenv("ALFFEM_SKIN_DMIN"))   : 0.0;
                     std::vector<double> heights; double h = delta / cells, acc = 0.0;
                     // BAND CAP. Inward layers from opposite faces of a thin conductor, and from the
                     // caps and the lateral faces at a lead end, cross each other when the band is
                     // too deep: on a faceted 0.8 mm round wire a 0.2175 mm band (0.54 R) gives
                     // "PLC Error: a segment and a facet intersect" at the cap edge while 0.14 mm
                     // (0.35 R) meshes cleanly with 1, 2 or 3 layers. 0.45*dmin was far too deep;
-                    // 0.18*dmin (~0.36 R) is the measured safe side. OMFEM_SKIN_BANDFRAC overrides.
-                    const double bandfrac = std::getenv("OMFEM_SKIN_BANDFRAC") ? std::atof(std::getenv("OMFEM_SKIN_BANDFRAC")) : 0.18;
+                    // 0.18*dmin (~0.36 R) is the measured safe side. ALFFEM_SKIN_BANDFRAC overrides.
+                    const double bandfrac = std::getenv("ALFFEM_SKIN_BANDFRAC") ? std::atof(std::getenv("ALFFEM_SKIN_BANDFRAC")) : 0.18;
                     for (int i = 0; i < nlay; ++i) {
                         if (dmin > 0.0 && acc + h > bandfrac * dmin) break;
                         acc += h; heights.push_back(-acc); h *= growth;
@@ -3489,7 +3491,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                             // split is what made the layers sliver on the bar anyway. Prisms need no
                             // pyramids: their triangular tops meet the core tets and their triangular
                             // bottoms meet the air tets directly. MFEM 4.10 solves them.
-                            const bool prisms = !std::getenv("OMFEM_SKIN_SPLIT_TETS");
+                            const bool prisms = !std::getenv("ALFFEM_SKIN_SPLIT_TETS");
                             gmsh::model::geo::extrudeBoundaryLayer(faces, ext, numEl, heights, prisms, false, -1);
                             std::vector<int> tops;
                             for (size_t i = 1; i < ext.size(); ++i)
@@ -3519,15 +3521,15 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 // optimiser pass (it moves tet nodes, which the hex blocks share).
                 // gmsh's built-in optimiser OFF for the hybrid Delaunay pass (measured on 03_buck:
                 // with it, 389 triangles shared by 4 tets -- duplicate tets -- in the far air; without,
-                // a clean mesh). OMFEM_MAPPED_OPT=1 turns it back on.
+                // a clean mesh). ALFFEM_MAPPED_OPT=1 turns it back on.
                 if (skinMapped) {
-                    gmsh::option::setNumber("Mesh.Optimize", std::getenv("OMFEM_MAPPED_OPT") ? 1 : 0);
+                    gmsh::option::setNumber("Mesh.Optimize", std::getenv("ALFFEM_MAPPED_OPT") ? 1 : 0);
                     // PYRAMID APEX CAP (patched gmsh, Mesh.PyramidApexMaxHeight). gmsh creates each
                     // pyramid apex inside the tet region at 0.4 x the quad's short edge; between two
                     // facing copper faces (stacked turns: pitch - thickness) or copper and core the
                     // fans must not cross the gap. The clearance is known here: the coating
                     // thickness on each face (outer - conducting)/2, the inter-turn gap being two of
-                    // them and the copper-to-post clearance one. OMFEM_SKIN_APEX_MAX (m) overrides.
+                    // them and the copper-to-post clearance one. ALFFEM_SKIN_APEX_MAX (m) overrides.
                     double gapMin = 1e30;
                     { OpenMagnetics::Coil coilG = enriched.get_coil();
                       const auto& fdG = coilG.get_functional_description();
@@ -3538,9 +3540,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                           if (cw && ow) gapMin = std::min(gapMin, 0.5 * (OpenMagnetics::resolve_dimensional_values(ow.value()) - OpenMagnetics::resolve_dimensional_values(cw.value())));
                           if (ch && oh) gapMin = std::min(gapMin, 0.5 * (OpenMagnetics::resolve_dimensional_values(oh.value()) - OpenMagnetics::resolve_dimensional_values(ch.value())));
                       } }
-                    const double apexMax = std::getenv("OMFEM_SKIN_APEX_MAX") ? std::atof(std::getenv("OMFEM_SKIN_APEX_MAX"))
+                    const double apexMax = std::getenv("ALFFEM_SKIN_APEX_MAX") ? std::atof(std::getenv("ALFFEM_SKIN_APEX_MAX"))
                                          : (gapMin < 1e29 && gapMin > 0.0 ? 0.35 * gapMin : 0.0);
-                    if (!(apexMax > 0.0)) throw std::runtime_error("mesh3d_from_mas: mapped copper: no coating clearance to cap the pyramid apex height (wire has no outer dimensions); set OMFEM_SKIN_APEX_MAX (m)");
+                    if (!(apexMax > 0.0)) throw std::runtime_error("mesh3d_from_mas: mapped copper: no coating clearance to cap the pyramid apex height (wire has no outer dimensions); set ALFFEM_SKIN_APEX_MAX (m)");
                     gmsh::option::setNumber("Mesh.PyramidApexMaxHeight", apexMax);
                     std::fprintf(stderr, "[mesh3d] mapped copper: pyramid apex height capped at %.4g mm (clearance %.4g mm)\n", apexMax*1e3, gapMin*1e3);
                 }
@@ -3548,7 +3550,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 // SizeField.h has the why: without this every straight spline, however short, carries a node on its
                 // middle. Mapped copper holds transfinite curves of its own and is left as it is.
                 bool holdShortStraightCurves = true;
-                if (const char* text = std::getenv("OMFEM_SHORT_STRAIGHT_CURVES")) {
+                if (const char* text = std::getenv("ALFFEM_SHORT_STRAIGHT_CURVES")) {
                     if (std::string(text) == "0") holdShortStraightCurves = false;
                     else if (std::string(text) != "1")
                         throw std::runtime_error(std::string("mesh3d: mesher.short_straight_curves must be 0 or 1, got '") + text + "'");
@@ -3599,7 +3601,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 // MANIFOLD CHECK (ABT #1154). gmsh can return a mesh it considers finished whose
                 // topology is invalid: common_mode_choke_complete produced 1060597 tets with a
                 // triangular face shared by THREE tetrahedra, and nothing upstream noticed. The CAD
-                // is clean -- 3 solids, all watertight, and omfem_stepcheck --audit reports NO
+                // is clean -- 3 solids, all watertight, and alffem_stepcheck --audit reports NO
                 // OVERLAPS -- so this is a mesher defect, not a geometry one. MFEM finds it hours
                 // later and aborts on load ("Invalid mesh topology. Interior triangular face..."),
                 // which reads as a solver failure. Catch it here, where the retry ladder can try a
@@ -3633,7 +3635,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                             "Invalid mesh topology: " + std::to_string(bad) + " triangular face(s) "
                             "shared by three or more tetrahedra (first: nodes " + witness + ") -- "
                             "gmsh returned a non-manifold volume mesh" +
-                            ([&]{ if (!std::getenv("OMFEM_MESH_DEBUG")) return std::string();
+                            ([&]{ if (!std::getenv("ALFFEM_MESH_DEBUG")) return std::string();
                                   const std::string bad = opt.out_msh + ".bad.msh";
                                   try { gmsh::option::setNumber("Mesh.MshFileVersion", 2.2); gmsh::write(bad); } catch (...) {}
                                   return " [dumped to " + bad + "]"; }()));
@@ -3680,7 +3682,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                 ladder += (ladder.empty() ? "" : ", ") +
                           std::to_string(cond_t * 1e3) + "mm: " +
                           msg.substr(0, msg.find('\n'));
-                if (std::getenv("OMFEM_SKIN_DELTA"))   // geometry already rewritten by the layer extrusion
+                if (std::getenv("ALFFEM_SKIN_DELTA"))   // geometry already rewritten by the layer extrusion
                     throw std::runtime_error("mesh3d_from_mas: meshing with skin layers failed (no ladder retry "
                                              "-- the copper volumes were replaced in place): " + msg.substr(0, msg.find('\n')));
                 if (!clearance_class || attempt + 1 >= max_attempts)
@@ -3717,7 +3719,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     write_mesh_atomically(opt.out_msh);
     gmsh::model::remove();
     if (own_init) gmsh::finalize();
-    if (!std::getenv("OMFEM_KEEP_STEP")) std::remove(step_path.c_str());   // keep it for review/prototyping
+    if (!std::getenv("ALFFEM_KEEP_STEP")) std::remove(step_path.c_str());   // keep it for review/prototyping
     return opt.out_msh;
 }
 

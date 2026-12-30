@@ -102,7 +102,7 @@ std::vector<NamedShape> PinBuilder::buildPinsNamed(
     out.reserve(pins->size());
     for (std::size_t index = 0; index < pins->size(); ++index) {
         const auto& pin = (*pins)[index];
-        // A name is the pin's identity in the STEP tree and in OMFEM's classifier; numbering an
+        // A name is the pin's identity in the STEP tree and in AlfFEM's classifier; numbering an
         // unnamed pin here would invent one that MKF's pin assignment can never refer to.
         if (!pin.get_name() || pin.get_name()->empty())
             throw std::runtime_error(

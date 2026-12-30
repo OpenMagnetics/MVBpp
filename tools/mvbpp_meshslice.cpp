@@ -1,5 +1,5 @@
 // mvbpp_meshslice <mesh.msh> <out.svg> [plane=z0|y0|x0] [coord_mm]
-// Moved verbatim from OMFEM tools/omfem_meshslice.cpp at 070ae86 (ABT #1588, step 7); only the tool name changed.
+// Moved verbatim from AlfFEM tools/alffem_meshslice.cpp at 070ae86 (ABT #1588, step 7); only the tool name changed.
 // Cuts a 3D tet mesh by a coordinate plane and writes an SVG cross-section, colored by
 // physical region (core grey / winding copper-red / air faint). Pure C++ (gmsh reads the
 // mesh; we compute the plane-tet intersection polygons + emit SVG). No Python, no graphics.

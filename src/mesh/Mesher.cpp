@@ -27,26 +27,27 @@ std::vector<std::string> recipe_environment_conflicts() {
     std::vector<std::string> names;
     for (char** e = environ; e && *e; ++e) {
         const std::string entry(*e);
-        // OMFEM_GMSH_VERBOSE only makes gmsh print what it does (stage, counts, memory): it changes no mesh.
-        if (entry.rfind("OMFEM_GMSH_VERBOSE=", 0) == 0) continue;
+        // ALFFEM_GMSH_VERBOSE only makes gmsh print what it does (stage, counts, memory): it changes no mesh.
+        if (entry.rfind("ALFFEM_GMSH_VERBOSE=", 0) == 0) continue;
         // MVB_CHECKS chooses which judging passes run on the finished drawing (ABT #2695: off when a 3D is generated,
         // all in the tests and the corpus passes). A judging pass can refuse a mesh, never change one, and the corpus
         // pass has no other way to turn them on in the export.
         if (entry.rfind("MVB_CHECKS=", 0) == 0) continue;
-        if (entry.rfind("OMFEM_", 0) == 0 || entry.rfind("MVB_", 0) == 0) names.push_back(entry.substr(0, entry.find('=')));
+        // OMFEM_ is the settings' name before OMFEM became AlfFEM: nothing reads it any more.
+        if (entry.rfind("ALFFEM_", 0) == 0 || entry.rfind("OMFEM_", 0) == 0 || entry.rfind("MVB_", 0) == 0) names.push_back(entry.substr(0, entry.find('=')));
     }
     return names;
 }
 
 namespace {
 
-// The sections omfem_mesh3d records in its effective recipe (the skin layer's "layers" is not
+// The sections alffem_mesh3d records in its effective recipe (the skin layer's "layers" is not
 // part of a mesh3d run; "geometry" holds the MVB++ drawing knobs a corpus plan sets).
 const std::vector<std::string> kMesh3dSections{"wire", "conductor", "core", "air", "gap", "skin_mapped", "mesher", "geometry"};
 
-// While the move is under way the knobs travel as OMFEM_* environment variables, read inside the
+// While the move is under way the knobs travel as ALFFEM_* environment variables, read inside the
 // moved code, and MVB++'s geometry reads MVB_* ones. A library call must not take hidden inputs
-// from its caller's environment, nor leave its own behind: any OMFEM_* or MVB_* already set is
+// from its caller's environment, nor leave its own behind: any ALFFEM_* or MVB_* already set is
 // refused (most of them are not recipe knobs, so a mesh made with them could not say so), and
 // every knob the recipe set is unset on exit, throw included.
 struct RecipeEnvironment {
@@ -59,7 +60,7 @@ struct RecipeEnvironment {
     }
     ~RecipeEnvironment() {
         for (const auto& k : mesh_recipe_knobs()) unsetenv(k.env);
-        unsetenv("OMFEM_KEEP_STEP");
+        unsetenv("ALFFEM_KEEP_STEP");
     }
     RecipeEnvironment(const RecipeEnvironment&) = delete;
     RecipeEnvironment& operator=(const RecipeEnvironment&) = delete;
@@ -160,27 +161,27 @@ MeshResult meshMagnetic(const nlohmann::json& magnetic, const nlohmann::json& re
     }
     apply_mesh_recipe((dir.path / "recipe.json").string());
     // The moved mesher deletes its STEP unless told to keep it (unset again on exit, above).
-    if (withStep) setenv("OMFEM_KEEP_STEP", "1", 1);
+    if (withStep) setenv("ALFFEM_KEEP_STEP", "1", 1);
 
-    // The options exactly as omfem_mesh3d builds them (its positional defaults, then the
+    // The options exactly as alffem_mesh3d builds them (its positional defaults, then the
     // recipe's environment), in the same order, so one recipe makes one mesh.
     MeshOptions opt;
     opt.out_msh = (dir.path / "real.msh").string();
     opt.polygon_segments = 12;
-    if (const char* sg = std::getenv("OMFEM_MESH_SEGMENTS")) opt.polygon_segments = std::atoi(sg);
+    if (const char* sg = std::getenv("ALFFEM_MESH_SEGMENTS")) opt.polygon_segments = std::atoi(sg);
     opt.paint_coating = false;
     opt.symmetry = "none";
-    if (const char* wd = std::getenv("OMFEM_WIRE_DIM")) {
+    if (const char* wd = std::getenv("ALFFEM_WIRE_DIM")) {
         const std::string v(wd);
         if (v == "conducting") opt.paint_coating = false;
         else if (v == "outer") opt.paint_coating = true;
         else throw std::runtime_error("meshMagnetic: wire.dimension must be 'conducting' or 'outer', got '" + v + "'");
     }
-    if (std::getenv("OMFEM_AIR_TARGET")) opt.air_target = envNumber("OMFEM_AIR_TARGET");
-    if (std::getenv("OMFEM_CORE_TARGET")) opt.core_target = envNumber("OMFEM_CORE_TARGET");
-    if (std::getenv("OMFEM_COND_TARGET")) opt.conductor_target = envNumber("OMFEM_COND_TARGET");
-    if (std::getenv("OMFEM_AIR_MARGIN")) {
-        opt.air_margin = envNumber("OMFEM_AIR_MARGIN");
+    if (std::getenv("ALFFEM_AIR_TARGET")) opt.air_target = envNumber("ALFFEM_AIR_TARGET");
+    if (std::getenv("ALFFEM_CORE_TARGET")) opt.core_target = envNumber("ALFFEM_CORE_TARGET");
+    if (std::getenv("ALFFEM_COND_TARGET")) opt.conductor_target = envNumber("ALFFEM_COND_TARGET");
+    if (std::getenv("ALFFEM_AIR_MARGIN")) {
+        opt.air_margin = envNumber("ALFFEM_AIR_MARGIN");
         if (!(opt.air_margin > 1.0)) throw std::runtime_error("meshMagnetic: air.margin must be > 1 (box = bbox * margin)");
     }
 

@@ -1,9 +1,10 @@
 // mvbpp_anisotest  --  capability probe: can this gmsh do ANISOTROPIC 3D meshing?
-// Moved verbatim from OMFEM tools/omfem_anisotest.cpp at df21432 (ABT #1588, step 8); renamed. No logic changed.
+// Moved verbatim from AlfFEM tools/alffem_anisotest.cpp at df21432 (ABT #1588, step 8); renamed. No logic changed.
 // Meshes a 10mm box with a metric asking for fine (hx) in x, coarse (hy=hz) in y,z.
 // If anisotropic works: ~ (L/hx)*(L/hy)*(L/hz) elements (few hundred, stretched).
 // If it falls back to isotropic min size: ~ (L/hx)^3 (tens of thousands, regular).
 // This decides whether the MAS-metric winding-mesh plan is viable on this gmsh.
+#include <mvb/mesh/FormerSettings.h>
 #include <gmsh.h>
 #include <cstdio>
 #include <cstdlib>
@@ -11,10 +12,11 @@
 #include <cmath>
 
 int main(int argc, char** argv) {
+    if (mvb::mesh::former_settings_stop()) return 2;
     const double L  = 10e-3;
     const double hx = (argc > 1 ? std::atof(argv[1]) : 0.3) * 1e-3;   // fine
     const double hy = (argc > 2 ? std::atof(argv[2]) : 3.0) * 1e-3;   // coarse
-    const bool scalar = std::getenv("OMFEM_SCALAR");
+    const bool scalar = std::getenv("ALFFEM_SCALAR");
     gmsh::initialize();
     gmsh::option::setNumber("General.Terminal", 1);
     gmsh::model::add("probe");
@@ -39,9 +41,9 @@ int main(int argc, char** argv) {
         gmsh::finalize(); return 0;
     }
 
-    // MathEvalAniso metric. Convention test: OMFEM_METRIC=size -> diag(hx,hy,hz) [size tensor],
+    // MathEvalAniso metric. Convention test: ALFFEM_METRIC=size -> diag(hx,hy,hz) [size tensor],
     // else diag(1/hx^2,1/hy^2,1/hz^2) [inverse-square metric].
-    const bool sizeConv = std::getenv("OMFEM_METRIC") && std::string(std::getenv("OMFEM_METRIC"))=="size";
+    const bool sizeConv = std::getenv("ALFFEM_METRIC") && std::string(std::getenv("ALFFEM_METRIC"))=="size";
     const int f = gmsh::model::mesh::field::add("MathEvalAniso");
     char m11[64], m22[64], m33[64];
     std::snprintf(m11, sizeof m11, "%.8g", sizeConv ? hx : 1.0/(hx*hx));
@@ -54,8 +56,8 @@ int main(int argc, char** argv) {
     gmsh::model::mesh::field::setString(f, "m13", "0");
     gmsh::model::mesh::field::setString(f, "m23", "0");
     gmsh::model::mesh::field::setAsBackgroundMesh(f);
-    if (const char* a = std::getenv("OMFEM_ALGO3D")) gmsh::option::setNumber("Mesh.Algorithm3D", std::atoi(a));
-    if (std::getenv("OMFEM_ANISOMAX")) gmsh::option::setNumber("Mesh.AnisoMax", 1e30);
+    if (const char* a = std::getenv("ALFFEM_ALGO3D")) gmsh::option::setNumber("Mesh.Algorithm3D", std::atoi(a));
+    if (std::getenv("ALFFEM_ANISOMAX")) gmsh::option::setNumber("Mesh.AnisoMax", 1e30);
     gmsh::option::setNumber("Mesh.Algorithm", 7);   // BAMG: 2D ANISOTROPIC surface mesher (needed to feed MMG3D)
     gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
     gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 0);
