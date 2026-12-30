@@ -372,6 +372,10 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
     if (magneticJson.contains("rotation")) {
         om.set_rotation(magneticJson.at("rotation").get<std::optional<std::vector<double>>>());
     }
+    // ABT #3830: a shunt left behind here is missing from every drawing and mesh, without a word.
+    if (magneticJson.contains("shunts")) {
+        om.set_shunts(magneticJson.at("shunts").get<std::optional<std::vector<MAS::MagneticShunt>>>());
+    }
 
     // If the coil has no windings (core-only visualizer), calling the full
     // OpenMagnetics::magnetic_autocomplete crashes because it calls get_wire(0)

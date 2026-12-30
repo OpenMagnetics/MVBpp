@@ -1,4 +1,5 @@
 #include "mvb/MillimetreFrame.h"
+#include "mvb/Refusal.h"
 #include "mvb/Symmetry.h"
 
 #include <BRepAlgoAPI_Common.hxx>
@@ -176,74 +177,87 @@ ShapeBBox aggregate_bbox(const std::vector<NamedShape>& shapes) {
 }
 
 SymmetryResult analyze_symmetry(const std::vector<NamedShape>& shapes,
-                                double volume_tolerance) {
+                                double tolerance) {
     SymmetryResult out;
-
-    // Precompute per-shape volume and per-axis AABB extents once. The
-    // original implementation ran 6 boolean Common ops per plane (positive
-    // and negative halfspace per shape) and recomputed shape volumes from
-    // scratch. Most ETD/EP/PQ core halves and bobbin flanges sit fully on
-    // one side of every symmetry plane, so an AABB pre-filter eliminates
-    // the booleans entirely for those shapes.
-    struct PerShape {
-        const TopoDS_Shape* shape = nullptr;
-        double V = 0.0;
-        double bbmin[3] = {0, 0, 0};
-        double bbmax[3] = {0, 0, 0};
-        bool   bb_valid = false;
+    struct Part {
+        const NamedShape* ns = nullptr;
+        double V = 0.0, size = 0.0;      // volume; diagonal of the bounding box, the length its tolerance is taken of
+        std::array<double, 3> centre{}, lo{}, hi{};
     };
-    std::vector<PerShape> per; per.reserve(shapes.size());
+    const auto centreOf = [](const TopoDS_Shape& shape) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        const gp_Pnt c = props.CentreOfMass();
+        return std::array<double, 3>{c.X(), c.Y(), c.Z()};
+    };
+    std::vector<Part> parts;
     double V_total = 0.0;
     for (const auto& ns : shapes) {
-        PerShape ps;
-        ps.shape = &ns.shape;
-        ps.V     = shape_volume(ns.shape);
-        if (!ns.shape.IsNull()) {
-            Bnd_Box bb;
-            BRepBndLib::Add(ns.shape, bb);
-            if (!bb.IsVoid()) {
-                bb.Get(ps.bbmin[0], ps.bbmin[1], ps.bbmin[2],
-                       ps.bbmax[0], ps.bbmax[1], ps.bbmax[2]);
-                ps.bb_valid = true;
-            }
-        }
-        V_total += ps.V;
-        per.push_back(ps);
+        Part part{&ns, shape_volume(ns.shape)};
+        if (part.V <= 0.0) continue;
+        Bnd_Box bb;
+        BRepBndLib::Add(ns.shape, bb);
+        bb.Get(part.lo[0], part.lo[1], part.lo[2], part.hi[0], part.hi[1], part.hi[2]);
+        part.size = std::sqrt(bb.SquareExtent());
+        part.centre = centreOf(ns.shape);
+        V_total += part.V;
+        parts.push_back(part);
     }
-    if (V_total <= 0.0) return out;
-
+    if (parts.empty()) return out;
     const ShapeBBox bb = aggregate_bbox(shapes);
 
-    const std::array<SymmetryPlane, 3> planes = {
-        SymmetryPlane::XY, SymmetryPlane::YZ, SymmetryPlane::XZ};
-
-    for (SymmetryPlane p : planes) {
+    // A plane is a symmetry plane when every part is its own mirror image or has one: a part of the same role, winding and
+    // material. Balancing the whole assembly's volume instead (ABT #3820) accepted a primary on +x against an equal
+    // secondary on -x, and the cut then dropped a winding.
+    for (SymmetryPlane p : {SymmetryPlane::XY, SymmetryPlane::YZ, SymmetryPlane::XZ}) {
         SymmetryCandidate c;
         c.plane = p;
         const int axis = plane_normal_axis(p);
-        TopoDS_Shape pos_halfspace;  // built lazily on first straddling shape
-        bool pos_halfspace_built = false;
-
+        const auto mirrored = [&](std::array<double, 3> a, const std::array<double, 3>& b, double length) {
+            a[axis] = -a[axis];
+            return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tolerance * length;
+        };
+        const TopoDS_Shape halfspace = make_halfspace(p, SymmetryHalf::Positive, bb);
+        std::vector<const Part*> alone;   // the parts that are not their own mirror image
         double V_pos = 0.0;
-        for (const auto& ps : per) {
-            if (ps.V <= 0.0 || !ps.bb_valid) continue;
-            int side = classify_axis(ps.bbmin[axis], ps.bbmax[axis]);
-            if (side > 0) { V_pos += ps.V; continue; }
-            if (side < 0) { continue; }
-            if (!pos_halfspace_built) {
-                pos_halfspace = make_halfspace(p, SymmetryHalf::Positive, bb);
-                pos_halfspace_built = true;
+        for (const Part& part : parts) {
+            const int side = classify_axis(part.lo[axis], part.hi[axis]);
+            if (side != 0) {
+                if (side > 0) V_pos += part.V;
+                alone.push_back(&part);
+                continue;
             }
-            const TopoDS_Shape positivePart = mm::common(*ps.shape, pos_halfspace);   // ABT #3609: in the millimetre frame
-            if (positivePart.IsNull()) continue;
-            V_pos += shape_volume(positivePart);
+            const TopoDS_Shape positive = mm::common(part.ns->shape, halfspace);   // ABT #3609: in the millimetre frame
+            if (positive.IsNull())
+                throw std::runtime_error("analyze_symmetry: the cut of '" + part.ns->name + "' at the " + to_string(p) + " plane failed");
+            const double plus = shape_volume(positive), minus = part.V - plus;
+            V_pos += plus;
+            bool own = plus > 0.0 && minus > 0.0 && std::abs(plus - minus) <= tolerance * part.V;
+            if (own) {
+                const auto a = centreOf(positive);
+                std::array<double, 3> b{};
+                for (int i = 0; i < 3; ++i) b[i] = (part.V * part.centre[i] - plus * a[i]) / minus;
+                own = mirrored(a, b, part.size);
+            }
+            if (!own) alone.push_back(&part);
         }
         c.volume_plus  = V_pos;
-        c.volume_minus = V_total - V_pos;  // each shape's vol splits into the two halves
-        c.volume_asymmetry =
-            std::abs(c.volume_plus - c.volume_minus) /
-            std::max(V_total, 1e-30);
-        c.valid = c.volume_asymmetry < volume_tolerance;
+        c.volume_minus = V_total - V_pos;
+        c.volume_asymmetry = std::abs(c.volume_plus - c.volume_minus) / V_total;
+        std::vector<bool> taken(alone.size(), false);
+        for (std::size_t i = 0; i < alone.size() && c.broken_by.empty(); ++i) {
+            if (taken[i]) continue;
+            const Part& a = *alone[i];
+            std::size_t j = i + 1;
+            for (; j < alone.size(); ++j) {
+                const Part& b = *alone[j];
+                if (!taken[j] && a.ns->role == b.ns->role && a.ns->winding == b.ns->winding && a.ns->materialName == b.ns->materialName &&
+                    std::abs(a.V - b.V) <= tolerance * a.V && mirrored(a.centre, b.centre, a.size)) break;
+            }
+            if (j == alone.size()) c.broken_by = a.ns->name;
+            else taken[j] = true;
+        }
+        c.valid = c.broken_by.empty();
         out.candidates.push_back(c);
         if (c.valid) out.valid_planes.push_back(p);
     }
@@ -274,18 +288,17 @@ std::vector<NamedShape> cut_half_space(const NamedShape& in,
     }
     TopoDS_Shape halfspace = make_halfspace(plane, half, bbox);
     const TopoDS_Shape result = mm::common(in.shape, halfspace);   // ABT #3609: in the millimetre frame
-    if (result.IsNull()) return out;
+    if (result.IsNull())
+        throw std::runtime_error("cut_half_space: the cut of '" + in.name + "' at the " + to_string(plane) + " plane failed");
     const auto solids = flatten_solids(result);
     if (solids.empty()) return out;  // whole shape was on the other side
 
-    // ABT #1169: the role survives the cut — a half core piece is still a core piece.
-    if (solids.size() == 1) {
-        out.emplace_back(solids.front(), in.name, in.role);
-    } else {
-        for (std::size_t i = 0; i < solids.size(); ++i) {
-            out.emplace_back(solids[i],
-                             in.name + "_" + std::to_string(i), in.role);
-        }
+    // Everything the part carries (role, winding, material) survives the cut; the names of its solids do not, their number changes.
+    for (std::size_t i = 0; i < solids.size(); ++i) {
+        out.push_back(in);
+        out.back().shape = solids[i];
+        out.back().partNames.clear();
+        if (solids.size() > 1) out.back().name += "_" + std::to_string(i);
     }
     return out;
 }
@@ -399,14 +412,17 @@ std::array<int, 3> parse_side_spec(const std::string& spec) {
 std::vector<NamedShape> apply_symmetry(const std::vector<NamedShape>& in,
                                        int nPlanes) {
     if (nPlanes <= 0 || in.empty()) return in;
-    if (nPlanes > 3) nPlanes = 3;
-    SymmetryResult res = analyze_symmetry(in);
-    if (res.valid_planes.empty()) return in;
-    std::vector<std::pair<SymmetryPlane, SymmetryHalf>> cuts;
-    for (int i = 0; i < nPlanes && i < static_cast<int>(res.valid_planes.size()); ++i) {
-        cuts.emplace_back(res.valid_planes[i], SymmetryHalf::Positive);
+    const SymmetryResult res = analyze_symmetry(in);
+    if (nPlanes > static_cast<int>(res.valid_planes.size())) {
+        std::string why;
+        for (const auto& c : res.candidates)
+            if (!c.valid) why += std::string("; ") + to_string(c.plane) + ": '" + c.broken_by + "' has no mirror image";
+        throw Refusal(RefusalReason::FewerSymmetryPlanesThanAsked,
+                      "apply_symmetry: " + std::to_string(nPlanes) + " symmetry cut(s) asked and the part has " +
+                          std::to_string(res.valid_planes.size()) + " symmetry plane(s)" + why);
     }
-    if (cuts.empty()) return in;
+    std::vector<std::pair<SymmetryPlane, SymmetryHalf>> cuts;
+    for (int i = 0; i < nPlanes; ++i) cuts.emplace_back(res.valid_planes[i], SymmetryHalf::Positive);
     ShapeBBox bb = aggregate_bbox(in);
     return cut_to_region(in, cuts, bb);
 }

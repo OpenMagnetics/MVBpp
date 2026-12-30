@@ -28,7 +28,8 @@ struct SymmetryCandidate {
     double volume_plus  = 0.0;    // ∫ over positive half [m³]
     double volume_minus = 0.0;    // ∫ over negative half [m³]
     double volume_asymmetry = 1.0; // |V+ - V-| / V_total
-    bool   valid = false;          // asymmetry < tolerance
+    std::string broken_by;         // the first part without a mirror image; empty when the plane is valid
+    bool   valid = false;          // every part has its mirror image
 };
 
 struct SymmetryResult {
@@ -45,14 +46,14 @@ struct ShapeBBox {
 
 ShapeBBox aggregate_bbox(const std::vector<NamedShape>& shapes);
 
-// Geometric symmetry test — for each of {XY, YZ, XZ}, intersects every
-// shape with a half-space box on both sides and compares volumes. A plane
-// is valid when |V_+ - V_-| / V_total < volume_tolerance.
+// Geometric symmetry test for each of {XY, YZ, XZ}. A plane is valid when every part is its own mirror image or has one among
+// the parts of its role, winding and material: equal volumes and mirrored centroids, within `tolerance` of the part's volume
+// and of its bounding diagonal. Throws when a cut fails.
 //
 // Pure geometry: has no knowledge of FEM concepts (winding axis, ports,
 // etc.). Consumers apply domain-specific filters on the returned planes.
 SymmetryResult analyze_symmetry(const std::vector<NamedShape>& shapes,
-                                double volume_tolerance = 1e-3);
+                                double tolerance = 1e-3);
 
 // Cut a single named shape to one half-space of the given plane. Returns a
 // vector because a boolean Common against a half-space can yield multiple
@@ -104,7 +105,8 @@ std::vector<NamedShape> filter_by_side(const std::vector<NamedShape>& in,
 std::array<int, 3> parse_side_spec(const std::string& spec);
 
 // Apply N detected symmetry planes (in the order returned by
-// analyze_symmetry).  N=0 returns input unchanged.  Always keeps the
+// analyze_symmetry).  N=0 returns input unchanged; fewer planes than N is a
+// Refusal (FewerSymmetryPlanesThanAsked), never a larger piece than asked.  Always keeps the
 // SymmetryHalf::Positive side of each cut.
 std::vector<NamedShape> apply_symmetry(const std::vector<NamedShape>& in,
                                        int nPlanes);

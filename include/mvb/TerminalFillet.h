@@ -29,6 +29,13 @@ namespace mvb {
 // and four corners MKF planned round (need 0.183500 mm, room 0.183500 mm) were drawn sharp and reported as findings.
 constexpr double kLegFitSlack = 1e-12;
 
+// A SHARP CORNER TAKES ITS LEGS TOO (ABT #3807): the mitre's inner side reaches wireRadius tan(turn / 2) along each leg, and
+// a bend at the leg's other end that leaves less than that runs into the straight beyond the sharp corner. Corner k joins
+// legs k - 1 and k; tanLen[k] is what its bend takes of each (0: sharp), halfTan[k] the tangent of half its turn (0: none).
+// Returns a bent corner that crowds a sharp neighbour, or 0. The caller draws it sharp and asks again.
+size_t bendCrowdingSharpCorner(const std::vector<double>& len, const std::vector<double>& halfTan,
+                               const std::vector<double>& tanLen, double wireRadius);
+
 // Fillets every terminal corner in `prims` -- an exact-helix "(terminal stub)" SPIRAL adjacent to a
 // "lead seg" SEG, in either order -- in place. Returns how many corners were filleted. Throws,
 // naming the corner, when a fillet with radius >= minBend does not fit.

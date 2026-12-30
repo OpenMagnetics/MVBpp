@@ -173,6 +173,8 @@ OpenMagnetics::Magnetic parseEnriched(const std::string& json_str) {
                 OpenMagnetics::Magnetic om;
                 om.set_core(core);
                 om.set_coil(coil);
+                if (j.contains("shunts"))   // ABT #3830
+                    om.set_shunts(j.at("shunts").get<std::optional<std::vector<MAS::MagneticShunt>>>());
                 return om;
             }
         } catch (const std::exception& e) {

@@ -11,12 +11,22 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <gp_Pnt.hxx>
+#include <numbers>
+#include "mvb/MillimetreFrame.h"
+#include "mvb/shapes/ShapeBuilder.h"
+#include "mvb/shapes/ShapeDrumSemishielded.h"
 #include "mvb/MagneticBuilder.h"
 #include "mvb/Utils.h"
 #include "MAS.hpp"
 #include "constructive_models/Magnetic.h"
 #include "constructive_models/Core.h"
 #include "support/Exceptions.h"
+#include "support/Utils.h"
 #include <nlohmann/json.hpp>
 #include <Standard_Failure.hxx>
 #include <BRepGProp.hxx>
@@ -478,4 +488,53 @@ TEST_CASE("A gap already cut by an overlapping neighbour is not a missing gap",
     REQUIRE(pieces.size() == 2);
     // cutting the same slab twice leaves exactly the geometry cutting it once does
     CHECK(total_volume(pieces) == Catch::Approx(singleCutVolume));
+}
+
+// ABT #3818: what stands in a gap's slab after it is cut, against the post's own section. EPX's oblong post (F wide, K + F/2
+// deep) kept ferrite at both ends of its gap, and a gap MKF places in the wall behind the post was cut in the post instead.
+TEST_CASE("An EP or EPX gap takes the whole post, or the whole outer wall, and nothing else (ABT #3818)", "[gapping][abt3818]") {
+    const std::string name = GENERATE("EP 13", "EPX 7");
+    CAPTURE(name);
+    const auto shape = OpenMagnetics::find_core_shape_by_name(name);
+    const auto dims = mvb::flatten_dimensions(*shape.get_dimensions());
+    const double f = dims.at("F");
+    double post = std::numbers::pi * f * f / 4.0;
+    if (shape.get_family() == MAS::CoreShapeFamily::EPX) post += f * (dims.at("K") - f / 2.0);
+    const auto builder = mvb::shapes::createShapeBuilder(shape.get_family(), "", 0);
+    const TopoDS_Shape piece = builder->buildPiece(shape);
+    const double gap = 0.2e-3;
+    // The piece hangs from its parting plane, y = 0. Half the gap's height, clear of both its faces.
+    const TopoDS_Shape slab = BRepPrimAPI_MakeBox(gp_Pnt(-0.1, -0.75 * gap, -0.1), gp_Pnt(0.1, -0.25 * gap, 0.1)).Shape();
+    const auto ferriteIn = [&](const TopoDS_Shape& cut) {
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(mvb::mm::common(cut, slab), props);
+        return props.Mass() / (gap / 2.0);
+    };
+    const double whole = ferriteIn(piece);
+    REQUIRE(whole > 1.5 * post);   // there is a wall beside the post
+    MAS::Machining machining;
+    machining.set_length(gap);
+    machining.set_coordinates({0.0, -gap / 2.0, 0.0});
+    CHECK(ferriteIn(builder->applyMachining(piece, machining, dims)) == Catch::Approx(whole - post).epsilon(1e-6));
+    machining.set_coordinates({0.0, -gap / 2.0, -dims.at("E") / 2.0 - 0.5e-3});
+    CHECK(ferriteIn(builder->applyMachining(piece, machining, dims)) == Catch::Approx(post).epsilon(1e-6));
+}
+
+TEST_CASE("A semishielded drum's shell stands at the height of its drum (ABT #3819)", "[gapping][abt3819]") {
+    const auto shape = OpenMagnetics::find_core_shape_by_name("DR 8x3.9x3.75 + shell 8x8x4.2");
+    const auto dims = mvb::flatten_dimensions(*shape.get_dimensions());
+    const TopoDS_Shape drum = mvb::shapes::createShapeBuilder(shape.get_family(), "", 0)->buildPiece(shape);
+    const auto middle = [](const TopoDS_Shape& s, double& height) {
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(s, box, false, false);
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        height = y1 - y0;
+        return (y0 + y1) / 2.0;
+    };
+    double drumHeight = 0.0, shellHeight = 0.0;
+    const double drumMiddle = middle(drum, drumHeight);
+    CHECK(middle(mvb::shapes::buildSemishieldedShell(dims, drum, 0), shellHeight) == Catch::Approx(drumMiddle).margin(1e-6));
+    CHECK(drumHeight == Catch::Approx(dims.at("B")).margin(1e-6));
+    CHECK(shellHeight == Catch::Approx(dims.at("L")).margin(1e-6));
 }

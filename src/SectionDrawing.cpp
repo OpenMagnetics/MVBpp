@@ -594,7 +594,8 @@ TopoDS_Shape buildFusedCore(const OpenMagnetics::Magnetic& magnetic, int corePol
     TopoDS_Shape core = pieces[0].shape;
     for (size_t i = 1; i < pieces.size(); ++i) {
         const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
-        if (!fused.IsNull()) core = fused;
+        if (fused.IsNull()) throw std::runtime_error("SectionDrawing: the core's parts could not be fused for the drawing");
+        core = fused;
     }
     return core;
 }
@@ -816,14 +817,16 @@ static std::string drawDimensionedViewImpl(const OpenMagnetics::Magnetic& magnet
         TopoDS_Shape core = pieces[0].shape;
         for (size_t i = 1; i < pieces.size(); ++i) {
             const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
-            if (!fused.IsNull()) core = fused;
+            if (fused.IsNull()) throw std::runtime_error("SectionDrawing: the core's parts could not be fused for the drawing");
+            core = fused;
         }
         // ABT #1170: fuse the shims in for the FRONT section only (see above). Their
         // rectangles then come out of the same sectioning pass as the core's, so they land in
         // the same projection, the same units and the same bbox as everything else.
         for (const auto& s : spacers) {
             const TopoDS_Shape fused = mm::fuse(core, s.shape);   // ABT #3609: in the millimetre frame
-            if (!fused.IsNull()) core = fused;
+            if (fused.IsNull()) throw std::runtime_error("SectionDrawing: the core's parts could not be fused for the drawing");
+            core = fused;
         }
         if (isToroidalCore) {
             // Section perpendicular to the hole axis (Y) → the XZ plane cuts the
@@ -863,7 +866,8 @@ static std::string drawDimensionedViewImpl(const OpenMagnetics::Magnetic& magnet
         TopoDS_Shape core = pieces[0].shape;
         for (size_t i = 1; i < pieces.size(); ++i) {
             const TopoDS_Shape fused = mm::fuse(core, pieces[i].shape);   // ABT #3609: in the millimetre frame
-            if (!fused.IsNull()) core = fused;
+            if (fused.IsNull()) throw std::runtime_error("SectionDrawing: the core's parts could not be fused for the drawing");
+            core = fused;
         }
         auto edges = SectionBuilder::sectionCore(core, SectionPlane::XY);
         if (edges.IsNull())
@@ -1079,7 +1083,7 @@ std::string SectionDrawing::drawView(
             ? ns.shape
             : BRepBuilderAPI_Transform(ns.shape, shift).Shape();
         TopoDS_Shape edges = SectionBuilder::sectionCore(shifted, sp);
-        if (edges.IsNull()) continue;
+        if (edges.IsNull()) throw std::runtime_error("SectionDrawing::drawView: the section of '" + ns.name + "' failed");
         for (TopExp_Explorer exp(edges, TopAbs_EDGE); exp.More(); exp.Next()) {
             bb.Add(allEdges, exp.Current());
             any = true;

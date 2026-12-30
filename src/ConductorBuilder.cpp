@@ -3738,7 +3738,7 @@ TopoDS_Shape emitRectColumn(const ConductorPath& path) {
                         int nsol = 0;
                         for (TopExp_Explorer e(f.Shape(), TopAbs_SOLID); e.More(); e.Next()) ++nsol;
                         const double m = lvol2(f.Shape());
-                        if (nsol == 1 && m >= 0.97 * accMass + 0.5 * mt &&
+                        if (nsol == 1 && m - accMass >= 0.5 * mt &&   // the piece is in it (ABT #3805)
                             BRepCheck_Analyzer(f.Shape()).IsValid()) {
                             acc = f.Shape(); accMass = m; ++accCount; welded = true;
                         }
@@ -7420,6 +7420,14 @@ void appendFilletedPolyline(std::vector<Primitive>& out, const std::vector<gp_Pn
                              need * 1e3, roomBefore * 1e3, roomAfter * 1e3);
         }
     }
+    if (rounded && !deferLeadCorners && !(dragback && deferDragbackCorners))
+        while (const size_t i = bendCrowdingSharpCorner(len, halfTan, tanLen, wireRadius)) {
+            tanLen[i] = 0.0;
+            finding(FindingKind::SharpCornerBendDoesNotFit, owner.empty() ? labelPrefix : owner)
+                << "corner " << i << " of '" << labelPrefix << "' (at " << p[i].X() << ", " << p[i].Y() << ", " << p[i].Z()
+                << " m): MKF's bend of " << bTarget
+                << " m leaves the sharp corner at the leg's other end no room for its mitre; it is drawn sharp too\n";
+        }
 
     auto pushSeg = [&](const gp_Pnt& a, const gp_Pnt& b, size_t idx) {
         if (a.Distance(b) < 1e-12) return;
@@ -13476,6 +13484,20 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             // every layer an extra wire OD outward (Alf's E16: 1.710 mm between layer faces for
             // a 0.855 mm wire) and split the link into a step plus a riser — the bump.
             if (r.levelLink) continue;
+            // MKF planned the clearance over this return at its own ride (ConnectionRideLevel::height, the wire's RADIAL
+            // depth); r.diam is the wire's narrow side. Where they differ (a wire wound on edge) the drawing would lay the
+            // outer copper closer to the return than MKF did (ABT #3813).
+            {
+                const OpenMagnetics::ConnectionRideLevel* planned = nullptr;
+                const double laneRadius = r.dstZ - rectHalfD + conductorRectHalfW[r.ci];   // MKF counts from the axis along x, dstZ along z
+                for (const auto& lv : connectionLayout.rideLevels)
+                    if (lv.side == r.side && std::abs(lv.radius - laneRadius) <= 0.5 * lv.height) { planned = &lv; break; }
+                if (planned == nullptr || planned->height > r.diam + 1e-9)
+                    throw std::runtime_error("ConductorBuilder: the turns over the return '" + conductors[r.ci].turns[r.trans]->get_name() +
+                                             "' would ride " + std::to_string(r.diam * 1e3) + " mm; " +
+                                             (planned ? "MKF plans " + std::to_string(planned->height * 1e3) + " mm there"
+                                                      : std::string("MKF lays no ride level there")));
+            }
             auto& levels = rectRideLevels[r.side];
             bool merged = false;
             for (auto& lv : levels) {
@@ -22989,7 +23011,8 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
             return std::sqrt(g2);
         };
         const bool linkDiag = std::getenv("MVB_LEAD_DIAG") != nullptr;
-        for (int round = 0; round < 64; ++round) {
+        for (int round = 0;; ++round) {   // ends: every round but the last lowers a cap, and no cap goes below its group's floor
+            std::string touching;         // a link no step of which clears (ABT #3809: it was drawn into the other copper, unsaid)
             std::vector<ConductorPath> rounded = paths;
             std::vector<std::map<std::string, std::pair<int, int>>> steps(paths.size());
             for (size_t qi = 0; qi < rounded.size(); ++qi) {
@@ -23074,12 +23097,21 @@ std::vector<NamedShape> buildAllImplOnce(const CoilT& coil,
                         std::fprintf(stderr, "[link-veto] round %d: %s '%s' (step %d) does not clear %s '%s'%s\n", round,
                                      paths[pi].name.c_str(), arc.label.c_str(), st->second.first, paths[blockerPath].name.c_str(),
                                      blocker->label.c_str(), canLower ? "" : "; no tighter step fits every parallel");
-                    if (!canLower) continue;
+                    if (!canLower) {
+                        if (touching.empty())
+                            touching = "'" + arc.label + "' of " + paths[pi].name + " against '" + blocker->label + "' of " + paths[blockerPath].name;
+                        continue;
+                    }
                     auto [it, fresh] = lowerTo.try_emplace(group, st->second.first - 1);
                     if (!fresh) it->second = std::min(it->second, st->second.first - 1);
                 }
             }
-            if (lowerTo.empty()) break;
+            if (lowerTo.empty()) {
+                if (!touching.empty())
+                    refuseCollision("ConductorBuilder: a layer link does not clear the other copper at any step its parallels "
+                                    "share: " + touching);
+                break;
+            }
             for (const auto& [group, step] : lowerTo) linkStepCap[group] = step;
         }
     }
@@ -23552,6 +23584,7 @@ smoothLinksOf(p, pi);
                 p.isRectangular ? rectTubeOutline(p.wireWidth, p.wireHeight, p.wireCornerRadius, kDrawingAngularStep)
                                 : roundTubeOutline(p.wireRadius, kDrawingAngularStep);
             out.push_back({displayTube(displayPiecesOf(p), outline, kDrawingAngularStep), p.name, {}, Role::Turn});
+            out.back().winding = p.winding;
             continue;
         }
         TopoDS_Shape cond =
@@ -23673,6 +23706,7 @@ smoothLinksOf(p, pi);
             }
         }
         out.push_back({cond, p.name, std::move(partNames), Role::Turn});   // ABT #1169
+        out.back().winding = p.winding;
         // A foil lead in the bobbin's cutter build is MKF's axial lead: it leaves THROUGH the
         // flange (AxialLead::end lies past the end face), so it pierces the bobbin.
         if (opts.cutterOnly && p.isFoil && p.leadOnlyTerminal >= 0) out.back().piercesBobbin = true;

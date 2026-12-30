@@ -524,6 +524,9 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         const std::string region =
             region_for_role(role == "pin" ? "bobbin" : (role == "winding" ? "turn" : role),
                             winding, index, turnRegion);
+        // ABT #3793: a section that does not close into a face gives no region, and the part's current or iron would be missing.
+        if (!TopExp_Explorer(ns.shape, TopAbs_FACE).More())
+            throw std::runtime_error("mesh_from_mas: the section of '" + ns.name + "' does not close into a face");
         for (TopExp_Explorer ex(ns.shape, TopAbs_FACE); ex.More(); ex.Next()) {
             GProp_GProps gp; BRepGProp::SurfaceProperties(TopoDS::Face(ex.Current()), gp);
             const gp_Pnt c = gp.CentreOfMass();

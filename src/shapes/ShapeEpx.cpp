@@ -32,6 +32,10 @@ TopoDS_Face ShapeEpx::buildProfile(const std::map<std::string, double>& dims) co
     return BRepBuilderAPI_MakeFace(poly.Wire()).Face();
 }
 
+double ShapeEpx::postDepth(const std::map<std::string, double>& dims) const {
+    return required(dims, "K") + required(dims, "F") / 2.0;
+}
+
 TopoDS_Shape ShapeEpx::buildWindingWindow(const std::map<std::string, double>& dims) const {
     const double b = required(dims, "B");
     const double c = required(dims, "C");

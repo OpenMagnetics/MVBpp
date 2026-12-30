@@ -1,3 +1,7 @@
+#include <numbers>
+#include <cmath>
+#include <Bnd_Box.hxx>
+#include <BRepBndLib.hxx>
 #include <stdexcept>
 #include "mvb/shapes/ShapeEp.h"
 #include "mvb/Utils.h"
@@ -79,12 +83,11 @@ TopoDS_Shape ShapeEp::buildWindingWindow(const std::map<std::string, double>& di
     return ww;
 }
 
-// EP center column is round (diameter F). The generic gap cutter (ShapeBuilder::
-// applyMachining) sizes the center-column tool depth to C, a rectangular-column
-// assumption; for EP, C >> F, so the box reaches past the round post into the closed pot
-// back wall and clips the column corner at the -Z face. Size the cutter to F instead so
-// it matches the round column exactly (its corners then fall in the bore = air, harmless).
-// Side-column gaps (not used by round EP) defer to the generic handler.
+// The gap knives of an EP or EPX piece (ABT #3818). The centre gap takes the whole post: F wide and postDepth deep (F for EP's
+// round post, K + F/2 for EPX's oblong one); the box's corners must fall in the bore, which is checked. A gap MKF places at
+// x = 0 behind the post ({0, y, -z}, its one LATERAL column) is the outer wall's: everything at that height except the post.
+double ShapeEp::postDepth(const std::map<std::string, double>& dims) const { return required(dims, "F"); }
+
 TopoDS_Shape ShapeEp::applyMachining(const TopoDS_Shape& piece,
                                      const MAS::Machining& machining,
                                      const std::map<std::string, double>& dims) const {
@@ -92,14 +95,29 @@ TopoDS_Shape ShapeEp::applyMachining(const TopoDS_Shape& piece,
     if (coords.size() < 2) return piece;
     const double gapLength = machining.get_length();
     if (std::abs(gapLength) < 1e-12) return piece;       // zero-gap no-op
-    const double xCoord = coords[0];
+    const double xCoord = coords[0], yCoord = coords[1];
     if (std::abs(xCoord) >= 1e-12)
         return ShapeBuilder::applyMachining(piece, machining, dims);  // side column
-    const double f = required(dims, "F");
-    TopoDS_Shape tool = makeBox(f, gapLength, f);         // F (width) x gap x F (round depth)
-    tool = translate_shape(tool, 0.0, coords[1], 0.0);
+    const double f = required(dims, "F"), e = required(dims, "E");
+    // A corner of the post's box stands F/2 to the side and F/2 beyond the centre of the post's round end.
+    if (!(std::numbers::sqrt2 * f < e))
+        throw std::runtime_error("applyMachining: the bore of '" + m_shapeName + "' (E = " + std::to_string(e) +
+                                 ") leaves no room for the knife of its post (F = " + std::to_string(f) + ")");
+    TopoDS_Shape tool;
+    if (coords.size() > 2 && std::abs(coords[2]) >= 1e-12) {
+        Bnd_Box bb;
+        BRepBndLib::Add(piece, bb);
+        const double over = 1e-3;   // past every outer face, and off the parting plane, as the other shapes' side knives
+        const double reach = 2.0 * (std::sqrt(bb.SquareExtent()) + over);
+        const TopoDS_Shape slab = makeBox(reach, gapLength + over, reach);
+        tool = mm::cut(slab, makeBox(f, gapLength + 2.0 * over, postDepth(dims)));
+        if (tool.IsNull()) throw std::runtime_error("applyMachining: the outer wall's knife minus the post failed");
+        tool = translate_shape(tool, 0.0, yCoord + (yCoord > 0 ? -over : over) / 2.0, 0.0);
+    } else {
+        tool = translate_shape(makeBox(f, gapLength, postDepth(dims)), 0.0, yCoord, 0.0);
+    }
     const TopoDS_Shape cutter = mm::cut(piece, tool);
-    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(coords[0]) + " y=" + std::to_string(coords[1]) + " length=" + std::to_string(gapLength));
+    if (cutter.IsNull()) throw std::runtime_error("applyMachining: the gap cut did not complete (OCCT boolean failed) at x=" + std::to_string(xCoord) + " y=" + std::to_string(yCoord) + " length=" + std::to_string(gapLength));
     return cutter;
 }
 

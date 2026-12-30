@@ -213,7 +213,7 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
     // viz, and fusing curved booleans per turn is prohibitively slow); sectioning the whole
     // compound merged edges across the unfused gaps and they never closed into faces, so each
     // turn produced 0 cross-sections instead of two (one inner, one outer).
-    auto sectionOneSolid = [&pln](const TopoDS_Shape& solid, std::vector<TopoDS_Shape>& children) {
+    auto sectionOneSolid = [&pln](const TopoDS_Shape& solid, const std::string& name, std::vector<TopoDS_Shape>& children) {
         const TopoDS_Shape edgesShape = mvb::mm::inMillimetres([&](const mvb::mm::Frame& frame) {   // ABT #3609
             BRepAlgoAPI_Section section(frame(solid), frame.pln(pln), Standard_False);
             section.ComputePCurveOn1(Standard_True);
@@ -221,7 +221,7 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
             section.Build();
             return section.IsDone() ? section.Shape() : TopoDS_Shape();
         });
-        if (edgesShape.IsNull()) return;
+        if (edgesShape.IsNull()) throw std::runtime_error("cut2DFaces: the section of '" + name + "' failed");
 
         Handle(TopTools_HSequenceOfShape) edgeSeq = new TopTools_HSequenceOfShape();
         for (TopExp_Explorer exp(edgesShape, TopAbs_EDGE); exp.More(); exp.Next())
@@ -281,7 +281,8 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
                     BRepClass_FaceClassifier cls(face[i], pt[j], 1e-7);
                     if (cls.State() != TopAbs_IN) continue;
                     const TopoDS_Shape cut = mvb::mm::cut(result, face[j]);   // ABT #3609
-                    if (!cut.IsNull()) result = cut;
+                    if (cut.IsNull()) throw std::runtime_error("cut2DFaces: the hole of '" + name + "'s section could not be cut");
+                    result = cut;
                 }
                 children.push_back(result);
             }
@@ -301,9 +302,9 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
         bool anySolid = false;
         for (TopExp_Explorer e(ns.shape, TopAbs_SOLID); e.More(); e.Next()) {
             anySolid = true;
-            sectionOneSolid(e.Current(), children);
+            sectionOneSolid(e.Current(), ns.name, children);
         }
-        if (!anySolid) sectionOneSolid(ns.shape, children);
+        if (!anySolid) sectionOneSolid(ns.shape, ns.name, children);
         if (children.empty()) continue;
 
         // Deduplicate coincident cross-sections: when the section plane grazes a JOINT between
@@ -314,6 +315,8 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
             std::vector<TopoDS_Shape> uniq;
             std::vector<std::array<double, 4>> seen;   // cx, cy, cz, area
             for (const auto& ch : children) {
+                // An open wire or a bare edge has no area to tell it by (ABT #3834): each one is kept.
+                if (ch.ShapeType() != TopAbs_FACE && ch.ShapeType() != TopAbs_COMPOUND) { uniq.push_back(ch); continue; }
                 GProp_GProps g; BRepGProp::SurfaceProperties(ch, g);
                 const double a = std::abs(g.Mass());
                 const gp_Pnt c = g.CentreOfMass();
@@ -331,10 +334,16 @@ std::vector<NamedShape> SectionBuilder::cut2DFaces(const std::vector<NamedShape>
         // Emit one NamedShape per child so STEPCAFControl_Writer attaches the source name to
         // every product. Multi-face sections get a suffix so each is uniquely identifiable.
         if (children.size() == 1) {
-            out.push_back(NamedShape{children[0], ns.name, ns.role});   // ABT #1169
+            out.push_back(ns);   // ABT #1169: role, winding and material too
+            out.back().shape = children[0];
+            out.back().partNames.clear();
         } else {
-            for (std::size_t k = 0; k < children.size(); ++k)
-                out.push_back(NamedShape{children[k], ns.name + "_" + std::to_string(k), ns.role});
+            for (std::size_t k = 0; k < children.size(); ++k) {
+                out.push_back(ns);
+                out.back().shape = children[k];
+                out.back().name += "_" + std::to_string(k);
+                out.back().partNames.clear();
+            }
         }
     }
 

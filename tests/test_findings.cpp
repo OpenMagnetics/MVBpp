@@ -235,3 +235,50 @@ TEST_CASE("A layout outside its window whose drawing fails is refused as RealWin
         CHECK(log.count(mvb::FindingKind::RealWindingLayoutOutsideWindow) == 1);
     }
 }
+
+// ABT #3807: a bend was let take a leg up to the VERTEX of the sharp corner at its other end, whose mitre reaches
+// wireRadius tan(turn / 2) back along that leg: the straight beyond the sharp corner ran into the bend (0.02-0.04 mm3).
+TEST_CASE("A bend leaves the sharp corner beside it the room its mitre takes (ABT #3807)", "[cornerfit][abt3807]") {
+    const double r = 0.5e-3, bend = 0.55e-3;
+    const auto straight = [](const gp_Pnt& a, const gp_Pnt& b, const std::string& label, bool dragback) {
+        mvb::Primitive p;
+        p.kind = mvb::Primitive::SEG;
+        p.seg = {a, b};
+        p.label = label;
+        p.isConnection = dragback;
+        p.isLead = !dragback;
+        return p;
+    };
+    SECTION("inside a return: the first leg holds no bend, the second only one without a mitre beside it") {
+        const auto run = [&](double second) {
+            const gp_Pnt a(0, 0, 0), b(0.8 * bend, 0, 0), c(0.8 * bend, 0, second), d(0.8 * bend, 6e-3, second);
+            return std::vector<mvb::Primitive>{straight(a, b, "x (dragback) seg 0", true), straight(b, c, "x (dragback) seg 1", true),
+                                               straight(c, d, "x (dragback) seg 2", true)};
+        };
+        auto crowded = run(1.2 * bend);
+        CHECK(mvb::filletDragbackInteriorCorners(crowded, bend, r, "crowded") == 0);
+        auto roomy = run(bend + r);   // exactly the bend and the mitre
+        CHECK(mvb::filletDragbackInteriorCorners(roomy, bend, r, "roomy") == 1);
+    }
+    SECTION("at a terminal: a lead's leg between its turn and a sharp corner") {
+        const auto chain = [&](double leg) {
+            const double degree = std::numbers::pi / 180.0;
+            mvb::Primitive s;
+            s.kind = mvb::Primitive::SPIRAL;
+            s.label = "wrap (terminal stub)";
+            auto& q = s.spiral;
+            q.cz = -0.000639;
+            q.r0 = q.r1 = 0.00866075;
+            q.az0 = 104.927639170 * degree;
+            q.az1 = 300.0 * degree;
+            q.y0 = -0.006776741932;
+            q.y1 = -0.0035;
+            const gp_Pnt a(q.r0 * std::cos(q.az0), q.y0, q.cz - q.r0 * std::sin(q.az0)), c(a.X(), a.Y() - leg, a.Z()), t(a.X(), c.Y(), -0.0161);
+            return std::vector<mvb::Primitive>{straight(t, c, "entrance lead seg 1", false), straight(c, a, "entrance lead seg 0", false), s};
+        };
+        auto crowded = chain(0.70e-3);
+        CHECK(mvb::filletTerminalCorners(crowded, bend, r, "crowded") == 0);
+        auto roomy = chain(2.4765e-3);
+        CHECK(mvb::filletTerminalCorners(roomy, bend, r, "roomy") == 1);
+    }
+}

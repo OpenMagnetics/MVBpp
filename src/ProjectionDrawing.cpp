@@ -122,9 +122,8 @@ std::string ProjectionDrawing::drawCutawaySection(
     }
 
     const TopoDS_Shape common = mm::common(shape, cutter);   // ABT #3609: in the millimetre frame
-    TopoDS_Shape far = !common.IsNull() ? common : shape;
-
-    return drawProjection(far, plane, width_px, margin_px,
+    if (common.IsNull()) throw std::runtime_error("drawCutawaySection: the cutaway failed");
+    return drawProjection(common, plane, width_px, margin_px,
                            stroke_width, stroke_color);
 }
 
@@ -146,7 +145,8 @@ std::string ProjectionDrawing::drawCutawaySection(
         TopoDS_Shape cutter = farHalfBox(s, plane, section_offset);
         if (cutter.IsNull()) { cut.push_back(s); continue; }
         const TopoDS_Shape common = mm::common(s, cutter);   // ABT #3609: in the millimetre frame
-        cut.push_back(!common.IsNull() ? common : s);
+        if (common.IsNull()) throw std::runtime_error("drawCutawaySection: the cutaway of a part failed");
+        cut.push_back(common);
     }
     return drawProjection(cut, plane, width_px, margin_px,
                            stroke_width, stroke_color);

@@ -350,6 +350,30 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
     if (const char* pj = std::getenv("OMFEM_INTERSECT_JOBS")) poolJobs = std::max(1, std::atoi(pj));
     struct InFlight { size_t a, b; PendingCommon pc; };
     std::vector<InFlight> inFlight;
+    // A pair whose boolean proves nothing is decided by the independent proof: each solid's surface is mesh-sampled, stepped
+    // half a micron inward and classified against the other. A pair neither way could be sampled stays UNPROVEN.
+    const auto decideBySampling = [&](size_t a, size_t b, const std::string& why) {
+        const double defl = 1e-3;   // 1 um in the mm frame
+        const SampleResult ab = sampledInterpenetration(parts[a].shape, parts[b].shape, defl);
+        const SampleResult ba = ab.found ? SampleResult{} : sampledInterpenetration(parts[b].shape, parts[a].shape, defl);
+        const std::string pair = "'" + parts[a].name + "' vs '" + parts[b].name + "'";
+        if (ab.found || ba.found) {
+            const gp_Pnt where = ab.found ? ab.where : ba.where;
+            const Mat ma = classify(parts[a].name), mb = classify(parts[b].name);
+            ++overlaps;
+            if (ma == Mat::Copper && mb == Mat::Copper) ++copperOverlaps;
+            if (ma == Mat::Core || mb == Mat::Core) ++coreOverlaps;
+            if (worstVolume <= 0) worstPair = parts[a].name + " vs " + parts[b].name;
+            std::cout << "[intersect] OVERLAP [" << matName(ma) << "/" << matName(mb) << "] (" << why << "; proven by point sampling at ("
+                      << where.X() << "," << where.Y() << "," << where.Z() << ")): " << pair << "\n";
+        } else if (!ab.ran || !ba.ran || ab.points == 0 || ba.points == 0) {
+            ++crashedPairs;
+            std::cout << "[intersect] UNPROVEN (" << why << "; the pair could not be sampled): " << pair << "\n";
+        } else {
+            ++artifacts;
+            std::cout << "[intersect] boolean artefact (" << why << "; point sampling finds no interpenetration): " << pair << "\n";
+        }
+    };
     for (size_t next = 0; next < candidates.size() || !inFlight.empty();) {
         while (next < candidates.size() && (int)inFlight.size() < poolJobs) {
             const auto [na, nb] = candidates[next];
@@ -362,7 +386,10 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
                 std::cerr << "[intersect.trace] '" << parts[na].name << "' x '" << parts[nb].name
                           << "'" << std::endl;
             InFlight f{na, nb, spawnCommon(parts[na].shape, parts[nb].shape)};
-            if (f.pc.pid < 0) { --pairsTested; continue; }   // spawn failed; drop loudly below
+            if (f.pc.pid < 0) {   // no process or pipe to be had: decided here, never dropped (ABT #3797)
+                decideBySampling(na, nb, "no child process for the boolean");
+                continue;
+            }
             inFlight.push_back(f);
         }
         if (inFlight.empty()) break;
@@ -423,8 +450,7 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
                 continue;
             }
             if (!cr.ok) {
-                std::cout << "[intersect] WARN boolean failed: '" << parts[a].name << "' vs '"
-                          << parts[b].name << "'\n";
+                decideBySampling(a, b, "boolean failed");
                 continue;
             }
             const double volume = cr.volume;
@@ -442,8 +468,15 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
                 const bool insideA = classifyA.State() == TopAbs_IN || classifyA.State() == TopAbs_ON;
                 const bool insideB = classifyB.State() == TopAbs_IN || classifyB.State() == TopAbs_ON;
                 if (!insideA || !insideB) {
-                    ++artifacts;
-                    continue;   // boolean artefact, not geometry
+                    // Or a real common that is a ring or an arc: its centroid is in the hole (ABT #3797: a turn sunk
+                    // all round into its column was passed as clean). A film thinner than a contact stays a contact.
+                    if (std::cbrt(volume) < contactMm) {
+                        ++contacts;
+                        contactVolume = std::max(contactVolume, volume);
+                    } else {
+                        decideBySampling(a, b, "common's centroid lies outside a solid, " + std::to_string(volume) + " mm^3");
+                    }
+                    continue;
                 }
                 // A genuine common volume lies inside BOTH operands, so its bounding box lies
                 // inside the intersection of their boxes. OCCT returned, on the current
@@ -465,31 +498,7 @@ int audit_overlaps(std::vector<AuditPart>& parts, double toleranceMm3) {
                             cy0 >= std::max(ay0, by0) - slack && cy1 <= std::min(ay1, by1) + slack &&
                             cz0 >= std::max(az0, bz0) - slack && cz1 <= std::min(az1, bz1) + slack;
                         if (!inside) {
-                            // The boolean is garbage here, so it proves nothing either way.
-                            // Decide the pair by the independent proof: mesh-sample each solid's
-                            // surface, step half a micron inward, classify against the other.
-                            const double defl = 1e-3;   // 1 um in the mm frame
-                            const SampleResult sAB = sampledInterpenetration(parts[a].shape, parts[b].shape, defl);
-                            const SampleResult sBA = sampledInterpenetration(parts[b].shape, parts[a].shape, defl);
-                            if (sAB.found || sBA.found) {
-                                const gp_Pnt where = sAB.found ? sAB.where : sBA.where;
-                                std::cout << "[intersect] OVERLAP (boolean common was an artefact; proven by "
-                                             "point sampling at (" << where.X() << "," << where.Y() << ","
-                                          << where.Z() << ")): '" << parts[a].name << "' vs '"
-                                          << parts[b].name << "'\n";
-                                ++overlaps;
-                                const Mat ma2 = classify(parts[a].name), mb2 = classify(parts[b].name);
-                                if (ma2 == Mat::Copper && mb2 == Mat::Copper) ++copperOverlaps;
-                                if (ma2 == Mat::Core || mb2 == Mat::Core)     ++coreOverlaps;
-                                if (worstVolume <= 0) worstPair = parts[a].name + " vs " + parts[b].name;
-                                continue;
-                            }
-                            std::cout << "[intersect] boolean artefact: common box escapes the "
-                                         "operands' boxes and point sampling finds no interpenetration -- '"
-                                      << parts[a].name << "' vs '" << parts[b].name << "' (common "
-                                      << volume << " mm^3, box x[" << cx0 << "," << cx1 << "] vs A x["
-                                      << ax0 << "," << ax1 << "] B x[" << bx0 << "," << bx1 << "])\n";
-                            ++artifacts;
+                            decideBySampling(a, b, "common box escapes the operands' boxes, " + std::to_string(volume) + " mm^3");
                             continue;
                         }
                     }

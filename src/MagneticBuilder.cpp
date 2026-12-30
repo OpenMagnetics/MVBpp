@@ -1116,7 +1116,8 @@ static int ringRevolutionSegments(int wirePolygonSegments, int corePolygonSegmen
 }
 
 template<typename CoilT, typename WireT>
-std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticCore& core, std::vector<std::string>* outNames, int wirePolygonSegments = DEFAULT_WIRE_POLYGON_SEGMENTS, bool paintCoating = true, bool emitCoatingShells = false, int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS) {
+std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticCore& core, std::vector<std::string>* outNames, int wirePolygonSegments = DEFAULT_WIRE_POLYGON_SEGMENTS, bool paintCoating = true, bool emitCoatingShells = false, int wireRevolutionSegments = DEFAULT_WIRE_REVOLUTION_SEGMENTS,
+                                         std::vector<std::string>* outWindings = nullptr) {
     std::vector<TopoDS_Shape> result;
     auto turnsOpt = coil.get_turns_description();
     if (!turnsOpt || turnsOpt->empty()) return result;
@@ -1154,10 +1155,10 @@ std::vector<TopoDS_Shape> buildTurnsImpl(const CoilT& coil, const MAS::MagneticC
         auto emit = [&](bool coat, const std::string& suffix) {
             TopoDS_Shape t = TurnBuilder::buildTurn(turn, wire, bobbinPd, toroidal, wirePolygonSegments,
                                                     wireRevolutionSegments, coat, woundColumn);
-            if (!t.IsNull()) {
-                result.push_back(t);
-                if (outNames) outNames->push_back(baseName + suffix);
-            }
+            if (t.IsNull()) throw std::runtime_error("buildTurnsImpl: turn '" + baseName + "' could not be built");
+            result.push_back(t);
+            if (outNames) outNames->push_back(baseName + suffix);
+            if (outWindings) outWindings->push_back(turn.get_winding());
         };
         if (emitCoatingShells) {
             emit(false, "");           // bare copper core
@@ -1256,8 +1257,8 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamed(const MAS::Coil& coil,
                                                          const MAS::MagneticCore& core,
                                                          int wirePolygonSegments,
                                                          bool paintCoating) const {
-    std::vector<std::string> names;
-    auto shapes = buildTurnsImpl<MAS::Coil, MAS::Wire>(coil, core, &names, wirePolygonSegments, paintCoating);
+    std::vector<std::string> names, windings;
+    auto shapes = buildTurnsImpl<MAS::Coil, MAS::Wire>(coil, core, &names, wirePolygonSegments, paintCoating, /*emitCoatingShells=*/false, DEFAULT_WIRE_REVOLUTION_SEGMENTS, &windings);
     std::vector<NamedShape> out;
     out.reserve(shapes.size());
     for (std::size_t i = 0; i < shapes.size(); ++i) {
@@ -1265,6 +1266,7 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamed(const MAS::Coil& coil,
                                 ? names[i]
                                 : "Turn_" + std::to_string(i);
         out.emplace_back(shapes[i], n, turn_role_for(n));
+        out.back().winding = windings.at(i);
     }
     return out;
 }
@@ -1273,8 +1275,8 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamed(const OpenMagnetics::Co
                                                          const MAS::MagneticCore& core,
                                                          int wirePolygonSegments,
                                                          bool paintCoating) const {
-    std::vector<std::string> names;
-    auto shapes = buildTurnsImpl<OpenMagnetics::Coil, OpenMagnetics::Wire>(coil, core, &names, wirePolygonSegments, paintCoating);
+    std::vector<std::string> names, windings;
+    auto shapes = buildTurnsImpl<OpenMagnetics::Coil, OpenMagnetics::Wire>(coil, core, &names, wirePolygonSegments, paintCoating, /*emitCoatingShells=*/false, DEFAULT_WIRE_REVOLUTION_SEGMENTS, &windings);
     std::vector<NamedShape> out;
     out.reserve(shapes.size());
     for (std::size_t i = 0; i < shapes.size(); ++i) {
@@ -1282,6 +1284,7 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamed(const OpenMagnetics::Co
                                 ? names[i]
                                 : "Turn_" + std::to_string(i);
         out.emplace_back(shapes[i], n, turn_role_for(n));
+        out.back().winding = windings.at(i);
     }
     return out;
 }
@@ -1309,8 +1312,8 @@ NamedShape MagneticBuilder::buildBobbinNamed(const OpenMagnetics::Coil& coil,
 template<typename CoilT, typename WireT>
 static std::vector<NamedShape> buildTurnsNamedImpl(const CoilT& coil, const MAS::MagneticCore& core,
                                                     int wirePolygonSegments) {
-    std::vector<std::string> names;
-    auto shapes = buildTurnsImpl<CoilT, WireT>(coil, core, &names, wirePolygonSegments);
+    std::vector<std::string> names, windings;
+    auto shapes = buildTurnsImpl<CoilT, WireT>(coil, core, &names, wirePolygonSegments, /*paintCoating=*/true, /*emitCoatingShells=*/false, DEFAULT_WIRE_REVOLUTION_SEGMENTS, &windings);
     std::vector<NamedShape> out;
     out.reserve(shapes.size());
     for (std::size_t i = 0; i < shapes.size(); ++i) {
@@ -1318,6 +1321,7 @@ static std::vector<NamedShape> buildTurnsNamedImpl(const CoilT& coil, const MAS:
                                 ? names[i]
                                 : "Turn_" + std::to_string(i);
         out.emplace_back(shapes[i], n, turn_role_for(n));
+        out.back().winding = windings.at(i);
     }
     return out;
 }
@@ -1375,10 +1379,10 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const MAS::Magnetic& magn
             for (auto& c : coatings) all.push_back(std::move(c));
         }
 
-        std::vector<std::string> turnNames;
+        std::vector<std::string> turnNames, turnWindings;
         auto turnShapes = buildTurnsImpl<MAS::Coil, MAS::Wire>(
             coil, core, &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells,
-            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments));
+            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments), &turnWindings);
 
         if (includeBobbin) {
             auto bobbin = buildBobbinNamed(coil, core, corePolygonSegments);
@@ -1414,6 +1418,7 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const MAS::Magnetic& magn
                                     ? turnNames[i]
                                     : "Turn_" + std::to_string(i);
             all.emplace_back(turnShapes[i], n, turn_role_for(n));
+            all.back().winding = turnWindings.at(i);
         }
 
         if (includeInsulation) {
@@ -1509,6 +1514,7 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const OpenMagnetics::Magn
     // terminal caps (Role::Terminal) and foil solder bodies (Role::Solder) beside the copper;
     // re-deriving the role from the name at the append below turned all of them into Turn.
     std::vector<Role> turnRoles;
+    std::vector<std::string> turnWindings;   // NamedShape::winding of each
     double toroidTerminalPlane = std::numeric_limits<double>::quiet_NaN();   // ABT #1173
     // Published to enamelGateVerdictOut only on the successful return below: a later stage that
     // throws (shunt/base collisions, the bobbin cut, symmetry) leaves the caller's NotRun.
@@ -1530,11 +1536,12 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const OpenMagnetics::Magn
             turnNames.push_back(ns.name);
             turnPartNames.push_back(std::move(ns.partNames));
             turnRoles.push_back(ns.role);
+            turnWindings.push_back(ns.winding);
         }
     } else {
         turnShapes = buildTurnsImpl<OpenMagnetics::Coil, OpenMagnetics::Wire>(
             magnetic.get_coil(), magnetic.get_core(), &turnNames, wirePolygonSegments, paintCoating, emitCoatingShells,
-            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments));
+            ringRevolutionSegments(wirePolygonSegments, corePolygonSegments), &turnWindings);
         // Per-turn loops carry no role of their own; the " coating" suffix is the one distinction.
         for (std::size_t i = 0; i < turnShapes.size(); ++i)
             turnRoles.push_back(turn_role_for(i < turnNames.size() ? turnNames[i] : std::string()));
@@ -1600,6 +1607,7 @@ std::vector<NamedShape> MagneticBuilder::buildAllNamed(const OpenMagnetics::Magn
         else {
             all.emplace_back(turnShapes[i], n, turnRoles.at(i));
         }
+        all.back().winding = turnWindings.at(i);
     }
 
     if (includeInsulation) {
@@ -1971,6 +1979,7 @@ std::vector<NamedShape> MagneticBuilder::buildRealWindingConductorsNamed(
             const Role r = (shellPass && ns.role == Role::Turn) ? Role::TurnCoating : ns.role;
             out.push_back({ns.shape, ns.name + suffix, std::move(ns.partNames), r});
             out.back().piercesBobbin = ns.piercesBobbin;
+            out.back().winding = ns.winding;
         }
     };
     if (emitCoatingShells) {
@@ -2016,6 +2025,7 @@ std::vector<NamedShape> MagneticBuilder::buildTurnsNamedFromTurns(
         }
         const std::string& n = turns[i].get_name();
         out.emplace_back(s, n.empty() ? ("Turn_" + std::to_string(i)) : n, Role::Turn);
+        out.back().winding = turns[i].get_winding();
     }
     return out;
 }

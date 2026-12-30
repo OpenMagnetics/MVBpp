@@ -34,6 +34,7 @@
 #include <gp_Ax1.hxx>
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <StdFail_NotDone.hxx>
 #include <iostream>
@@ -58,9 +59,8 @@ bool TurnBuilder::fuseTurnParts() { return s_fuseTurnParts; }
 
 // Fuse all SOLIDs in a shape (a turn's compound of segments+corners) into one. The sub-solids
 // genuinely OVERLAP at the corners (a straight cylinder runs into the corner torus), so this is a
-// real boolean union (no glue). Returns the input unchanged if there is <=1 solid or the fuse
-// fails (a warning is emitted; an unfused compound is still valid geometry for callers that don't
-// mesh). One boolean per adjacent pair -> O(nparts) per turn.
+// real boolean union (no glue). Returns the input unchanged if there is <=1 solid; a failed fuse
+// throws. One boolean per adjacent pair -> O(nparts) per turn.
 static TopoDS_Shape fuse_turn_solids(const TopoDS_Shape& shape) {
     std::vector<TopoDS_Shape> solids;
     for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) solids.push_back(ex.Current());
@@ -71,11 +71,10 @@ static TopoDS_Shape fuse_turn_solids(const TopoDS_Shape& shape) {
     for (std::size_t i = 1; i < solids.size(); ++i) {
         try {
             BRepAlgoAPI_Fuse f(acc, frame(solids[i]));
-            if (!f.IsDone()) { std::cerr << "WARN TurnBuilder: turn-part fuse not done; returning unfused compound\n"; return shape; }
+            if (!f.IsDone()) { throw std::runtime_error("TurnBuilder: the pieces of a turn could not be fused"); }
             acc = f.Shape();
         } catch (const Standard_Failure& e) {
-            std::cerr << "WARN TurnBuilder: turn-part fuse threw (" << e.GetMessageString() << "); returning unfused compound\n";
-            return shape;
+            throw std::runtime_error(std::string("TurnBuilder: the pieces of a turn could not be fused: ") + e.GetMessageString());
         }
     }
     return mm::down(acc);
@@ -618,9 +617,8 @@ static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double 
             gp_Ax1 rev_axis(c_center, gp_Dir(0, 1, 0));
             // All corners sweep -90° around +Y (clockwise when viewed from +Y)
             BRepPrimAPI_MakeRevol revol(circ_face, rev_axis, -std::numbers::pi / 2.0);
-            if (revol.IsDone()) {
-                builder.Add(compound, revol.Shape());
-            }
+            if (!revol.IsDone()) throw std::runtime_error("build_concentric_rect_column_turn: corner " + std::to_string(i) + " could not be built");
+            builder.Add(compound, revol.Shape());
         }
 
         // Return compound directly — fusing is unnecessary for STL visualization
@@ -668,16 +666,15 @@ static TopoDS_Shape build_concentric_rect_column_turn(double radial_pos, double 
         gp_Dir incoming_dir = gp_Dir(gp_Vec(pts[corner_incoming[i]], pts[corner_incoming[i] + 1]));
 
         gp_Ax2 profPlane(circ_center, incoming_dir, c_xref);
-        TopoDS_Face rect_face = build_rect_profile(profPlane, wire_width, wire_height, corner_radius);
+        // Bent about its own inner side, a rounded section would revolve into a horn (build_d_profile).
+        TopoDS_Face rect_face = corner_radius > 0.0 && turn_turn_radius <= hw_wire
+                                    ? build_d_profile(profPlane, wire_width, wire_height, corner_radius)
+                                    : build_rect_profile(profPlane, wire_width, wire_height, corner_radius);
 
         gp_Ax1 rev_axis(c_center, gp_Dir(0, 1, 0));
         BRepPrimAPI_MakeRevol revol(rect_face, rev_axis, -std::numbers::pi / 2.0);
-        if (revol.IsDone()) {
-            builder.Add(compound, revol.Shape());
-        } else {
-            std::cerr << "ERROR build_concentric_rect_column_turn: quarter-swept rect "
-                      << i << " MakeRevol failed\n";
-        }
+        if (!revol.IsDone()) throw std::runtime_error("build_concentric_rect_column_turn: corner " + std::to_string(i) + " could not be built");
+        builder.Add(compound, revol.Shape());
     }
 
     // Return compound directly — fusing is unnecessary for STL visualization.
@@ -847,13 +844,30 @@ static TopoDS_Shape make_toroidal_quarter_swept_rectangle(
 }
 static std::map<ToroidalTurnKey, TopoDS_Shape> s_toroidalTurnCache;
 
+// How a closed turn's section is drawn (ABT #3832): round, or a flat width x height with rounded corners. Flattened litz is
+// the stadium of its two sides (MKF Wire::flattened_litz_sides), a rectangle whose corner radius is half its short side;
+// litz in a rectangular cell is the rounded cell. Drawn round, both lost up to a third of their copper.
+struct ClosedTurnSection {
+    bool flat = false;
+    double cornerRadius = 0.0;
+};
+static ClosedTurnSection closed_turn_section(const MAS::Wire& wire, const MAS::Turn& turn, double width, double height,
+                                             bool paintCoating) {
+    if (is_flattened_litz(wire, turn)) {
+        if (std::abs(width - height) <= Precision::Confusion()) return {};   // flattened by nothing: a circle
+        return {true, std::min(width, height) / 2.0};
+    }
+    if (is_rectangular_wire(wire) || is_litz_in_rectangular_cell(wire, turn))
+        return {true, TurnBuilder::sectionCornerRadius(wire, turn, paintCoating)};
+    return {};
+}
+
 static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& wire,
                                          const MAS::CoreBobbinProcessedDescription& bobbin,
                                          bool paintCoating) {
-    bool rect_wire = is_rectangular_wire(wire);
     auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, paintCoating);
     double wire_radius = std::min(wire_w, wire_h) / 2.0;
-    const double corner_radius = rect_wire ? TurnBuilder::sectionCornerRadius(wire, turn, paintCoating) : 0.0;
+    const auto [rect_wire, corner_radius] = closed_turn_section(wire, turn, wire_w, wire_h, paintCoating);
 
     const std::string turnName = turn.get_name().empty() ? "<unnamed>" : turn.get_name();
     const auto& coords = turn.get_coordinates();
@@ -991,6 +1005,11 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
         BRep_Builder builder;
         TopoDS_Compound compound;
         builder.MakeCompound(compound);
+        // A turn with a piece missing is no turn (ABT #3832).
+        const auto addPiece = [&](const TopoDS_Shape& piece) {
+            if (piece.IsNull()) throw std::runtime_error("build_toroidal_turn: a piece of turn '" + turnName + "' could not be built");
+            builder.Add(compound, piece);
+        };
 
         if (rect_wire) {
             // Rectangular toroidal turn — port of MVB.js _createToroidalTurn rect branch.
@@ -1008,7 +1027,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     gp_Pnt corner(-wire_w / 2.0, -tubeLength / 2.0, -wire_h / 2.0);
                     TopoDS_Shape box = build_rect_run(corner, wire_w, tubeLength, wire_h, 1, corner_radius);
                     box = translate_shape(box, innerX, (tubeLength / 2.0) * ySign, 0.0);
-                    if (!box.IsNull()) builder.Add(compound, box);
+                    addPiece(box);
                 }
                 // 2. Inner corner: sweep starts at +X (tube end), turns toward the chord
                 {
@@ -1016,7 +1035,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     TopoDS_Shape s = make_toroidal_quarter_swept_rectangle(
                         bendRadius, wire_w, wire_h, center, 0.0, ySign, corner_radius);
                     s = rotate_about_axis(s, gp_Pnt(innerX, 0, 0), gp_Dir(0,1,0), psiIn);
-                    if (!s.IsNull()) builder.Add(compound, s);
+                    addPiece(s);
                 }
                 // 3. Chord run between the two corner faces (top view), wire_w vertical
                 if (chordLen > 1e-9) {
@@ -1027,7 +1046,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     TopoDS_Face face = build_rect_profile(profPlane, wire_w, wire_h, corner_radius);
                     TopoDS_Shape box = BRepPrimAPI_MakePrism(
                         face, gp_Vec(chordDir.XYZ() * chordLen)).Shape();
-                    if (!box.IsNull()) builder.Add(compound, box);
+                    addPiece(box);
                 }
                 // 4. Outer corner: sweep starts at radial connection (±90°), turns toward outer tube;
                 //    placed by the GLOBAL-axis rotation, then yawed about its own tube axis
@@ -1038,7 +1057,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                         bendRadius, wire_w, wire_h, center, startAngleRad, ySign, corner_radius);
                     s = rotate_about_axis(s, gp_Pnt(0, 0, 0), gp_Dir(0,1,0), deltaOut);
                     s = rotate_about_axis(s, gp_Pnt(tOutX, 0, tOutZ), gp_Dir(0,1,0), psiOut);
-                    if (!s.IsNull()) builder.Add(compound, s);
+                    addPiece(s);
                 }
                 // 5. Outer tube: exactly on additionalCoordinates[0] via the global-axis rotation
                 {
@@ -1046,7 +1065,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     TopoDS_Shape box = build_rect_run(corner, wire_w, tubeLength, wire_h, 1, corner_radius);
                     box = translate_shape(box, outerX, (tubeLength / 2.0) * ySign, 0.0);
                     box = rotate_about_axis(box, gp_Pnt(0, 0, 0), gp_Dir(0,1,0), deltaOut);
-                    if (!box.IsNull()) builder.Add(compound, box);
+                    addPiece(box);
                 }
             };
 
@@ -1059,7 +1078,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     TopoDS_Shape c = BRepPrimAPI_MakeCylinder(wire_radius, tubeLength).Shape();
                     c = rotate_about_axis(c, gp_Pnt(0,0,0), gp_Dir(1,0,0), -std::numbers::pi/2.0 * ySign);
                     c = translate_shape(c, innerX, 0.0, 0.0);
-                    if (!c.IsNull()) builder.Add(compound, c);
+                    addPiece(c);
                 }
                 // 2. Inner corner: turns from the tube toward the chord
                 {
@@ -1067,7 +1086,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     gp_Pnt center(innerX - bendRadius, tubeLength * ySign, 0.0);
                     TopoDS_Shape s = make_quarter_torus_at(bendRadius, wire_radius, center, sa);
                     s = rotate_about_axis(s, gp_Pnt(innerX, 0, 0), gp_Dir(0,1,0), psiIn);
-                    if (!s.IsNull()) builder.Add(compound, s);
+                    addPiece(s);
                 }
                 // 3. Chord run between the two corner faces (top view)
                 if (chordLen > 1e-9) {
@@ -1076,7 +1095,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                                     (chordOutZ - chordInZ) / chordLen);
                     TopoDS_Shape c = BRepPrimAPI_MakeCylinder(
                         gp_Ax2(p0, chordDir), wire_radius, chordLen).Shape();
-                    if (!c.IsNull()) builder.Add(compound, c);
+                    addPiece(c);
                 }
                 // 4. Outer corner: placed by the GLOBAL-axis rotation, then yawed to meet the chord
                 {
@@ -1085,7 +1104,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     TopoDS_Shape s = make_quarter_torus_at(bendRadius, wire_radius, center, sa);
                     s = rotate_about_axis(s, gp_Pnt(0, 0, 0), gp_Dir(0,1,0), deltaOut);
                     s = rotate_about_axis(s, gp_Pnt(tOutX, 0, tOutZ), gp_Dir(0,1,0), psiOut);
-                    if (!s.IsNull()) builder.Add(compound, s);
+                    addPiece(s);
                 }
                 // 5. Outer tube: exactly on additionalCoordinates[0] via the global-axis rotation
                 {
@@ -1093,7 +1112,7 @@ static TopoDS_Shape build_toroidal_turn(const MAS::Turn& turn, const MAS::Wire& 
                     c = rotate_about_axis(c, gp_Pnt(0,0,0), gp_Dir(1,0,0), -std::numbers::pi/2.0 * ySign);
                     c = translate_shape(c, outerX, 0.0, 0.0);
                     c = rotate_about_axis(c, gp_Pnt(0, 0, 0), gp_Dir(0,1,0), deltaOut);
-                    if (!c.IsNull()) builder.Add(compound, c);
+                    addPiece(c);
                 }
             };
 
@@ -1202,10 +1221,14 @@ static TopoDS_Shape build_concentric_oblong_turn(double radial_pos, double wire_
     BRep_Builder cb;
     TopoDS_Compound comp;
     cb.MakeCompound(comp);
-    if (!tube_px.IsNull()) cb.Add(comp, tube_px);
-    if (!tube_nx.IsNull()) cb.Add(comp, tube_nx);
-    if (!torus_pz.IsNull()) cb.Add(comp, torus_pz);
-    if (!torus_nz.IsNull()) cb.Add(comp, torus_nz);
+    if (tube_px.IsNull()) throw std::runtime_error("build_concentric_oblong_turn: a piece of the turn could not be built");
+    cb.Add(comp, tube_px);
+    if (tube_nx.IsNull()) throw std::runtime_error("build_concentric_oblong_turn: a piece of the turn could not be built");
+    cb.Add(comp, tube_nx);
+    if (torus_pz.IsNull()) throw std::runtime_error("build_concentric_oblong_turn: a piece of the turn could not be built");
+    cb.Add(comp, torus_pz);
+    if (torus_nz.IsNull()) throw std::runtime_error("build_concentric_oblong_turn: a piece of the turn could not be built");
+    cb.Add(comp, torus_nz);
     return comp;
 }
 
@@ -1301,11 +1324,9 @@ TopoDS_Shape TurnBuilder::buildTurn(const MAS::Turn& turn,
     double radial_pos = coords[0];
     double height_pos = coords[1];
 
-    bool rect_wire = is_rectangular_wire(wire);
     auto [wire_w, wire_h] = get_wire_dimensions(wire, turn, paintCoating);
     double wire_radius = std::min(wire_w, wire_h) / 2.0;
-    // The section's rounded corners: a rectangular wire's MAS edgeRadius (sectionCornerRadius).
-    const double corner_radius = rect_wire ? sectionCornerRadius(wire, turn, paintCoating) : 0.0;
+    const auto [rect_wire, corner_radius] = closed_turn_section(wire, turn, wire_w, wire_h, paintCoating);
 
     // Dispatch by topology/column shape; maybe_fuse_turn() collapses the per-turn sub-solid
     // compound into ONE solid when fusing is enabled (FEM meshing), else returns it unchanged
@@ -1402,8 +1423,8 @@ TurnBuilder::ClosedTurnCentreline TurnBuilder::closedTurnCentreline(const MAS::T
     if (coords.size() < 2)
         throw std::runtime_error("TurnBuilder::closedTurnCentreline: turn '" + name + "' has fewer than 2 coordinates");
     ClosedTurnCentreline out;
-    out.rectangular = is_rectangular_wire(wire);
     std::tie(out.wireWidth, out.wireHeight) = get_wire_dimensions(wire, turn, paintCoating);
+    out.rectangular = closed_turn_section(wire, turn, out.wireWidth, out.wireHeight, paintCoating).flat;
     out.wireRadius = std::min(out.wireWidth, out.wireHeight) / 2.0;
     const double y = coords[1];
     auto& P = out.points;
@@ -1524,6 +1545,11 @@ TopoDS_Shape TurnBuilder::buildFromTurnAlone(const MAS::Turn& turn,
         wire.set_outer_height(std::optional<MAS::DimensionWithTolerance>(h));
         wire.set_conducting_width(std::optional<MAS::DimensionWithTolerance>(w));
         wire.set_conducting_height(std::optional<MAS::DimensionWithTolerance>(h));
+        if (*crossOpt == MAS::TurnCrossSectionalShape::OVAL) {   // a stadium (ABT #3832)
+            MAS::DimensionWithTolerance edge;
+            edge.set_nominal(std::min((*dimsOpt)[0], (*dimsOpt)[1]) / 2.0);
+            wire.set_edge_radius(std::optional<MAS::DimensionWithTolerance>(edge));
+        }
     } else {
         wire.set_type(MAS::WireType::ROUND);
         MAS::DimensionWithTolerance d; d.set_nominal((*dimsOpt)[0]);

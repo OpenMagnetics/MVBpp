@@ -12,16 +12,14 @@ namespace shapes {
 TopoDS_Shape buildSemishieldedShell(const std::map<std::string, double>& dims,
                                     const TopoDS_Shape& drum,
                                     int /*corePolygonSegments*/) {
-    // The shell's envelope J x K x L around a drum B high: without any of them there is no shell.
+    // The shell's envelope J x K x L: without any of them there is no shell.
     const std::string part = "a semishielded drum's shell";
     const double j = require_dimension(dims, "J", part);
     const double k = require_dimension(dims, "K", part);
     const double l = require_dimension(dims, "L", part);
-    const double b = require_dimension(dims, "B", part);
 
-    // Same build frame as ShapeDrum: extruded along Z from 0 to B, so the envelope is centred
-    // on the drum's own height rather than on the origin.
-    double base = (b - l) / 2.0;
+    // The drum is centred on the origin at half its height (ShapeDrum.cpp), and so is its shell (ABT #3819).
+    const double base = -l / 2.0;
 
     BRepBuilderAPI_MakePolygon poly;
     poly.Add(gp_Pnt(-j / 2.0, -k / 2.0, base));

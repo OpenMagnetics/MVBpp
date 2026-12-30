@@ -88,6 +88,9 @@ struct NamedShape {
     // cuts such a tool out of the bobbin; a conductor that only rests against it is not a tool.
     // Never exported; meaningless outside the cutter build.
     bool piercesBobbin = false;
+    // The winding a conductor belongs to (coil.functionalDescription's name), set by the producers of Role::Turn and
+    // Role::TurnCoating; empty for every other role. Never exported. A symmetry plane may not swap two windings.
+    std::string winding;
 
     NamedShape() = default;
     NamedShape(TopoDS_Shape s, std::string n)

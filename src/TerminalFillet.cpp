@@ -890,6 +890,17 @@ size_t filletDeferredLeadCorners(std::vector<Primitive>& prims, double bend, dou
     return bent;
 }
 
+size_t bendCrowdingSharpCorner(const std::vector<double>& len, const std::vector<double>& halfTan,
+                               const std::vector<double>& tanLen, double wireRadius) {
+    for (size_t k = 1; k + 1 < len.size(); ++k) {   // leg k, between corners k and k + 1
+        for (const auto& [bent, sharp] : {std::pair(k, k + 1), std::pair(k + 1, k)}) {
+            if (tanLen[bent] <= 0.0 || tanLen[sharp] > 0.0 || halfTan[sharp] <= 0.0) continue;
+            if (tanLen[bent] + wireRadius * halfTan[sharp] > len[k] + kLegFitSlack) return bent;
+        }
+    }
+    return 0;
+}
+
 namespace {
 size_t filletInteriorCornersOf(std::vector<Primitive>& prims, double bend, double wireRadius, const std::string& who,
                                const std::function<bool(const Primitive&)>& inRun, const char* what, const char* joint) {
@@ -947,6 +958,7 @@ size_t filletInteriorCornersOf(std::vector<Primitive>& prims, double bend, doubl
         // axial legs) cannot hold two 90-degree bends of radius R when it is shorter than 2R. It is drawn as ONE
         // S of two arcs of that same radius R, each turning by alpha with 2R (1 - cos alpha) = the step's offset:
         // round all through, the step's own straight consumed, R sin(alpha) taken from each long leg.
+        const std::vector<double> turns = halfTan;   // every corner's, also those an S settles
         std::vector<double> sAlpha(m + 1, 0.0);   // sAlpha[k] > 0: corners k and k+1 (around leg k) are one S
         for (size_t k = 1; k + 1 < m; ++k) {
             if (halfTan[k] <= 0.0 || halfTan[k + 1] <= 0.0) continue;
@@ -1024,6 +1036,18 @@ size_t filletInteriorCornersOf(std::vector<Primitive>& prims, double bend, doubl
                 std::fprintf(stderr, "[corner-list]\t%s\t%s\t%s\t%.6f,%.6f,%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n", what, who.c_str(),
                              prims[i0 + k].label.c_str(), at.X() * 1e3, at.Y() * 1e3, at.Z() * 1e3, bend * 1e3,
                              need * 1e3, roomBefore * 1e3, roomAfter * 1e3);
+        }
+        while (const size_t k = bendCrowdingSharpCorner(len, turns, tanLen, wireRadius)) {
+            // An S is one bend over two corners: both go.
+            const bool sFirst = sAlpha[k] > 0.0, sSecond = !sFirst && sAlpha[k - 1] > 0.0;
+            const size_t from = sSecond ? k - 1 : k, to = sFirst ? k + 1 : k;
+            for (size_t c = from; c <= to; ++c) tanLen[c] = 0.0;
+            sAlpha[from] = 0.0;
+            const gp_Pnt at = prims[i0 + k].seg.a;
+            finding(FindingKind::SharpCornerBendDoesNotFit, who)
+                << what << " corner " << k << " of '" << prims[i0 + k].label << "' of " << who << " (at " << at.X() << ", " << at.Y()
+                << ", " << at.Z() << " m): MKF's bend of " << bend
+                << " m leaves the sharp corner at the leg's other end no room for its mitre; it is drawn sharp too\n";
         }
         std::vector<Primitive> rebuilt;
         for (size_t k = 0; k < m; ++k) {
@@ -1245,6 +1269,16 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
             // whose tangent line meets the leg's line exactly R tan(theta/2) away. Re-aiming the leg from its far end
             // (the general method below, for skew lines) tilted 06_llc's dragback steps by 0.15 mrad, which turned
             // their next bend 2 nm into the sibling lane.
+            // The leg's far corner, when it is a sharp vertex, reaches wireRadius tan(turn / 2) back along the leg: the
+            // least it takes, also when it is bent later (ABT #3807; the bend used to be let up to that vertex).
+            const auto farMitre = [&](const gp_Vec& along) {
+                const long beyond = exitCorner ? static_cast<long>(leadIdx) + 1 : static_cast<long>(leadIdx) - 1;
+                if (beyond < 0 || beyond >= static_cast<long>(prims.size())) return 0.0;
+                const Primitive& o = prims[static_cast<size_t>(beyond)];
+                if (o.kind != Primitive::SEG || (exitCorner ? o.seg.a : o.seg.b).Distance(farEnd) > 1e-12) return 0.0;
+                const gp_Vec to(o.seg.a, o.seg.b);
+                return to.Magnitude() > 1e-12 ? wireRadius * std::tan(0.5 * along.Angle(to)) : 0.0;
+            };
             bool exact = false;
             auto solveExact = [&]() {
                 exact = false;
@@ -1307,7 +1341,7 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
                     // the vertex: on the tangent line, Lx from the cut point (= on the leg's line, to |g| <= 1e-14)
                     const gp_Pnt Vx = P.Translated(t * (exitCorner ? Lx : -Lx));
                     const double legLen = Vx.Distance(farEnd);
-                    if (Lx < legLen) {
+                    if (Lx < legLen && Lx + farMitre(tSeg) <= legLen + kLegFitSlack) {
                         Pc = P; tc = t; azC = az; intoNb = nb; L = Lx; Lv = Lx; d = tSeg; V = Vx;
                         exact = true;
                     }
@@ -1438,7 +1472,7 @@ static size_t filletHelixCorners(std::vector<Primitive>& prims, double minBend, 
                     const double thc = exitCorner ? d.Angle(farDir) : farDir.Angle(d);
                     farTl = farRadius * std::tan(0.5 * thc);
                 }
-                if (Lnew + farTl >= legLen) { ok = false; break; }
+                if (Lnew + farTl >= legLen || Lnew + farMitre(d) > legLen + kLegFitSlack) { ok = false; break; }
                 if (std::abs(Lnew - L) < 1e-12) { L = Lnew; break; }
                 L = Lnew;
               }

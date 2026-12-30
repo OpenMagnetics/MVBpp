@@ -385,7 +385,7 @@ add_executable(mvb_tests
     tests/test_display_tube.cpp
 )
 if(MVBPP_BUILD_MESH)
-    target_sources(mvb_tests PRIVATE tests/test_mesh_io.cpp tests/test_flat_tets.cpp)
+    target_sources(mvb_tests PRIVATE tests/test_mesh_io.cpp tests/test_flat_tets.cpp tests/test_step_audit.cpp)
     target_link_libraries(mvb_tests PRIVATE mvbpp_mesh)
 endif()
 
@@ -412,6 +412,8 @@ target_link_libraries(mvbpp_dump_turns PRIVATE mvb++)
 
 add_executable(mvbpp_section tools/mvbpp_section.cpp)
 target_link_libraries(mvbpp_section PRIVATE mvb++)
+add_executable(mvbpp_outputs tools/mvbpp_outputs.cpp)
+target_link_libraries(mvbpp_outputs PRIVATE mvb++)
 
 add_executable(mvbpp_fitprobe tools/mvbpp_fitprobe.cpp)
 target_link_libraries(mvbpp_fitprobe PRIVATE mvb++)

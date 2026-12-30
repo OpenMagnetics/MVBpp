@@ -1,3 +1,11 @@
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Pln.hxx>
+#include <algorithm>
+#include "mvb/Refusal.h"
+#include "mvb/SectionBuilder.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "mvb/MagneticBuilder.h"
@@ -190,4 +198,56 @@ TEST_CASE("Explicit cut_to_region two planes gives quarter volume", "[symmetry]"
     double V_cut = total_volume(cut);
 
     CHECK_THAT(V_cut / V_full, WithinRel(0.25, 0.01));
+}
+
+// ABT #3820: what a cut may be made of, on bars whose symmetry is plain to see.
+namespace {
+mvb::NamedShape bar(double x0, double x1, const std::string& name, const std::string& winding) {
+    mvb::NamedShape ns(BRepPrimAPI_MakeBox(gp_Pnt(x0, -1e-3, -1e-3), gp_Pnt(x1, 1e-3, 1e-3)).Solid(), name, mvb::Role::Turn);
+    ns.winding = winding;
+    ns.materialName = "copper";
+    return ns;
+}
+bool has_plane(const mvb::SymmetryResult& r, mvb::SymmetryPlane p) {
+    return std::find(r.valid_planes.begin(), r.valid_planes.end(), p) != r.valid_planes.end();
+}
+}  // namespace
+
+TEST_CASE("A plane between two windings of equal volume is no symmetry plane (ABT #3820)", "[symmetry][abt3820]") {
+    const std::vector<mvb::NamedShape> one = {bar(-5e-3, -2e-3, "a", "Primary"), bar(2e-3, 5e-3, "b", "Primary")};
+    const std::vector<mvb::NamedShape> two = {bar(-5e-3, -2e-3, "a", "Primary"), bar(2e-3, 5e-3, "b", "Secondary")};
+    const std::vector<mvb::NamedShape> shifted = {bar(-5e-3, -2e-3, "a", "Primary"), bar(3e-3, 6e-3, "b", "Primary")};
+    CHECK(mvb::analyze_symmetry(one).valid_planes.size() == 3u);
+    for (const auto& parts : {two, shifted}) {
+        const auto r = mvb::analyze_symmetry(parts);
+        CHECK_FALSE(has_plane(r, mvb::SymmetryPlane::YZ));
+        CHECK(r.valid_planes.size() == 2u);   // each bar is its own mirror image about XY and XZ
+    }
+}
+
+TEST_CASE("A cut asks for no more symmetry planes than the part has, and keeps what a part carries (ABT #3820)",
+          "[symmetry][abt3820]") {
+    const std::vector<mvb::NamedShape> parts = {bar(-5e-3, -2e-3, "a", "Primary"), bar(2e-3, 5e-3, "b", "Secondary")};
+    const auto quarter = mvb::apply_symmetry(parts, 2);
+    REQUIRE(quarter.size() == 2u);
+    CHECK_THAT(total_volume(quarter) / total_volume(parts), WithinRel(0.25, 1e-6));
+    CHECK(quarter.at(0).winding == "Primary");
+    CHECK(quarter.at(1).winding == "Secondary");
+    CHECK(quarter.at(0).materialName == "copper");
+    try {
+        mvb::apply_symmetry(parts, 3);
+        FAIL("an eighth of a part with two symmetry planes was delivered");
+    } catch (const mvb::Refusal& refusal) {
+        CHECK(refusal.reason() == mvb::RefusalReason::FewerSymmetryPlanesThanAsked);
+    }
+}
+
+TEST_CASE("A section keeps every open sheet it cuts (ABT #3834)", "[symmetry][abt3834]") {
+    // Two sheets that cross the plane: each sections to an open line, which has no area to be told apart by.
+    BRep_Builder builder;
+    TopoDS_Compound sheets;
+    builder.MakeCompound(sheets);
+    for (double x : {-3e-3, 3e-3})
+        builder.Add(sheets, BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(x, 0, 0), gp_Dir(1, 0, 0)), -1e-3, 1e-3, -1e-3, 1e-3).Face());
+    CHECK(mvb::SectionBuilder::cut2DFaces({mvb::NamedShape(sheets, "sheets", mvb::Role::Insulation)}, mvb::SectionPlane::XY).size() == 2u);
 }

@@ -1454,7 +1454,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
         std::string winding; int index = 0;
         std::string role = classify(name, winding, index, nctx3d);
         if (name.rfind("Bobbin", 0) == 0) role = "bobbin";  // classify() ignores it; keep for thermal
-        if (role.empty()) continue;
+        if (name == "FR4Board") role = "board";             // likewise: laminate, a region of its own (ABT #3787)
+        if (role.empty())
+            throw std::runtime_error("mesh3d_from_mas: '" + ns.name + "' is of no kind the mesher knows, so it has no region to go to");
         std::string region =
               is_coating ? (role == "core" ? ("coating_core_" + std::to_string(index))
                                             : ("coating_" + winding + "_" + std::to_string(index)))
@@ -1464,6 +1466,7 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             // until they get their own conductivity; the rest are their own regions so a
             // per-region material (D4/WP0) can be attached without touching this tagger again.
             : (role == "pin")     ? "bobbin"
+            : (role == "board")   ? "board"
             : (role == "spacer")  ? ("spacer_"  + std::to_string(index))
             : (role == "shunt")   ? ("shunt_"   + std::to_string(index))
             : (role == "divider") ? ("divider_" + std::to_string(index))
@@ -1856,7 +1859,8 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
     gmsh::model::occ::synchronize();
     log_resident("the STEP import", /*release=*/true);
 
-    // Classify each imported volume by nearest recorded centroid (geometry, not labels).
+    // Each imported volume takes its region from the named shape its label names; the nearest box only tells the solids
+    // of one name apart (ABT #3787: by box alone a laminate board went to a winding or to the core, whichever was nearer).
     // label = the STEP PRODUCT the volume came from ("Shapes/Primary parallel 1"), read back through gmsh's
     // label import. It is the exact identity of the MVB++ named shape; the bbox match below cannot separate
     // interleaved parallels whose boxes agree to 0.05 mm (23_llc: both primary parallels matched one shape).
@@ -1869,19 +1873,36 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
             if (m <= 1e-15) continue;
             double x0,y0,z0,x1,y1,z1; gmsh::model::occ::getBoundingBox(3, dt.second, x0,y0,z0,x1,y1,z1);
             const double cx=0.5*(x0+x1),cy=0.5*(y0+y1),cz=0.5*(z0+z1), ex=x1-x0,ey=y1-y0,ez=z1-z0;
+            std::string label; gmsh::model::getEntityName(3, dt.second, label);
+            label = mvb::conductorOfPartName(label);   // see below
+            // The label is "Shapes/<name>", and "/<solid>" after it where the shape was written as nested solids. Names hold
+            // slashes themselves ("ETD 44/22/15_0"), so the longest name the label starts with is the one.
+            std::string writtenAs;
+            size_t matched = 0;
+            for (const auto& ns : named) {
+                const std::string product = "Shapes/" + mvb::conductorOfPartName(ns.name);
+                if (product.size() > matched && label.rfind(product, 0) == 0 && (label.size() == product.size() || label[product.size()] == '/')) {
+                    matched = product.size();
+                    writtenAs = ns.name;
+                }
+            }
             double best = DBL_MAX; const std::string* region = nullptr;
-            for (const auto& nv : nvs) {   // nearest by bbox centre+extent -> distinguishes individual turns
+            for (const auto& nv : nvs) {
+                if (!label.empty() && named[nv.group].name != writtenAs) continue;   // nearest by bbox centre+extent -> distinguishes individual turns
                 const double d = std::fabs(cx-nv.cx)+std::fabs(cy-nv.cy)+std::fabs(cz-nv.cz)
                                + std::fabs(ex-nv.ex)+std::fabs(ey-nv.ey)+std::fabs(ez-nv.ez);
                 if (d < best) { best = d; region = &nv.region; group = nv.group; }
             }
-            std::string label; gmsh::model::getEntityName(3, dt.second, label);
             // The CONDUCTOR's name: a body of a conductor drawn as several bodies is named "<conductor> / <piece>"
             // (mvb::kPartNameSeparator). Read as its own conductor, each such body was certified disjoint from its
             // neighbour, never welded to it nor fragmented against it, and the disc where the two abut reached gmsh
             // twice: "PLC Error: a segment and a facet intersect", then HXT's segfault (the adviser's transformer_P_LITZ,
             // Secondary parallel 0 drawn as two bodies at its exit lead).
-            label = mvb::conductorOfPartName(label);
+            if (region == nullptr) {
+                if (own_init) gmsh::finalize();
+                throw std::runtime_error("mesh3d_from_mas: a solid came back from the mesher's STEP as '" + label +
+                                         "', which is the name of no shape written to it; its region is unknown");
+            }
             if (region) imps.push_back({dt.second, *region, m, group, label});
             if (std::getenv("OMFEM_MESH_DEBUG"))
                 std::fprintf(stderr, "[mesh3d.dbg] imported vol tag=%d '%s' mass=%.4gmm3 -> region '%s' group %d "
@@ -2006,8 +2027,9 @@ std::string mesh3d_from_mas(json magnetic, const MeshOptions& opt) {
                                 gmsh::model::occ::getMass(3,dt.second,m);
                                 everSeen.insert(dt.second);
                                 if (m>1e-15) { newAcc = dt.second; newMass += m; ++nsolid; } }
-                            stepOk = nsolid == 1 && newMass >= 0.98 * accMass + 0.5 * mt
-                                     && newMass >= 0.90 * (accMass + mt);
+                            // The body has to GROW by the piece (ABT #3788): judged against the whole body, a piece of
+                            // up to 4 % of it could vanish. A piece mostly inside the body stays apart for the fragment.
+                            stepOk = nsolid == 1 && newMass - accMass >= 0.5 * mt;
                             if (!stepOk)
                                 std::fprintf(stderr, "[mesh3d]   weld diag: nsolid=%d "
                                              "newMass=%.6g accMass=%.6g mt=%.6g mm3\n",

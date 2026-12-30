@@ -1081,6 +1081,29 @@ TopoDS_Edge primEdge(const Primitive& pr, double wireRadius, double overA, doubl
         "' (unknown kind " + std::to_string(static_cast<int>(pr.kind)) + ")");
 }
 
+// Every corner of the piece lies in or on the host.
+bool cornersLieIn(const TopoDS_Shape& piece, const TopoDS_Shape& host) {
+    try {
+        BRepClass3d_SolidClassifier in(host);
+        size_t vertices = 0;
+        for (TopExp_Explorer ex(piece, TopAbs_VERTEX); ex.More(); ex.Next(), ++vertices) {
+            in.Perform(BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())), Precision::Confusion());
+            if (in.State() != TopAbs_IN && in.State() != TopAbs_ON) return false;
+        }
+        return vertices > 0;
+    } catch (const Standard_Failure&) {
+        return false;
+    }
+}
+
+// OCC's union can return the larger operand alone, valid and of one solid (ABT #3805: 147.242 + 147.294 gave 147.240 mm3).
+// Its volume proves the smaller one is there only when it exceeds the larger by more than the noise of a union's volume;
+// otherwise the smaller operand's corners must lie in the result.
+bool unionKeepsBoth(const TopoDS_Shape& fused, double fusedVolume, const TopoDS_Shape& a, double va, const TopoDS_Shape& b, double vb) {
+    if (fusedVolume > std::max(va, vb) + 1e-3 * (va + vb)) return true;
+    return cornersLieIn(va < vb ? a : b, fused);
+}
+
 // A piece lies inside a host only on PROOF, from three measures that must agree: the piece's box lies within the host's,
 // every vertex of the piece classifies in or on the host, and what the piece keeps outside the host (a cut) is under a
 // hundredth of the piece. A cut alone is no proof: on 13_current_sense it came back EMPTY for a 2.1 mm dragback descent
@@ -1101,17 +1124,7 @@ bool pieceLiesInside(const TopoDS_Shape& piece, double pieceVolume, const TopoDS
     if (!(u0 >= x0 - slack && v0 >= y0 - slack && w0 >= z0 - slack && u1 <= x1 + slack && v1 <= y1 + slack &&
           w1 <= z1 + slack))
         return false;
-    try {
-        BRepClass3d_SolidClassifier in(host);
-        size_t vertices = 0;
-        for (TopExp_Explorer ex(piece, TopAbs_VERTEX); ex.More(); ex.Next(), ++vertices) {
-            in.Perform(BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())), slack);
-            if (in.State() != TopAbs_IN && in.State() != TopAbs_ON) return false;
-        }
-        if (vertices == 0) return false;
-    } catch (const Standard_Failure&) {
-        return false;
-    }
+    if (!cornersLieIn(piece, host)) return false;
     for (double fuzzy : {0.0, 1e-7, 1e-6}) {
         try {
             BRepAlgoAPI_Cut cut;
@@ -4655,17 +4668,14 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
             try {
                 ShapeFix_Shape fix(solid);
                 fix.Perform();
-                if (!fix.Shape().IsNull()) {
-                    if (std::getenv("MVB_FUSE_DIAG")) {
-                        GProp_GProps g0, g1;
-                        BRepGProp::VolumeProperties(solid, g0);
-                        BRepGProp::VolumeProperties(fix.Shape(), g1);
-                        if (std::abs(g1.Mass() - g0.Mass()) > 0.01 * std::abs(g0.Mass()))
-                            std::cerr << "[shapefix] '" << ptrs[i]->label << "' volume "
-                                      << g0.Mass() * 1e9 << " -> " << g1.Mass() * 1e9 << " mm3"
-                                      << std::endl;
-                    }
-                    solid = fix.Shape();
+                // Taken only as the same copper, valid: the repair can "repair" a piece by deleting some of it (ABT #3805).
+                if (!fix.Shape().IsNull() && BRepCheck_Analyzer(fix.Shape()).IsValid()) {
+                    GProp_GProps before, after;
+                    BRepGProp::VolumeProperties(solid, before);
+                    BRepGProp::VolumeProperties(fix.Shape(), after);
+                    if (std::abs(after.Mass() - before.Mass()) <= 1e-3 * std::abs(before.Mass())) solid = fix.Shape();
+                    else std::cerr << "[shapefix] '" << ptrs[i]->label << "' volume " << before.Mass() * 1e9 << " -> "
+                                   << after.Mass() * 1e9 << " mm3; the repair is not taken\n";
                 }
             } catch (const Standard_Failure&) {
             }
@@ -5305,6 +5315,7 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                             if (fused.IsNull() || !BRepCheck_Analyzer(fused).IsValid() || solidsIn(fused) != 1) continue;
                             const double v = volumeOf(fused);
                             if (v > (x.volume + y.volume) * (1.0 + 1e-3) || v < std::max(x.volume, y.volume) * (1.0 - 1e-3)) continue;
+                            if (!unionKeepsBoth(fused, v, x.shape, x.volume, y.shape, y.volume)) continue;
                             out.first = x.first;
                             out.last = y.last;
                             out.shape = fused;
@@ -5598,7 +5609,8 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                     // errors (a dropped bump riser is 4% of its chain), an order of magnitude
                     // beyond the noise. 1e-3 sits in the gap.
                     if (gf.Mass() <= sum * (1.0 + 1e-3) &&
-                        gf.Mass() >= std::max(accVol, groupVol) * (1.0 - 1e-3)) {
+                        gf.Mass() >= std::max(accVol, groupVol) * (1.0 - 1e-3) &&
+                        unionKeepsBoth(fu.Shape(), gf.Mass(), acc, accVol, group, groupVol)) {
                         // SELF-INTERSECTION ACCEPTANCE (MVB_WELD_SELFINT_CHECK, 2026-08-31).
                         // BRepCheck_Analyzer passes a fused solid that BOPAlgo's own argument
                         // analyzer calls self-intersecting, and such a solid is MARGINAL: it
@@ -5718,8 +5730,9 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                         // Piece ENTIRELY inside its predecessor (measured: 4 of 5 10_emi bump
                         // risers cut to ~0 -- the dragback piece already covers the riser's
                         // span). A ∪ B = A when B ⊆ A: absorbing the redundant piece IS the
-                        // weld. No validity demand on the empty remainder.
+                        // weld. An empty remainder alone is no proof of it (pieceLiesInside).
                         if (gc.Mass() <= groupVol * 0.01) {
+                            if (!pieceLiesInside(group, groupVol, prevTool)) continue;
                             std::cerr << "[weld-cut] '" << ptrs[k]->label
                                       << "' lies entirely inside its predecessor; absorbed"
                                       << std::endl;
@@ -5781,8 +5794,13 @@ static TopoDS_Shape assembleWireImpl(const std::vector<const Primitive*>& ptrs,
                             } catch (const Standard_Failure&) {
                             }
                         }
+                        // Nor can a cut take off more than its tool holds (ABT #3805): a glued run of hundreds of pieces
+                        // could lose whole ones inside a tenth of its volume.
+                        GProp_GProps toolVol;
+                        BRepGProp::VolumeProperties(prevTool, toolVol);
                         if (cutValid &&
                             gc.Mass() <= groupVol * (1.0 + 1e-3) &&
+                            groupVol - gc.Mass() <= toolVol.Mass() + 1e-3 * groupVol &&
                             gc.Mass() >= groupVol * 0.90) {
                             std::cerr << "[weld-cut] '" << ptrs[k]->label
                                       << "' would not fuse; trimmed its junction lens ("

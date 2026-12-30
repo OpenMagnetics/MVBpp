@@ -9,10 +9,15 @@
 // producing side). Turn coordinates are ABSOLUTE MAS data; the secondary crossings
 // sit at x = -13.6 mm (window side) and -22.5 mm (outer side) of the leg.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <numbers>
 #include "mvb/MagneticBuilder.h"
+#include "mvb/TurnBuilder.h"
 #include "mvb/Utils.h"
 #include "MAS.hpp"
 #include "constructive_models/Magnetic.h"
+#include "support/Utils.h"
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <TopExp_Explorer.hxx>
@@ -459,4 +464,32 @@ TEST_CASE("Each closed turn's centreline runs along the middle of the loop build
     }
     CHECK(onLateralLeg > 0);   // the Secondary's leg loops are covered
     CHECK(notCircles > 0);     // and the loops are rectangular, the case the RingBand mapping refused
+}
+
+// ABT #3832: a closed turn of litz MKF deformed was drawn as a round wire of its short side: at k = 0.8, 38 % of the copper gone.
+TEST_CASE("A closed turn of deformed litz holds the copper of its stadium or of its cell (ABT #3832)", "[litz][abt3832]") {
+    const bool oval = GENERATE(true, false);
+    CAPTURE(oval);
+    const auto wire = OpenMagnetics::find_wire_by_name("Litz 270x0.1 - Grade 1 - Double Served");
+    const double outer = OpenMagnetics::Wire::calculate_outer_diameter(OpenMagnetics::Wire(wire));
+    const auto [shortSide, longSide] = [&] {
+        const auto sides = OpenMagnetics::Wire::flattened_litz_sides(outer, 0.8);
+        // The cell is shorter than the stadium of its width: its corners are filled further out (up to half the short side is a stadium).
+        return std::pair(std::min(sides.first, sides.second), std::max(sides.first, sides.second) * (oval ? 1.0 : 0.95));
+    }();
+    const double radius = 12e-3;
+    MAS::Turn turn;
+    turn.set_name("turn");
+    turn.set_coordinates({radius, 0.0});
+    turn.set_dimensions(std::vector<double>{shortSide, longSide});
+    turn.set_cross_sectional_shape(oval ? MAS::TurnCrossSectionalShape::OVAL : MAS::TurnCrossSectionalShape::RECTANGULAR);
+    MAS::CoreBobbinProcessedDescription bobbin;
+    bobbin.set_column_shape(MAS::ColumnShape::ROUND);
+    const double corner = oval ? shortSide / 2.0 : mvb::TurnBuilder::sectionCornerRadius(wire, turn, /*paintCoating=*/true);
+    const double section = shortSide * longSide - (4.0 - std::numbers::pi) * corner * corner;
+    CHECK_THAT(section, Catch::Matchers::WithinRel(std::numbers::pi * outer * outer / 4.0, 1e-3));   // MKF keeps the bundle's area
+    const auto solid = mvb::TurnBuilder::buildTurn(turn, wire, bobbin, /*isToroidal=*/false, 0, 0, /*paintCoating=*/true);
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(solid, props);
+    CHECK_THAT(props.Mass(), Catch::Matchers::WithinRel(section * 2.0 * std::numbers::pi * radius, 1e-6));   // Pappus
 }

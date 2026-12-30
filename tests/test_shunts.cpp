@@ -22,6 +22,7 @@
 #include "mvb/MagneticBuilder.h"
 #include "mvb/SectionDrawing.h"
 #include "mvb/ShuntBuilder.h"
+#include "mvb/Utils.h"
 #include "MAS.hpp"
 #include "constructive_models/Core.h"
 #include "constructive_models/Magnetic.h"
@@ -371,4 +372,11 @@ TEST_CASE("Shunts are additional solids: without them the assembly is unchanged"
     const auto svgWith = mvb::SectionDrawing::drawCoreGappingTechnicalDrawing(mkfWith);
     const auto svgWithout = mvb::SectionDrawing::drawCoreGappingTechnicalDrawing(mkfWithout);
     CHECK(count_paths(svgWith) > count_paths(svgWithout));
+}
+
+TEST_CASE("The enriched magnetic keeps its shunts (ABT #3830)", "[shunt][abt3830]") {
+    const auto magneticJson = load_li_fixture();
+    const auto enriched = mvb::magnetic_autocomplete_safe(magneticJson);
+    REQUIRE(enriched.get_shunts());
+    CHECK(enriched.get_shunts()->size() == magneticJson.at("shunts").size());
 }
