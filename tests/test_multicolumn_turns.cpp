@@ -471,11 +471,10 @@ TEST_CASE("A closed turn of deformed litz holds the copper of its stadium or of 
     const bool oval = GENERATE(true, false);
     CAPTURE(oval);
     const auto wire = OpenMagnetics::find_wire_by_name("Litz 270x0.1 - Grade 1 - Double Served");
-    const double outer = OpenMagnetics::Wire::calculate_outer_diameter(OpenMagnetics::Wire(wire));
+    const double outer = OpenMagnetics::Wire::round_litz_outer_diameter(OpenMagnetics::Wire(wire));
     const auto [shortSide, longSide] = [&] {
-        const auto sides = OpenMagnetics::Wire::flattened_litz_sides(outer, 0.8);
-        // The cell is shorter than the stadium of its width: its corners are filled further out (up to half the short side is a stadium).
-        return std::pair(std::min(sides.first, sides.second), std::max(sides.first, sides.second) * (oval ? 1.0 : 0.95));
+        const auto sides = oval ? OpenMagnetics::Wire::flattened_litz_sides(outer, 0.8) : OpenMagnetics::Wire::compressed_litz_sides(outer, 0.8);
+        return std::pair(std::min(sides.first, sides.second), std::max(sides.first, sides.second));
     }();
     const double radius = 12e-3;
     MAS::Turn turn;

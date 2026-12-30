@@ -4331,3 +4331,46 @@ TEST_CASE("Real winding: a 48-sided wire builds where a straight is too short fo
     }
     REQUIRE(conductors > 0);
 }
+
+// A layout stored as a real winding holds more crossings than turns; its closed turns come from MKF's ideal layout of the same coil.
+TEST_CASE("A coil stored as a real winding has one closed turn per turn in its ideal model", "[ideal][abt4273]") {
+    const auto rings = [](const nlohmann::json& magnetic) {
+        mvb::MagneticBuilder b;
+        std::map<std::string, int> out;
+        for (const auto& s : b.buildAllNamed(mvb::magnetic_autocomplete_safe(magnetic, /*useRealWindingGeometry=*/false)))
+            if (s.role == mvb::Role::Turn) ++out[s.name.substr(0, s.name.find(" parallel"))];
+        return out;
+    };
+    SECTION("interleaved, RM 12") {
+        const auto stored = loadFixture("sweep_transformer_rm12_litz_one_radial_step.json");
+        REQUIRE(stored.at("coil").at("turnsDescription").size() == 25);
+        const auto drawn = rings(stored);
+        CHECK(drawn.at("Primary") == 18);
+        CHECK(drawn.at("Secondary") == 3);
+        // Wound again from its stated sections: still interleaved, each section with the turns it states.
+        const auto split = [](const nlohmann::json& coil) {
+            std::vector<std::pair<std::string, double>> out;
+            for (const auto& section : coil.at("sectionsDescription"))
+                if (section.at("type") == "conduction")
+                    out.emplace_back(section.at("partialWindings")[0].at("winding"), section.at("partialWindings")[0].at("parallelsProportion")[0]);
+            return out;
+        };
+        nlohmann::json ideal;
+        OpenMagnetics::to_json(ideal, mvb::magnetic_autocomplete_safe(stored, false).get_coil());
+        const auto before = split(stored.at("coil")), after = split(ideal);
+        REQUIRE(before.size() == 4);
+        REQUIRE(after.size() == before.size());
+        for (size_t k = 0; k < before.size(); ++k) {
+            CHECK(after[k].first == before[k].first);
+            CHECK(after[k].second == Catch::Approx(before[k].second));
+        }
+    }
+    SECTION("toroid, whose last pass has no outer crossing") {
+        const auto given = loadFixture("realwinding_toroid.json");
+        nlohmann::json stored;
+        OpenMagnetics::to_json(stored, mvb::magnetic_autocomplete_safe(given, /*useRealWindingGeometry=*/true));
+        int turns = 0;
+        for (const auto& [winding, count] : rings(stored)) turns += count;
+        CHECK(turns == 12);
+    }
+}

@@ -306,9 +306,48 @@ std::string core_shape_family_to_string(MAS::CoreShapeFamily family) {
     return "unknown";
 }
 
-OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneticJson,
+namespace {
+// How many stations each conductor (winding, parallel) of a stored layout has, and how many turns it asks for.
+struct StationCount { long stations = 0, turns = 0; };
+std::map<std::pair<std::string, long>, StationCount> stations_per_conductor(const nlohmann::json& coil) {
+    std::map<std::pair<std::string, long>, StationCount> out;
+    for (const auto& winding : coil.at("functionalDescription"))
+        for (long parallel = 0; parallel < winding.at("numberParallels").get<long>(); ++parallel)
+            out[{winding.at("name").get<std::string>(), parallel}].turns = winding.at("numberTurns").get<long>();
+    for (const auto& turn : coil.at("turnsDescription")) ++out[{turn.at("winding").get<std::string>(), turn.at("parallel").get<long>()}].stations;
+    return out;
+}
+
+// Whether the stored turns are the crossings of a real winding, which closed turns cannot be drawn from: a layer of N turns
+// stores N + 1 stations (the last marks where its last turn ends, MKF Coil::name_turns_by_beginning), and a toroid's last pass
+// through the hole goes out as a lead, without the outer crossing the others have.
+bool stores_real_winding_stations(const nlohmann::json& coil) {
+    if (!coil.contains("turnsDescription") || coil.at("turnsDescription").is_null() || coil.at("turnsDescription").empty()) return false;
+    for (const auto& [conductor, count] : stations_per_conductor(coil))
+        if (count.stations > count.turns) return true;
+    size_t withOuter = 0;
+    for (const auto& turn : coil.at("turnsDescription"))
+        withOuter += turn.contains("additionalCoordinates") && !turn.at("additionalCoordinates").is_null();
+    return withOuter > 0 && withOuter < coil.at("turnsDescription").size();
+}
+}  // namespace
+
+OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& givenMagnetic,
                                                    bool useRealWindingGeometry) {
     using json = nlohmann::json;
+
+    // CLOSED TURNS FROM A REAL-WINDING LAYOUT (Alf, 2026-12-29: "MKF's ideal layout"). Drawn station by station, a 4-turn coil came
+    // out with 5 rings and a 12-turn toroid was refused. MKF winds the coil again as an ideal one from the sections it states, so
+    // its interleaving, turn split and section places are kept. A stored ideal layout is drawn as it is.
+    const bool windAsIdeal = !useRealWindingGeometry && givenMagnetic.contains("coil") && givenMagnetic.at("coil").is_object() &&
+                             givenMagnetic.at("coil").contains("functionalDescription") && stores_real_winding_stations(givenMagnetic.at("coil"));
+    json rewound;
+    if (windAsIdeal) {
+        rewound = givenMagnetic;
+        rewound.at("coil").erase("turnsDescription");
+        rewound.at("coil").erase("layersDescription");
+    }
+    const json& magneticJson = windAsIdeal ? rewound : givenMagnetic;
 
     // Flip MKF's real-winding setting for the duration of the enrichment only
     // (exception-safe; restores the previous value on every path out of this function).
@@ -438,6 +477,17 @@ OpenMagnetics::Magnetic magnetic_autocomplete_safe(const nlohmann::json& magneti
         }
     };
     auto enriched = autocompleted();
+    if (windAsIdeal) {
+        json coil;
+        OpenMagnetics::to_json(coil, enriched.get_coil());
+        if (!coil.contains("turnsDescription") || coil.at("turnsDescription").is_null())
+            throw Refusal(RefusalReason::MkfCouldNotWind, "magnetic_autocomplete_safe: the coil is stored as a real winding, and MKF could not wind it "
+                          "as an ideal one for its closed turns: " + enriched.get_coil().get_last_fit_failure());
+        for (const auto& [conductor, count] : stations_per_conductor(coil))
+            if (count.stations != count.turns)
+                throw Refusal(RefusalReason::MkfCouldNotWind, "magnetic_autocomplete_safe: MKF's ideal layout of '" + conductor.first + "' parallel " +
+                              std::to_string(conductor.second) + " has " + std::to_string(count.stations) + " turns, the winding has " + std::to_string(count.turns));
+    }
     // ABT #685 (Alf, 2026-08-16): a layout whose real-winding blocking was DECLINED (the ABT
     // #650 gate: ideal wind does not fit) has turns sitting inside the connection corridors —
     // building it can only end in a gate collision that reads as a 3D bug. Refuse with the

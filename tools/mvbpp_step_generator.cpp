@@ -189,6 +189,11 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
         const bool includeBobbin       = true;
         const double scale             = 1.0;     // exporters emit mm natively (ABT #317); 1000 double-scaled 1e6x
         const int symmetryPlanes       = 0;
+        // drawMagnetic always writes "magnetic.step": in a folder of this run's own, or two runs into one folder take each other's file.
+        std::string drawTemplate = (fs::absolute(outputPath).parent_path() / ".mvbpp_XXXXXX").string();
+        if (!mkdtemp(drawTemplate.data())) throw std::runtime_error("cannot create a folder beside " + outputPath.string());
+        const fs::path drawDir = drawTemplate;
+        struct RemoveDir { fs::path dir; ~RemoveDir() { std::error_code ignored; fs::remove_all(dir, ignored); } } removeDir{drawDir};
 
         std::string result;
         // ABT #1215: the FEM product's terminal-lead lengths, measured with the settings the
@@ -254,7 +259,7 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
             // geometry consistency is this tool's.
             if (coreSegments >= 0)      cfg.corePolygonSegments = coreSegments;
             else if (segments >= 0)     cfg.corePolygonSegments = segments;
-            result = builder.drawMagnetic(enriched, outputPath.parent_path().string(), cfg);
+            result = builder.drawMagnetic(enriched, drawDir.string(), cfg);
             if (femReady && realWinding && !result.empty()) {   // the ideal layout has no leads to measure
                 leads = builder.measureTerminalLeadLengths(
                     enriched, cfg.paintCoating, cfg.femReady, cfg.wirePolygonSegments,
@@ -265,28 +270,15 @@ static bool processFile(const fs::path& inputPath, const fs::path& outputPath, b
             floor = mvb::drawRealWindingOrDebugFloor(magneticJson, debugDrawing, drawWith);
             drewRealWinding = !floor.has_value();
         } else if (useMkf) {
-            try {
-                // Use MVB++'s safe MKF wrapper to avoid Coil::wind() crashes on raw MAS files
-                auto enriched = mvb::magnetic_autocomplete_safe(magnetic);
-                result = builder.drawMagnetic(enriched, outputPath.parent_path().string(),
-                                               format, includeBobbin, scale, symmetryPlanes);
-            } catch (const std::exception& e) {
-                std::cerr << "MKF enrichment failed: " << e.what() << "\n";
-                std::cerr << "Falling back to raw magnetic...\n";
-                result = builder.drawMagnetic(magnetic, outputPath.parent_path().string(),
-                                               format, includeBobbin, scale, symmetryPlanes);
-            }
+            const auto enriched = mvb::magnetic_autocomplete_safe(magnetic);
+            result = builder.drawMagnetic(enriched, drawDir.string(), format, includeBobbin, scale, symmetryPlanes);
         } else {
-            result = builder.drawMagnetic(magnetic, outputPath.parent_path().string(),
+            result = builder.drawMagnetic(magnetic, drawDir.string(),
                                            format, includeBobbin, scale, symmetryPlanes);
         }
         
         if (!result.empty()) {
-            // drawMagnetic writes to <parent>/magnetic.step; rename to requested output path
-            fs::path generated = outputPath.parent_path() / "magnetic.step";
-            if (fs::exists(generated) && generated != outputPath) {
-                fs::rename(generated, outputPath);
-            }
+            fs::rename(drawDir / "magnetic.step", outputPath);
             std::cout << "Generated: " << outputPath << "\n";
             if (leads) {
                 const std::string sidecar =

@@ -160,6 +160,11 @@ int main(int argc, char** argv) {
         for (const auto& s : ideal)
             if (!s.shape.IsNull() && !BRepCheck_Analyzer(s.shape).IsValid()) throw std::runtime_error("'" + s.name + "' is not a valid solid");
         whole = volumeOf(ideal);
+        // One closed ring per turn and parallel: a stored real-winding layout holds more stations than turns ("..._ending").
+        long asked = 0, rings = 0;
+        for (const auto& w : j.at("coil").at("functionalDescription")) asked += w.at("numberTurns").get<long>() * w.at("numberParallels").get<long>();
+        for (const auto& s : ideal) rings += s.role == mvb::Role::Turn || s.role == mvb::Role::TurnCoating;
+        if (rings != asked) throw std::runtime_error(std::to_string(rings) + " closed turns drawn, the coil has " + std::to_string(asked));
         return std::to_string(ideal.size()) + " shapes, " + number(whole * 1e9) + " mm3";
     });
     if (!ideal.empty()) {
