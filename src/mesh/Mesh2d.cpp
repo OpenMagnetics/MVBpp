@@ -139,6 +139,15 @@ static std::set<std::string> parallel_split_windings(const OpenMagnetics::Magnet
 }
 
 
+// A pot core whose record cuts openings into it: subtypes 1 to 3 (4 has only the centre hole).
+static bool pot_core_opens_on_x(const json& enriched) {
+    const json& shape = enriched.at("core").at("functionalDescription").at("shape");
+    if (!shape.is_object() || shape.at("family") != "p" || !shape.contains("familySubtype") || !shape.at("familySubtype").is_string())
+        return false;
+    const std::string subtype = shape.at("familySubtype").get<std::string>();
+    return subtype == "1" || subtype == "2" || subtype == "3";
+}
+
 std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
     refuse_former_settings();
 
@@ -195,6 +204,23 @@ std::string mesh2d_from_mas(json magnetic, const MeshOptions& opt) {
         builder.buildAllNamed(enriched, include_bobbin, /*symmetryPlanes=*/0,
                               opt.polygon_segments, core_segs, paint_coating);
     std::fprintf(stderr, "[mesh] built %zu solids\n", named.size());
+
+    // The section stands for every angle round the post, so it has to pass through the skirt. A pot core's openings (wire
+    // slots, notches, back-plate holes; ShapeP::cutPotOpenings) all lie on the X axis, where the section is cut: the section
+    // held no skirt at all, and the inductance without it is 96 % low (P 14/8). Its core is turned a quarter round the post.
+    // The model then has a closed skirt where the core has two slots; the angular coverage below is measured either way.
+    if (pot_core_opens_on_x(enr_j)) {
+        gp_Trsf quarter;
+        quarter.SetRotation(gp::OY(), 0.5 * M_PI);
+        const NameContext names = name_context(enriched);
+        for (auto& ns : named) {
+            std::string w; int i = 0;
+            const bool bobbin = ns.name.rfind("Bobbin", 0) == 0 || ns.name.rfind("FR4", 0) == 0;
+            if (!bobbin && classify(ns.name, w, i, names) == "core")
+                ns.shape = BRepBuilderAPI_Transform(ns.shape, quarter, /*copy=*/true).Shape();
+        }
+        step("pot core: its slots lie in the section's plane, so the core is turned a quarter round its post");
+    }
 
     // Core angular coverage around the winding, for the 2.5D angular-weighting thermal model:
     // the winding is a rotationally-symmetric loop, but the core is NOT -- at some angles a leg/

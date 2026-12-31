@@ -56,6 +56,8 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <utility>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <unistd.h>
@@ -812,6 +814,42 @@ TEST_CASE("partsOnly refuses a mesh with no air to leave out, and a skin name al
 
 namespace {
 
+// The least and greatest x of the triangles whose region name starts with `prefix`.
+std::pair<double, double> extent_x(const std::string& path, const std::string& prefix) {
+    std::ifstream f(path);
+    REQUIRE(f);
+    std::set<int> tags;
+    std::map<long, double> x;
+    double lo = std::numeric_limits<double>::max(), hi = std::numeric_limits<double>::lowest();
+    std::string section;
+    while (std::getline(f, section)) {
+        const bool names = section == "$PhysicalNames", nodes = section == "$Nodes", elements = section == "$Elements";
+        if (!names && !nodes && !elements) continue;
+        std::string line;
+        std::getline(f, line);
+        for (long n = std::stol(line); n > 0 && std::getline(f, line); --n) {
+            std::istringstream s(line);
+            if (names) {
+                int dim = 0, tag = 0; std::string name;
+                s >> dim >> tag >> name;
+                if (dim == 2 && name.rfind('"' + prefix, 0) == 0) tags.insert(tag);
+            } else if (nodes) {
+                long id = 0; double at = 0;
+                s >> id >> at;
+                x[id] = at;
+            } else {
+                long id = 0, node = 0; int type = 0, count = 0, region = 0, other = 0;
+                s >> id >> type >> count >> region;
+                for (int k = 1; k < count; ++k) s >> other;
+                if (type != 2 || !tags.count(region)) continue;
+                while (s >> node) { lo = std::min(lo, x.at(node)); hi = std::max(hi, x.at(node)); }
+            }
+        }
+    }
+    REQUIRE(lo < hi);
+    return {lo, hi};
+}
+
 // The 2-D regions a msh2 file names: its $PhysicalNames entries of dimension 2.
 std::set<std::string> regions2d(const std::string& path) {
     std::ifstream f(path);
@@ -890,6 +928,28 @@ TEST_CASE("mesh2d_from_mas measures the plates of a core taller than it is deep 
 
     std::remove(magnetic.out_msh.c_str());
     std::remove((magnetic.out_msh + ".plates").c_str());
+}
+
+// A pot core's wire slots lie on the X axis, where the section is cut: the section has to hold the skirt all the same.
+TEST_CASE("mesh2d_from_mas cuts a pot core through its skirt, not through its wire slots", "[mesh-2d][potslot]") {
+    const auto magnetic = nlohmann::json::parse(R"({
+        "core": {"functionalDescription": {"type": "two-piece set", "material": "3C95", "shape": "P 22/13", "numberStacks": 1,
+            "gapping": [{"type": "subtractive", "length": 0.0002}, {"type": "residual", "length": 5e-6}, {"type": "residual", "length": 5e-6}]}},
+        "coil": {"bobbin": "Basic", "functionalDescription": [{"name": "Primary", "numberTurns": 10, "numberParallels": 1,
+            "isolationSide": "primary", "wire": "Round 0.5 - Grade 1"}]}})");
+    for (const bool planar : {false, true}) {
+        CAPTURE(planar);
+        MeshOptions options;
+        options.axisymmetric = !planar;
+        options.planar = planar;
+        options.conductor_conducting_diameter = true;
+        options.out_msh = "/tmp/mvbpp_mesh2d_potslot.msh";
+        REQUIRE(mesh2d_from_mas(magnetic, options) == options.out_msh);
+        const auto [inner, outer] = extent_x(options.out_msh, "core");
+        CHECK(outer > 10.55e-3);   // P 22/13 is 21.2 to 22 mm across; its window ends at r = 9.25 mm at most
+        CHECK(inner >= -1e-9);
+        for (const char* suffix : {"", ".plates", ".coverage"}) std::remove((options.out_msh + suffix).c_str());
+    }
 }
 
 // ABT #2513: two conductors claiming the same piece of the section are refused with both names, the area and the
