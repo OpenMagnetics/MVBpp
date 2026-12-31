@@ -340,8 +340,10 @@ if(MVBPP_BUILD_MESH)
 endif()
 
 # ============================================================================
-# Tests
+# Tests and tools. Off for the Python package: its source distribution carries no tests/ (ABT #3828).
 # ============================================================================
+option(MVBPP_BUILD_TESTS "Build mvb_tests and the command-line tools" ON)
+if(MVBPP_BUILD_TESTS)
 enable_testing()
 add_executable(mvb_tests
     tests/test_main.cpp
@@ -433,6 +435,19 @@ target_link_libraries(mvbpp_generate_bobbins PRIVATE occt)
 
 add_test(NAME mvb_tests COMMAND mvb_tests)
 
+# Symlink MVB testData into our build tree for runtime access
+add_custom_command(TARGET mvb_tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E create_symlink
+        ${CMAKE_CURRENT_SOURCE_DIR}/../MVB/tests/testData
+        ${CMAKE_CURRENT_BINARY_DIR}/testData
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/tests
+    COMMAND ${CMAKE_COMMAND} -E create_symlink
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/realwinding_fixtures
+        ${CMAKE_CURRENT_BINARY_DIR}/tests/realwinding_fixtures
+    COMMENT "Linking MVB testData and MVB++ realwinding fixtures"
+)
+endif()  # MVBPP_BUILD_TESTS
+
 # ============================================================================
 # Python bindings (optional — cmake -DBUILD_PYTHON_BINDINGS=ON)
 # ============================================================================
@@ -497,16 +512,4 @@ if(BUILD_PYTHON_BINDINGS)
         target_link_libraries(mvbpp PRIVATE ${X11_LIBRARIES})
     endif()
 endif()
-
-# Symlink MVB testData into our build tree for runtime access
-add_custom_command(TARGET mvb_tests POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E create_symlink
-        ${CMAKE_CURRENT_SOURCE_DIR}/../MVB/tests/testData
-        ${CMAKE_CURRENT_BINARY_DIR}/testData
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/tests
-    COMMAND ${CMAKE_COMMAND} -E create_symlink
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/realwinding_fixtures
-        ${CMAKE_CURRENT_BINARY_DIR}/tests/realwinding_fixtures
-    COMMENT "Linking MVB testData and MVB++ realwinding fixtures"
-)
 
